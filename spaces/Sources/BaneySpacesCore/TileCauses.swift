@@ -80,6 +80,12 @@ public struct TileCauses: Equatable, Sendable {
     /// How many looks wait for a window not drawn yet when no `new` cause of its app is pending.
     public static let lateLooks = 4
 
+    /// How long `waitForLate` waits before checking again: one frame (16 ms) while a new window is still compositing,
+    /// then stepping back to 50 ms and 100 ms so a stuck window never spins.
+    public static func lateWait(looks: Int) -> Double {
+        looks < 6 ? 0.016 : looks < 10 ? 0.05 : 0.1
+    }
+
     /// Whether a `new` cause of `pid` is pending at `now`, younger than `keep`.
     public func waitsForNew(pid: Int32, now: Double) -> Bool {
         pending.contains { $0.kind == .new && $0.pid == pid && now - $0.at <= Self.keep }

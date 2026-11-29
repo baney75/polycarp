@@ -106,7 +106,11 @@ final class Tiling {
         let ruled = engine.options.ruled
         let titled = ruled.rules.contains { $0.title != nil }
         for i in facts.indices {
-            facts[i].answer = answers[facts[i].id]
+            if let cached = answers[facts[i].id] {
+                facts[i].answer = cached
+            } else if let scanned = facts[i].answer {
+                answers[facts[i].id] = scanned
+            }
             facts[i].bundle = bundle(of: facts[i].pid)
             if titled, ruled.readsTitles(of: facts[i].bundle) { facts[i].title = spaces.title(of: facts[i].id) }
         }
@@ -285,8 +289,9 @@ final class Tiling {
             !causes.keepsWaiting(pid: pids[id] ?? 0, looks: waits[id, default: 0], now: at)
         })
         guard !late.isEmpty else { return late }
+        let least = late.map { waits[$0, default: 0] }.min() ?? 0
         for id in late { waits[id, default: 0] += 1 }
-        lookSoon(0.1)
+        lookSoon(TileCauses.lateWait(looks: least))
         return late
     }
 
@@ -350,7 +355,8 @@ final class Tiling {
                 self.writes.done(Set(wrote.filter { !$0.1 }.map(\.0)), serial)
                 self.engine.flying(ids)
                 let again = self.ready()
-                self.settle(ids, Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) }), pass, serial, timed)
+                self.settle(ids, Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) }),
+                            from: Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) }), pass, serial, timed)
                 if again { self.look() } else if cut { self.lookSoon(0.03) }
             }
         }
@@ -359,9 +365,9 @@ final class Tiling {
     /// Waits until the windows hold still, then tells the engine where they are. One on its tile at once is done; one
     /// that isn't is given a quarter of a second, since some apps lay out late. It only reports: looks go on meanwhile,
     /// and a window a newer write took is that write's to report (R-TS4).
-    private func settle(_ all: Set<WindowID>, _ targets: [WindowID: CGRect], _ pass: Int, _ serial: Int, _ timed: Timed,
+    private func settle(_ all: Set<WindowID>, _ targets: [WindowID: CGRect], from: [WindowID: CGRect], _ pass: Int, _ serial: Int, _ timed: Timed,
                         last: [WindowID: CGRect] = [:], still: Int = 0, looks: Int = 0) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + (looks == 0 ? 0.03 : 0.06)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (looks == 0 ? 0.02 : 0.035)) { [weak self] in
             guard let self else { return }
             let ids = self.writes.own(all, serial)
             guard !ids.isEmpty || all.isEmpty else { return timed.log(landed: nil) }
@@ -375,8 +381,11 @@ final class Tiling {
             let now = WindowMoves.bounds(of: ids)
             let there = now.allSatisfy { id, f in targets[id].map { TilingEngine.near(f, $0) } ?? true }
             let held = now == last ? still + 1 : 0
-            guard there || held >= 3 || looks >= 10 else {
-                return self.settle(all, targets, pass, serial, timed, last: now, still: held, looks: looks + 1)
+            // Once every window moved from its prior frame and held still across two reads (~90 ms), a cell-grid or
+            // minimum-size clamp has settled; an unmoved window gets one extra read in case its app is slow to start.
+            let moved = !now.isEmpty && now.allSatisfy { id, f in from[id].map { !TilingEngine.near(f, $0) } ?? true }
+            guard there || held >= (moved ? 2 : 3) || looks >= 10 else {
+                return self.settle(all, targets, from: from, pass, serial, timed, last: now, still: held, looks: looks + 1)
             }
             timed.log(landed: ids.count == all.count ? Self.uptime : nil)
             self.writes.done(ids, serial)

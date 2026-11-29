@@ -47,6 +47,8 @@ final class Spaces {
     /// Each window's title and minimized state from the last background read, for the dock, the overview and the
     /// launcher, which never ask an app on the main thread.
     private var details: [WindowID: WindowDetails] = [:]
+    /// Resizability and full-screen flags captured during window scans so tiling skips a second round-trip.
+    var scannedTiling: [WindowID: (resizable: Bool, fullScreen: Bool)] = [:]
     /// Scans asked for and the code waiting on them (`whenFresh`). One runs at a time, on `scanQueue`.
     private var scans = ScanRequests<() -> Void>()
     /// Numbers each scan as it starts. One that lands after a newer one was applied (`refreshNow`) only runs its waiters.
@@ -307,7 +309,7 @@ final class Spaces {
     }
 
     private func scanStart(full: Bool, extra: Set<pid_t>) -> ScanStart {
-        RunningApps.invalidate()
+        if full { RunningApps.invalidate() }
         let pidsNow = scanApps()
         Windows.keepBench(pidsNow)
         let snap = Windows.snapshot(apps: pidsNow)
@@ -424,7 +426,10 @@ final class Spaces {
         // Each app asked has its new answer; the rest keep their last one. An app with no window now has none.
         for (pid, a) in fresh { answers[pid] = a }
         answers = answers.filter { plan.owners.contains($0.key) }
-        for a in fresh.values { details.merge(a.details) { _, new in new } }
+        for a in fresh.values {
+            details.merge(a.details) { _, new in new }
+            scannedTiling.merge(a.tiling) { _, new in new }
+        }
         let list = answers.values.flatMap(\.windows)
         let unsure = plan.owners.filter { answers[$0]?.answered != true }
         let listed = Set(answers.values.flatMap(\.listed))
@@ -476,6 +481,7 @@ final class Spaces {
         lastScan = (snap.appWindows, pidsNow, unsure, offscreenKnown(snap.offscreen))
         lastScanWindows = snap.offscreen.merging(snap.onScreen) { a, _ in a }
         details = details.filter { windows[$0.key] != nil }
+        scannedTiling = scannedTiling.filter { windows[$0.key] != nil }
         watcher.sync(snap.owners)
         watcher.watchWindows(windows.values.map { ($0.pid, $0.id, $0.element) })
         if !unsure.isEmpty || watcher.missing { scheduleRetry() }
@@ -1759,6 +1765,7 @@ final class Spaces {
         stowed = [:]
         for pid in saved.hiddenApps { NSRunningApplication(processIdentifier: pid)?.unhide() }
         saved.hiddenApps = []
+        EnhancedUI.restoreAll()
         persist()
     }
 

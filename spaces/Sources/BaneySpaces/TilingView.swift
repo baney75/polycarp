@@ -56,6 +56,9 @@ extension Spaces {
                 f.filled = filledHere(id, frame: frame)
                 f.screenSized = full.contains { TilingEngine.near($0, frame) }
             }
+            if let scanned = scannedTiling[id] {
+                f.answer = TilingAnswer(resizable: scanned.resizable, fullScreen: f.screenSized && scanned.fullScreen, screenSized: f.screenSized)
+            }
             facts.append(f)
         }
         return TilingView(facts: facts, windows: mine, shown: shown, focused: model.lastFocused[model.current],

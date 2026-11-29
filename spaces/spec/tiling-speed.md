@@ -182,7 +182,8 @@ Donovan's timing.log, 2026-11-26: four `tile=new` lines from 725 to 2865 ms, thr
 close or a switch that came later. The window was in the model; the looks after its scan wrote nothing for it, and
 `waitForLate` stopped looking after 4 looks, about 0.3 s. When the app drew the window later, nothing looked again.
 
-1. A window that is not drawn yet on a workspace in sight is looked at again 0.1 s later (`lookSoon`), for 4 looks
+1. A window that is not drawn yet on a workspace in sight is looked at again via `lookSoon` after
+   `TileCauses.lateWait(looks:)` (16 ms for the first 6 looks, then 50 ms, then 100 ms), for 4 looks
    (`TileCauses.lateLooks`). While a `new` cause of its app is pending (R-TS2, younger than `TileCauses.keep`), the
    count does not end the wait (`TileCauses.keepsWaiting`). The wait ends when the window is drawn and tiled, or the
    cause is answered or expires. No look waits sooner than `lookSoon` paces it.

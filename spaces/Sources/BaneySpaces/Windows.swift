@@ -72,10 +72,12 @@ struct Window {
     func place(_ r: CGRect, from: CGRect, display: CGRect?, while go: () -> Bool, file: String = #fileID, line: Int = #line) -> Bool {
         guard Windows.isResponsive(pid), go() else { return false }
         DragFrameTrace.write(id, .frame, origin: r.origin, size: r.size, file: file, line: line)
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var whole = true
-        func step(_ send: () -> Void) {
+        func step(_ send: () -> AXError) {
             guard whole, go() else { whole = false; return }
-            send()
+            let err = send()
+            if err == .cannotComplete || err == .invalidUIElement || err == .apiDisabled { whole = false }
         }
         withoutAnimation {
             for s in FrameSteps.order(from: from, to: r, display: display) {
@@ -91,23 +93,11 @@ struct Window {
     /// While an app has AXEnhancedUserInterface on, AppKit animates every move made through
     /// Accessibility: a parked window slid across the screen to the corner for a fifth of a
     /// second (Ghostty, measured: 20 positions; with it off, one). Chromium browsers turn it on,
-    /// and assistive tools can turn it on for every app. It's off for the move and back on right
-    /// after, which leaves the move instant and whoever wanted it on unaffected.
+    /// and assistive tools can turn it on for every app. Held off per app across consecutive
+    /// moves and restored off-main after a short idle delay so post-resize stalls never block
+    /// tiling or the main thread.
     private func withoutAnimation(_ move: () -> Void) {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.1)
-        let key = "AXEnhancedUserInterface" as CFString
-        var raw: CFTypeRef?
-        let on = AXUIElementCopyAttributeValue(app, key, &raw) == .success && (raw as? Bool) == true
-        if on { AXUIElementSetAttributeValue(app, key, kCFBooleanFalse) }
-        move()
-        guard on, AXUIElementSetAttributeValue(app, key, kCFBooleanTrue) != .success else { return }
-        // Busy laying out after a resize: try again in a moment, with longer to answer, so
-        // whoever turned it on (VoiceOver, automation) doesn't lose it.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            AXUIElementSetMessagingTimeout(app, 0.5)
-            AXUIElementSetAttributeValue(app, key, kCFBooleanTrue)
-        }
+        EnhancedUI.hold(pid, move)
     }
 
     func unminimize() {
@@ -130,7 +120,7 @@ struct Window {
     func focus() -> Bool {
         defer { NSRunningApplication(processIdentifier: pid)?.activate() }
         AXUIElementSetMessagingTimeout(element, 0.1)
-        defer { AXUIElementSetMessagingTimeout(element, 0) }
+        defer { AXUIElementSetMessagingTimeout(element, 0.25) }
         let main = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
         guard main != .cannotComplete else { element.checked(main, call: "set AXMain"); return false }
         let raise = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
@@ -337,6 +327,7 @@ enum Windows {
     static func keepBench(_ alive: Set<pid_t>) {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
         bench.keep(alive)
+        EnhancedUI.keep(alive)
     }
 
     /// Every app asked again on the next scan (the Mac woke).
@@ -361,6 +352,8 @@ enum Windows {
         var notWindows: Set<WindowID> = []
         var asking: [WaitingWindow.Seen] = []
         var details: [WindowID: WindowDetails] = [:]
+        /// Resizability and full-screen flag read during the scan so tiling doesn't need a second round-trip per new window.
+        var tiling: [WindowID: (resizable: Bool, fullScreen: Bool)] = [:]
         var answered = false
     }
 
@@ -396,13 +389,19 @@ enum Windows {
             let elements = listed ?? []
             let ids = elements.map(\.windowID)
             var asks: [WaitingWindow.Seen] = []
+            let scanAttrs = [kAXSubroleAttribute, kAXModalAttribute, kAXTitleAttribute, kAXMinimizedAttribute, "AXFullScreen"] as CFArray
             for (el, id) in zip(elements, ids) {
                 AXUIElementSetMessagingTimeout(el, 0.25)
-                guard let id, let subrole = el.string(kAXSubroleAttribute) else { continue }
-                let modal = (el.value(kAXModalAttribute) as NSNumber?)?.boolValue
+                guard let id else { continue }
+                let (subrole, modal, title, minimized, fullScreen) = el.scanAttributes(scanAttrs)
+                guard let subrole else { continue }
                 if subrole == kAXStandardWindowSubrole as String {
                     a.windows.append(Window(id: id, element: el, pid: pid, appName: name))
-                    a.details[id] = WindowDetails(title: el.string(kAXTitleAttribute) ?? "", minimized: el.bool(kAXMinimizedAttribute))
+                    a.details[id] = WindowDetails(title: title, minimized: minimized)
+                    var settable = DarwinBoolean(false)
+                    if AXUIElementIsAttributeSettable(el, kAXSizeAttribute as CFString, &settable) == .success {
+                        a.tiling[id] = (resizable: settable.boolValue, fullScreen: fullScreen)
+                    }
                     // A standard window that blocks its app (a lent app's modal) waits on you too:
                     // placed like any window, and marked when it is out of sight.
                     if modal == true { asks.append(.init(id: id, pid: pid, subrole: subrole, modal: true)) }
@@ -791,16 +790,130 @@ extension AXUIElement {
     func string(_ attribute: String) -> String? { value(attribute) }
     func bool(_ attribute: String) -> Bool { (value(attribute) as NSNumber?)?.boolValue ?? false }
 
-    func set(_ attribute: String, _ value: CGPoint, _ type: AXValueType) {
-        var v = value
-        guard let ax = AXValueCreate(type, &v) else { return }
-        checked(AXUIElementSetAttributeValue(self, attribute as CFString, ax), call: "set \(attribute)")
+    /// Reads subrole, modal, title, minimized and full-screen in one Accessibility round-trip, falling back to single
+    /// reads only if the app rejects batching (matches Spaceman's `WindowAttributes::read`).
+    func scanAttributes(_ names: CFArray) -> (subrole: String?, modal: Bool?, title: String, minimized: Bool, fullScreen: Bool) {
+        var raw: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(self, names, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
+        if err == .cannotComplete {
+            _ = checked(err, call: "scanAttributes")
+            return (nil, nil, "", false, false)
+        }
+        if err == .success, let list = raw as? [AnyObject], list.count == 5 {
+            func str(_ i: Int) -> String? { list[i] as? String }
+            func num(_ i: Int) -> Bool? { (list[i] as? NSNumber)?.boolValue }
+            return (str(0), num(1), str(2) ?? "", num(3) ?? false, num(4) ?? false)
+        }
+        guard let subrole = string(kAXSubroleAttribute) else { return (nil, nil, "", false, false) }
+        return (subrole, (value(kAXModalAttribute) as NSNumber?)?.boolValue, string(kAXTitleAttribute) ?? "",
+                bool(kAXMinimizedAttribute), bool("AXFullScreen"))
     }
 
-    func set(_ attribute: String, _ value: CGSize, _ type: AXValueType) {
+    @discardableResult
+    func set(_ attribute: String, _ value: CGPoint, _ type: AXValueType) -> AXError {
         var v = value
-        guard let ax = AXValueCreate(type, &v) else { return }
-        checked(AXUIElementSetAttributeValue(self, attribute as CFString, ax), call: "set \(attribute)")
+        guard let ax = AXValueCreate(type, &v) else { return .failure }
+        let err = AXUIElementSetAttributeValue(self, attribute as CFString, ax)
+        checked(err, call: "set \(attribute)")
+        return err
+    }
+
+    @discardableResult
+    func set(_ attribute: String, _ value: CGSize, _ type: AXValueType) -> AXError {
+        var v = value
+        guard let ax = AXValueCreate(type, &v) else { return .failure }
+        let err = AXUIElementSetAttributeValue(self, attribute as CFString, ax)
+        checked(err, call: "set \(attribute)")
+        return err
+    }
+}
+
+/// Holds `AXEnhancedUserInterface` off per app during window moves and restores it asynchronously off the main thread
+/// after `idleRestore` with no further moves. Remembers apps that don't support the attribute.
+enum EnhancedUI {
+    private static let key = "AXEnhancedUserInterface" as CFString
+    private static let idleRestore: TimeInterval = 0.25
+    private static let queue = DispatchQueue(label: "com.baney.polycarp.enhanced-ui", qos: .utility)
+    private static let lock = NSLock()
+    private static var active: [pid_t: Int] = [:]
+    private static var held: Set<pid_t> = []
+    private static var timers: [pid_t: DispatchWorkItem] = [:]
+    private static var unsupported: Set<pid_t> = []
+
+    static func hold(_ pid: pid_t, _ move: () -> Void) {
+        lock.lock()
+        active[pid, default: 0] += 1
+        timers.removeValue(forKey: pid)?.cancel()
+        let alreadyHeld = held.contains(pid)
+        let skip = unsupported.contains(pid)
+        lock.unlock()
+
+        if !alreadyHeld, !skip {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var raw: CFTypeRef?
+            let err = AXUIElementCopyAttributeValue(app, key, &raw)
+            if err == .attributeUnsupported || err == .noValue {
+                lock.lock(); unsupported.insert(pid); lock.unlock()
+            } else if err == .success, (raw as? Bool) == true {
+                AXUIElementSetAttributeValue(app, key, kCFBooleanFalse)
+                lock.lock(); held.insert(pid); lock.unlock()
+            }
+        }
+
+        defer {
+            var work: DispatchWorkItem?
+            lock.lock()
+            let left = (active[pid] ?? 1) - 1
+            if left <= 0 { active.removeValue(forKey: pid) } else { active[pid] = left }
+            if left <= 0, held.contains(pid) {
+                var item: DispatchWorkItem!
+                item = DispatchWorkItem { restore(pid, expected: item) }
+                timers[pid]?.cancel()
+                timers[pid] = item
+                work = item
+            }
+            lock.unlock()
+            if let work { queue.asyncAfter(deadline: .now() + idleRestore, execute: work) }
+        }
+        move()
+    }
+
+    private static func restore(_ pid: pid_t, expected: DispatchWorkItem) {
+        lock.lock()
+        guard active[pid, default: 0] == 0, timers[pid] === expected, held.remove(pid) != nil else {
+            lock.unlock(); return
+        }
+        timers.removeValue(forKey: pid)
+        lock.unlock()
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        AXUIElementSetAttributeValue(app, key, kCFBooleanTrue)
+    }
+
+    static func restoreAll() {
+        lock.lock()
+        let pids = held
+        held = []
+        let pending = timers
+        timers = [:]
+        lock.unlock()
+        for work in pending.values { work.cancel() }
+        for pid in pids {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            AXUIElementSetAttributeValue(app, key, kCFBooleanTrue)
+        }
+    }
+
+    static func keep(_ alive: Set<pid_t>) {
+        lock.lock()
+        unsupported.formIntersection(alive)
+        for pid in held where !alive.contains(pid) {
+            held.remove(pid)
+            timers.removeValue(forKey: pid)?.cancel()
+        }
+        lock.unlock()
     }
 }
 
