@@ -143,4 +143,45 @@ final class TilingPaceTests: XCTestCase {
         XCTAssertLessThan(r.lowerBound, s.lowerBound, "the write's return ends the busy time, before the settle starts")
         XCTAssertTrue(wbody.contains("if again { self.look() }"), "a look asked meanwhile runs at the write's return")
     }
+
+    func testAnAsyncBounceAfterSettleLearnsMinimumAndSolvesNeighborInOnePass() throws {
+        var (e, shot) = engine([1, 2])
+        let first = e.plan(shot)
+        let w1Target = try XCTUnwrap(first.first { $0.id == 1 }?.to)
+        let w2Target = try XCTUnwrap(first.first { $0.id == 2 }?.to)
+        e.flying([1, 2])
+        // Electron accepts AXSize synchronously and reports target during settle.
+        XCTAssertFalse(e.landed([1: w1Target, 2: w2Target], targets: [1: w1Target, 2: w2Target]))
+        // 60 ms later, Electron clamps window 1 wider by 120 pt in place.
+        let bounced = CGRect(x: w1Target.minX, y: w1Target.minY, width: w1Target.width + 120, height: w1Target.height)
+        shot.windows[0].frame = bounced
+        shot.windows[1].frame = w2Target
+        let next = e.plan(shot)
+        XCTAssertEqual(e.minimums[1]?.width, bounced.width, "async bounce is learned as minimum width")
+        XCTAssertFalse(next.contains { $0.id == 1 }, "must not re-write the rejected target onto the bounced window")
+        let w2Next = try XCTUnwrap(next.first { $0.id == 2 }?.to, "neighbor adjusts in the same pass")
+        XCTAssertLessThan(w2Next.width, w2Target.width)
+    }
+
+    func testLateWaitPollsAtFrameRateFirstThenBacksOff() {
+        XCTAssertEqual(TileCauses.lateWait(looks: 0), 0.016)
+        XCTAssertEqual(TileCauses.lateWait(looks: 5), 0.016)
+        XCTAssertEqual(TileCauses.lateWait(looks: 6), 0.05)
+        XCTAssertEqual(TileCauses.lateWait(looks: 10), 0.1)
+    }
+
+    func testEnhancedUIHoldIsOffMainAndBatchedScanRunsInWindowsAll() throws {
+        let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
+        let hold = try XCTUnwrap(SourceText.block(after: "enum EnhancedUI", in: windows))
+        XCTAssertFalse(hold.contains("DispatchQueue.main"), "EnhancedUI restore must never block the main thread")
+        XCTAssertTrue(hold.contains("attributeUnsupported"), "unsupported apps must be cached")
+        let focus = try XCTUnwrap(SourceText.block(after: "func focus() -> Bool", in: windows))
+        XCTAssertFalse(focus.contains("AXUIElementSetMessagingTimeout(element, 0)"), "focus must not reset AX timeout to 6s default")
+        let all = try XCTUnwrap(SourceText.block(after: "static func all(asking apps: Set<pid_t>)", in: windows))
+        XCTAssertTrue(all.contains("scanAttributes(") && windows.contains("AXUIElementCopyMultipleAttributeValues"),
+                      "Windows.all must batch per-window attributes in one AX round-trip")
+        let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let restore = try XCTUnwrap(SourceText.block(after: "func restoreAll()", in: spaces))
+        XCTAssertTrue(restore.contains("EnhancedUI.restoreAll()"), "quit must restore any held AXEnhancedUserInterface")
+    }
 }

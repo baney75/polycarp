@@ -259,7 +259,10 @@ public struct TilingEngine: Equatable, Sendable {
             let here = shot.windows.filter { $0.workspace == workspace }
             if options.tiles(workspace) {
                 arrange(workspace, place, here, focused: shot.focused)
-                for w in here { disprove(w) }
+                for w in here {
+                    disprove(w)
+                    noteBounce(w)
+                }
                 let targets = stow(frames(workspace), place.area, shot)
                 for w in here { if let t = targets[w.id], let m = move(w, to: t) { moves.append(m) } }
             }
@@ -318,18 +321,25 @@ public struct TilingEngine: Equatable, Sendable {
             }
             a.landed = now
             asked[id] = a
-            var least = minimums[id] ?? .zero, round = rounded[id] ?? .zero
-            let was = (least, round), learns = lessons[id, default: 0] < Self.mostLessons, rounds = roundings[id, default: 0] < Self.mostLessons
-            if over.width > Self.grid { if learns { least.width = max(least.width, now.width) } } else if over.width > Self.close, rounds { round.width = now.width }
-            if over.height > Self.grid { if learns { least.height = max(least.height, now.height) } } else if over.height > Self.close, rounds { round.height = now.height }
-            guard (least, round) != was else { continue }
-            if least != was.0 { lessons[id, default: 0] += 1 }
-            if round != was.1 { roundings[id, default: 0] += 1 }
-            minimums[id] = least == .zero ? nil : least
-            rounded[id] = round == .zero ? nil : round
-            learned = true
+            if learn(id, now: now, target: a.target) { learned = true }
         }
         return learned
+    }
+
+    /// Records a minimum or rounding floor when a window settles (or bounces back asynchronously) larger than `target`.
+    @discardableResult
+    private mutating func learn(_ id: WindowID, now: CGRect, target: CGRect) -> Bool {
+        let over = CGSize(width: now.width - target.width, height: now.height - target.height)
+        var least = minimums[id] ?? .zero, round = rounded[id] ?? .zero
+        let was = (least, round), learns = lessons[id, default: 0] < Self.mostLessons, rounds = roundings[id, default: 0] < Self.mostLessons
+        if over.width > Self.grid { if learns { least.width = max(least.width, now.width) } } else if over.width > Self.close, rounds { round.width = now.width }
+        if over.height > Self.grid { if learns { least.height = max(least.height, now.height) } } else if over.height > Self.close, rounds { round.height = now.height }
+        guard (least, round) != was else { return false }
+        if least != was.0 { lessons[id, default: 0] += 1 }
+        if round != was.1 { roundings[id, default: 0] += 1 }
+        minimums[id] = least == .zero ? nil : least
+        rounded[id] = round == .zero ? nil : round
+        return true
     }
 
     /// Frames written to these windows, on their way (R-TS5): a plan asks for the same target again only once they land.
@@ -561,6 +571,18 @@ public struct TilingEngine: Equatable, Sendable {
     private mutating func disprove(_ w: TilingWindow) {
         guard asked[w.id]?.flying != true, let m = minimums[w.id], w.frame.width < m.width - Self.close || w.frame.height < m.height - Self.close else { return }
         minimums[w.id] = CGSize(width: min(m.width, w.frame.width), height: min(m.height, w.frame.height))
+    }
+
+    /// Electron and Chromium apps can accept `AXSize` synchronously, report the target frame during settle, and clamp
+    /// wider or taller 40 to 100 ms later. Catching that in-place bounce before solving learns the floor in one pass
+    /// instead of flickering the rejected target back onto the window.
+    private mutating func noteBounce(_ w: TilingWindow) {
+        guard var a = asked[w.id], !a.flying, !a.back, let landed = a.landed, Self.near(landed, a.target),
+              abs(w.frame.minX - landed.minX) <= Self.grid, abs(w.frame.minY - landed.minY) <= Self.grid,
+              w.frame.width > a.target.width + Self.close || w.frame.height > a.target.height + Self.close else { return }
+        learn(w.id, now: w.frame, target: a.target)
+        a.landed = w.frame
+        asked[w.id] = a
     }
 
     // MARK: Windows that come and go
