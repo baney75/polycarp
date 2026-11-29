@@ -242,7 +242,7 @@ final class NoticeWatcher: ObservableObject {
 
     /// Notification Center itself, as a click on macOS's clock opens it.
     func openCenter(tries: Int = 3) {
-        let apps = ["com.apple.controlcenter", "com.apple.systemuiserver"].flatMap { id in
+        let apps = NoticeReader.clockOwners.flatMap { id in
             NSRunningApplication.runningApplications(withBundleIdentifier: id).map { (pid: $0.processIdentifier, bundle: id) }
         }
         queue.async { [weak self] in

@@ -248,4 +248,44 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(s.notices[0].banner.title, "\(NoticeShelf.most + 19)")
         XCTAssertEqual(s.count, "99+")
     }
+
+    func testMacOS27LiveBannerWithEmptyWidgetsOverlayIsNotNotificationCenterOpen() {
+        let live = NoticeNode(children: [
+            NoticeNode(children: [banner("Messages", "Ann", "Hi")]),
+            NoticeNode(identifier: "widgets-overlay-view"),
+        ])
+        let r = NoticeReader.read([live])
+        XCTAssertFalse(r.centerOpen, "macOS 27 keeps an empty widgets-overlay-view beside live banners")
+        XCTAssertEqual(r.banners.map(\.title), ["Ann"])
+        var s = NoticeShelf()
+        XCTAssertEqual(s.take(r, at: now).count, 1)
+        XCTAssertEqual(s.unread, 1)
+    }
+
+    func testMacOS27OpenNotificationCenterIsStillDetected() {
+        let withList = NoticeNode(children: [
+            NoticeNode(children: [NoticeNode(identifier: "AXNotificationListItems", children: [banner("Messages", "Old", "Hi")])]),
+            NoticeNode(identifier: "widgets-overlay-view"),
+        ])
+        XCTAssertTrue(NoticeReader.read([withList]).centerOpen)
+        let withEditor = NoticeNode(children: [
+            NoticeNode(children: [banner("Messages", "Old", "Hi")]),
+            NoticeNode(identifier: "widget-editor-button"),
+            NoticeNode(identifier: "widgets-overlay-view"),
+        ])
+        XCTAssertTrue(NoticeReader.read([withEditor]).centerOpen)
+        let withWidgetInsideOverlay = NoticeNode(children: [
+            NoticeNode(children: [banner("Messages", "Old", "Hi")]),
+            NoticeNode(identifier: "widgets-overlay-view", children: [NoticeNode(identifier: "widget-clock")]),
+        ])
+        XCTAssertTrue(NoticeReader.read([withWidgetInsideOverlay]).centerOpen)
+    }
+
+    func testOpenCenterChecksMenuBarAgentForMacOS27() throws {
+        XCTAssertEqual(NoticeReader.clockOwners, ["com.apple.MenuBarAgent", "com.apple.controlcenter", "com.apple.systemuiserver"])
+        let watcher = try Repo.text("Sources/BaneySpaces/NoticeWatcher.swift")
+        let openCenter = try XCTUnwrap(watcher.range(of: "func openCenter("))
+        XCTAssertTrue(watcher[openCenter.upperBound...].prefix(300).contains("NoticeReader.clockOwners"),
+                      "openCenter must check MenuBarAgent (macOS 27) alongside ControlCenter and SystemUIServer")
+    }
 }
