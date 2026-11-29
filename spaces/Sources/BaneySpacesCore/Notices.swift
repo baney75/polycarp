@@ -76,7 +76,7 @@ public enum NoticeReader {
             func walk(_ n: NoticeNode, _ path: [Int]) {
                 guard left > 0 else { return }
                 left -= 1
-                if n.identifier == "header" { marked = true }
+                if n.identifier == "header" || n.identifier == "AXNotificationListItems" { marked = true }
                 if isWidget(n) { marked = true; return }
                 guard path.count <= maxDepth else { return }
                 if subroles.contains(n.subrole) {
@@ -105,8 +105,15 @@ public enum NoticeReader {
     /// The name of a notification that doesn't say whose it is.
     public static let unknown = "Notification"
 
-    /// A widget, under which nothing is read.
-    public static func isWidget(_ n: NoticeNode) -> Bool { n.identifier.hasPrefix("widget") }
+    /// The bundle identifiers that can own macOS's clock menu extra (which opens Notification Center when pressed).
+    /// macOS 27 moved system menu extras into `MenuBarAgent`; older macOS uses `ControlCenter` or `SystemUIServer`.
+    public static let clockOwners = ["com.apple.MenuBarAgent", "com.apple.controlcenter", "com.apple.systemuiserver"]
+
+    /// A widget (or the widget editor), under which nothing is read. macOS 27 keeps an empty `widgets-overlay-view`
+    /// in the banner window even while Notification Center is closed, so that container itself is not a widget.
+    public static func isWidget(_ n: NoticeNode) -> Bool {
+        n.identifier.hasPrefix("widget") && n.identifier != "widgets-overlay-view"
+    }
 
     private static func banner(_ n: NoticeNode, _ path: [Int], _ names: Set<String>, _ left: inout Int) -> NoticeBanner? {
         var words: [String: String] = [:]
