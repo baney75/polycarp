@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   changes:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","tentmaker","linux"]') }}
+    runs-on: ubuntu-24.04
     outputs:
       cli: ${{ steps.f.outputs.cli }}
       spaces: ${{ steps.f.outputs.spaces }}
@@ -406,7 +406,7 @@ jobs:
   omarchy:
     needs: changes
     if: needs.changes.outputs.omarchy == 'true'
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","tentmaker","linux"]') }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The plugin's models, scripts and package
@@ -418,7 +418,7 @@ jobs:
   ci-ok:
     if: always()
     needs: [changes, cli, browser-sync, browser-sync-deny, spaces, spaces-terminal, spaces-terminal-bundle, spaces-windows, spaces-windows-live, spaces-windows-speed, spaces-bundle, omarchy]
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","tentmaker","linux"]') }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Every job passed or was skipped
         env:
