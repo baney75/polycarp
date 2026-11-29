@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 source scripts/product.env
 VERSION=$(cat VERSION)
 APP=build/$PRODUCT_NAME.app
-rm -rf build && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin" "$APP/Contents/Resources/skill" "$APP/Contents/Resources/licenses"
+# Preserve build/cli-target so CI rust-cache hits survive into cargo build; clean the app bundle and iconset fresh.
+rm -rf "$APP" "build/$PRODUCT_NAME.iconset" build/browser-parts && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin" "$APP/Contents/Resources/skill" "$APP/Contents/Resources/licenses"
 
 # The built-in terminal (libghostty, from scripts/build-ghostty.sh) links only into an Apple silicon build that has the
 # library. Any other build compiles the terminal out and says so once. SwiftPM caches the manifest on its environment,

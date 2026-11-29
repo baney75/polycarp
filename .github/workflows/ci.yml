@@ -168,14 +168,19 @@ jobs:
         working-directory: spaces
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: spaces/.build
+          key: swift-spaces-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/Sources/**', 'spaces/Tests/**') }}
+          restore-keys: |
+            swift-spaces-${{ runner.arch }}-
       - name: Check the install scripts
         run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
       - name: Test
-        run: swift test
+        run: swift test --parallel
 
   # The built-in terminal: libghostty from the pinned Ghostty (spaces/ghostty/PIN), built once per pin and cached,
-  # then Polycarp built, tested and bundled with it linked. The spaces job above builds and tests without it, as an
-  # Intel or universal build and a Mac without the Metal Toolchain do.
+  # then Polycarp built and tested with it linked (bundle runs in parallel in spaces-terminal-bundle).
   spaces-terminal:
     needs: changes
     if: needs.changes.outputs.spaces == 'true'
@@ -193,6 +198,12 @@ jobs:
         with:
           path: spaces/ghostty/lib
           key: ghostty-${{ runner.arch }}-${{ hashFiles('spaces/ghostty/PIN', 'spaces/scripts/build-ghostty.sh') }}
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: spaces/.build
+          key: swift-terminal-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/ghostty/PIN', 'spaces/Sources/**', 'spaces/Tests/**') }}
+          restore-keys: |
+            swift-terminal-${{ runner.arch }}-
       - name: Zig and the Metal Toolchain for the libghostty build
         if: steps.ghostty.outputs.cache-hit != 'true'
         run: |
@@ -200,14 +211,44 @@ jobs:
           xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Build libghostty
         run: scripts/build-ghostty.sh
-      - name: Build with the terminal linked
+      - name: Test and verify terminal symbol
         run: |
-          POLYCARP_TERMINAL=1 swift build
+          POLYCARP_TERMINAL=1 swift test --parallel
+          POLYCARP_TERMINAL=1 swift build --product BaneySpaces
           # Into a file first: with pipefail, grep -q quitting early kills nm with SIGPIPE and fails the step.
           nm "$(POLYCARP_TERMINAL=1 swift build --show-bin-path)/BaneySpaces" > "$RUNNER_TEMP/symbols.txt"
           grep -q ' T _ghostty_app_new$' "$RUNNER_TEMP/symbols.txt"
-      - name: Test with the terminal linked
-        run: POLYCARP_TERMINAL=1 swift test
+
+  spaces-terminal-bundle:
+    needs: changes
+    if: needs.changes.outputs.spaces == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: spaces
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: ghostty
+        with:
+          path: spaces/ghostty/lib
+          key: ghostty-${{ runner.arch }}-${{ hashFiles('spaces/ghostty/PIN', 'spaces/scripts/build-ghostty.sh') }}
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: spaces/.build
+          key: swift-terminal-bundle-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/ghostty/PIN', 'spaces/Sources/**') }}
+          restore-keys: |
+            swift-terminal-bundle-${{ runner.arch }}-
+      - name: Zig and the Metal Toolchain for the libghostty build
+        if: steps.ghostty.outputs.cache-hit != 'true'
+        run: |
+          scripts/fetch-zig.sh >> "$GITHUB_PATH"
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Build libghostty
+        run: scripts/build-ghostty.sh
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: |
@@ -339,6 +380,12 @@ jobs:
         working-directory: spaces
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: spaces/.build
+          key: swift-bundle-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/Sources/**') }}
+          restore-keys: |
+            swift-bundle-${{ runner.arch }}-
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: |
@@ -370,7 +417,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, cli, browser-sync, browser-sync-deny, spaces, spaces-terminal, spaces-windows, spaces-windows-live, spaces-windows-speed, spaces-bundle, omarchy]
+    needs: [changes, cli, browser-sync, browser-sync-deny, spaces, spaces-terminal, spaces-terminal-bundle, spaces-windows, spaces-windows-live, spaces-windows-speed, spaces-bundle, omarchy]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed or was skipped
