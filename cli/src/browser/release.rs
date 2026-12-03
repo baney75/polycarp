@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::time::Duration;
 
+use super::download;
 use super::listing;
 pub use super::listing::{parts, Release};
 use super::tools::{must, Call, Tools};
@@ -29,8 +30,11 @@ pub fn curl(limit: u64, more: &[&dyn AsRef<OsStr>]) -> Call {
 }
 
 pub fn newest(tools: &dyn Tools, arch: &str) -> Result<Release, Refused> {
-    let accept = "Accept: application/vnd.github+json";
-    let call = curl(60, &[&"--header", &accept, &"--", &FEED]);
+    let token = download::feed_token();
+    let args = download::feed_args(FEED, token.is_some());
+    let refs: Vec<&dyn AsRef<OsStr>> = args.iter().map(|a| a as &dyn AsRef<OsStr>).collect();
+    let mut call = curl(60, &refs);
+    call.input = token;
     let ran = must(tools, "release", &call)?;
     parse(&ran.out, arch)
 }

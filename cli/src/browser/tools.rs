@@ -2,7 +2,7 @@
 //! of arguments, with a small fixed environment and a time limit.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -19,6 +19,8 @@ pub struct Call {
     pub home: Option<PathBuf>,
     /// Tidying up after a step, such as letting go of a disk image: it runs even after Ctrl-C.
     pub cleanup: bool,
+    /// Optional stdin fed to the command (for example curl `--header @-` so tokens stay out of argv).
+    pub input: Option<String>,
 }
 
 impl Call {
@@ -29,6 +31,7 @@ impl Call {
             limit: Duration::from_secs(600),
             home: None,
             cleanup: false,
+            input: None,
         }
     }
 
@@ -96,9 +99,18 @@ impl Tools for System {
                 command.env(key, home);
             }
         }
-        command.stdin(Stdio::null()).stdout(Stdio::piped());
+        command
+            .stdin(if call.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped());
         command.stderr(Stdio::piped()).process_group(0);
         let mut child = command.spawn()?;
+        if let (Some(input), Some(mut stdin)) = (&call.input, child.stdin.take()) {
+            let _ = stdin.write_all(input.as_bytes());
+        }
         let group = child.id() as i32;
         let out = drain(child.stdout.take());
         let err = drain(child.stderr.take());

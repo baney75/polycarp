@@ -5,6 +5,8 @@
 mod change;
 mod chromium;
 mod cookies;
+#[allow(dead_code)]
+mod download;
 mod gone;
 mod import;
 mod install;
