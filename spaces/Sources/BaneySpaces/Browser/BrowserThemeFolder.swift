@@ -10,7 +10,11 @@ enum BrowserThemeFolder {
     static func sync(_ theme: PolycarpTheme?, systemDark: Bool, at folder: URL = folder) {
         let file = folder.appendingPathComponent("manifest.json")
         guard let theme else {
-            if FileManager.default.fileExists(atPath: folder.path) { try? FileManager.default.removeItem(at: folder) }
+            if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) }
+            // Keep sibling `icon.icns` managed by AppIconKeeper; only remove the folder if empty.
+            if let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path), entries.isEmpty {
+                try? FileManager.default.removeItem(at: folder)
+            }
             return
         }
         let data = BrowserTheme.manifest(theme, systemDark: systemDark)

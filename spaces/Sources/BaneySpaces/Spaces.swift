@@ -1276,8 +1276,17 @@ final class Spaces {
     /// Takes windows out of full screen, and with `fill` fills the screen with each. Calls back
     /// with the windows that refused, which are remembered so they aren't asked again.
     private func leaveFullScreen(_ fullScreen: [Window], fill: Bool, then: @escaping ([Window]) -> Void) {
-        fullScreen.forEach { $0.exitFullScreen() }
-        // Some apps (Chromium browsers among them) ignore the request. Their green button doesn't.
+        let chromium = Set(["net.imput.helium", "com.baney.polycarp.browser", "com.google.Chrome",
+                            "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac",
+                            "com.vivaldi.Vivaldi", "company.thebrowser.Browser"])
+        for w in fullScreen {
+            w.exitFullScreen()
+            // Chromium browsers ignore AXFullScreen = false; press their fullscreen button immediately instead of stalling 0.8 s.
+            if let bid = NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier, chromium.contains(bid) {
+                w.pressFullScreenButton()
+            }
+        }
+        // Any non-Chromium app that ignored AXFullScreen gets the green button fallback.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             fullScreen.filter(\.isFullScreen).forEach { $0.pressFullScreenButton() }
         }
@@ -2639,19 +2648,29 @@ final class Spaces {
     }
 
     /// Parks, in place and at once, the other windows of apps that have a window here. Hiding
-    /// such an app would hide the window you came for, so these move where they are.
+    /// such an app would hide the window you came for, so these move where they are. Reads frames
+    /// from the window server and moves in parallel lanes so Helium/Chromium never blocks main.
     private func parkAlongside(_ how: Concealment, screens: [CGRect]) {
         let spot = Geometry.hidingSpot(screens: screens)
-        for id in how.park {
-            guard let w = windows[id], how.showApps.contains(w.pid), !w.isMinimized,
-                  saved.frames[id] == nil || w.frame.map({ !Geometry.isStranded($0, screens: screens) }) == true else { continue }
-            if saved.frames[id] == nil {
-                // Visible until now: remember where it stood. No readable frame, no parking.
-                guard let f = w.frame else { continue }
-                saved.frames[id] = f
-            }
-            w.setOrigin(spot)
+        let candidates = how.park.compactMap { id -> Window? in
+            guard let w = windows[id], how.showApps.contains(w.pid), !isMinimized(id) else { return nil }
+            return w
         }
+        guard !candidates.isEmpty else { return }
+        let bounds = WindowMoves.bounds(of: Set(candidates.map(\.id)))
+        var toPark: [Window] = []
+        for w in candidates {
+            let f = bounds[w.id] ?? w.frame
+            if saved.frames[w.id] == nil {
+                guard let f else { continue }
+                saved.frames[w.id] = f
+            } else if f.map({ Geometry.isStranded($0, screens: screens) }) == true {
+                continue
+            }
+            toPark.append(w)
+        }
+        guard !toPark.isEmpty else { return }
+        WindowMoves.move(toPark, to: spot)
     }
 
     /// Brings parked windows back to where they stood, unseen. A window whose whole path is
@@ -2718,10 +2737,16 @@ final class Spaces {
     /// then on.
     private func settle(_ ids: Set<WindowID>, goal: Settling.Goal, screens: [CGRect], then: @escaping () -> Void) {
         WindowMoves.settle(ids, goal: goal, screens: screens) { [self] slow in
-            for pid in Set(slow.compactMap { windows[$0]?.pid }) {
+            let slowPids = Set(slow.compactMap { windows[$0]?.pid })
+            let fastPids = Set(ids.subtracting(slow).compactMap { windows[$0]?.pid }).subtracting(slowPids)
+            for pid in fastPids {
+                if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier { SlowMovers.recordFast(id) }
+            }
+            for pid in slowPids {
                 guard let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, !SlowMovers.bundleIDs.contains(id) else { continue }
-                SlowMovers.bundleIDs.insert(id)
-                Trace.log("slow mover: \(id) animates its moves; hiding it instead of parking")
+                if SlowMovers.recordSlow(id) {
+                    Trace.log("slow mover: \(id) animated \(SlowMovers.threshold) moves in a row; hiding it instead of parking")
+                }
             }
             then()
         }

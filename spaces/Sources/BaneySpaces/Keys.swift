@@ -277,10 +277,28 @@ enum UnhideUndoesMoves {
 
 enum SlowMovers {
     private static let key = "slowMovers2"
+    static let threshold = 3
+    private static var strikes: [String: Int] = [:]
 
     static var bundleIDs: Set<String> {
         get { Set(UserDefaults.standard.array(forKey: key) as? [String] ?? []) }
         set { UserDefaults.standard.set(newValue.sorted(), forKey: key) }
+    }
+
+    /// Requires consecutive slow moves before permanently downgrading an app from parking to hiding,
+    /// so a single heavy Helium tab hitch never breaks multi-display parking for the rest of the session.
+    @discardableResult
+    static func recordSlow(_ id: String) -> Bool {
+        let count = strikes[id, default: 0] + 1
+        strikes[id] = count
+        guard count >= threshold else { return false }
+        bundleIDs.insert(id)
+        strikes.removeValue(forKey: id)
+        return true
+    }
+
+    static func recordFast(_ id: String) {
+        strikes.removeValue(forKey: id)
     }
 
     static func contains(_ pid: pid_t) -> Bool {

@@ -496,32 +496,63 @@ function askFiltersHost(request) {
     } catch (e) { resolve({ failed: String(e && e.message || e) }); }
   });
 }
+async function storeAppList(r, op, key, field, most, errField) {
+  const cur = (await chrome.storage.local.get(key))[key] || null;
+  let next;
+  if (r && r.ok === true && Array.isArray(r[op])) next = { [field]: r[op].slice(0, most), connected: true };
+  else if (r && r.failed && /not found|forbidden/i.test(r.failed)) next = { [field]: [], connected: false };
+  else if (r && r.ok === false && r.error === "there is no request called " + op) next = { [field]: [], connected: true };
+  else {
+    const msg = (r && ((errField && r[errField]) || r.error || r.failed)) ? String((errField && r[errField]) || r.error || r.failed).slice(0, 300) : "Polycarp gave no answer";
+    next = { [field]: (cur && cur[field]) || [], connected: true, error: msg };
+  }
+  if (JSON.stringify(next) !== JSON.stringify(cur)) await chrome.storage.local.set({ [key]: next });
+}
 // One list: ask for `op`, keep the reply's `op` list under `key` as { [field]: list, connected, error }.
 async function keepAppList(op, key, field, most) {
   const cur = (await chrome.storage.local.get(key))[key] || null;
-  let next;
-  if (!(await appConnected())) next = { [field]: [], connected: false };
-  else {
-    const r = await askFiltersHost({ op });
-    if (r && r.ok === true && Array.isArray(r[op])) next = { [field]: r[op].slice(0, most), connected: true };
-    // No Polycarp on this computer (or not allowed to talk to it): nothing from it, and no error to show.
-    else if (r && r.failed && /not found|forbidden/i.test(r.failed)) next = { [field]: [], connected: false };
-    // An app from before this list existed.
-    else if (r && r.ok === false && r.error === "there is no request called " + op) next = { [field]: [], connected: true };
-    // The app answered with an error, or the call broke: keep the last list it sent and say why on the Settings page.
-    else next = { [field]: (cur && cur[field]) || [], connected: true, error: (r && (r.error || r.failed)) ? String(r.error || r.failed).slice(0, 300) : "Polycarp gave no answer" };
+  if (!(await appConnected())) {
+    const next = { [field]: [], connected: false };
+    if (JSON.stringify(next) !== JSON.stringify(cur)) await chrome.storage.local.set({ [key]: next });
+    return;
   }
-  if (JSON.stringify(next) !== JSON.stringify(cur)) await chrome.storage.local.set({ [key]: next });
+  await storeAppList(await askFiltersHost({ op }), op, key, field, most, null);
 }
 function refreshAppFilters() {
   const F = globalThis.PolycarpFilters, E = globalThis.PolycarpEdits;
   if (filtersAsking) return filtersAsking;
-  P.askTheme().catch(() => {}); // no page waits for it
-  filtersAsking = Promise.allSettled([
-    F ? keepAppList("filters", F.APP_KEY, "rules", 500) : null,
-    E ? keepAppList("edits", E.APP_KEY, "edits", E.MAX.edits) : null
-  ])
-    // Only once both answers are kept: a page that asks before then waits for them.
+  filtersAsking = (async () => {
+    if (!(await appConnected())) {
+      await P.keepTheme(null).catch(() => {});
+      if (F) await keepAppList("filters", F.APP_KEY, "rules", 500);
+      if (E) await keepAppList("edits", E.APP_KEY, "edits", E.MAX.edits);
+      return;
+    }
+    const r = await askFiltersHost({ op: "sync" });
+    if (r && r.ok === true) {
+      await Promise.allSettled([
+        P.keepTheme(r),
+        F ? storeAppList(r, "filters", F.APP_KEY, "rules", 500, "filtersError") : null,
+        E ? storeAppList(r, "edits", E.APP_KEY, "edits", E.MAX.edits, "editsError") : null
+      ]);
+      return;
+    }
+    // Older host without `sync`: fall back to individual requests.
+    if (r && r.ok === false && r.error === "there is no request called sync") {
+      P.askTheme().catch(() => {});
+      await Promise.allSettled([
+        F ? keepAppList("filters", F.APP_KEY, "rules", 500) : null,
+        E ? keepAppList("edits", E.APP_KEY, "edits", E.MAX.edits) : null
+      ]);
+      return;
+    }
+    await Promise.allSettled([
+      P.keepTheme(r),
+      F ? storeAppList(r, "filters", F.APP_KEY, "rules", 500, "filtersError") : null,
+      E ? storeAppList(r, "edits", E.APP_KEY, "edits", E.MAX.edits, "editsError") : null
+    ]);
+  })()
+    // Only once answers are kept: a page that asks before then waits for them.
     .then(() => chrome.storage.session.set({ [FILTERS_AT]: Date.now() })).catch(() => {})
     .finally(() => { filtersAsking = null; });
   return filtersAsking;

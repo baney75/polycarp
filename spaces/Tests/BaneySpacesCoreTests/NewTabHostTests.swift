@@ -261,6 +261,28 @@ final class NewTabHostTests: XCTestCase {
         XCTAssertEqual(NewTabHost.targets(home: home, existing: []), [])
     }
 
+    func testSyncReturnsThemeFiltersAndEditsInOneCall() throws {
+        let reply = try ask(#"{"op":"sync"}"#, source())
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+        XCTAssertNotNil(reply["filters"] as? [Any])
+        XCTAssertNotNil(reply["edits"] as? [Any])
+    }
+
+    func testHeliumSpacesAndThemeFolderSafeguardsAreWired() throws {
+        let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let alongside = try XCTUnwrap(SourceText.block(after: "private func parkAlongside(", in: spaces))
+        XCTAssertTrue(alongside.contains("WindowMoves.bounds(of:"), "parkAlongside reads bounds from WindowServer")
+        XCTAssertTrue(alongside.contains("WindowMoves.move("), "parkAlongside moves in parallel lanes")
+        let leaveFS = try XCTUnwrap(SourceText.block(after: "private func leaveFullScreen(", in: spaces))
+        XCTAssertTrue(leaveFS.contains("net.imput.helium") && leaveFS.contains("pressFullScreenButton()"),
+                      "Chromium fullscreen exit presses the fullscreen button immediately")
+        let keys = try SourceText.code("Sources/BaneySpaces/Keys.swift")
+        XCTAssertTrue(keys.contains("static func recordSlow("), "SlowMovers requires consecutive slow moves before hiding")
+        let themeFolder = try SourceText.code("Sources/BaneySpaces/Browser/BrowserThemeFolder.swift")
+        XCTAssertTrue(themeFolder.contains("contentsOfDirectory(atPath: folder.path)"),
+                      "BrowserThemeFolder keeps sibling icon.icns when clearing manifest.json")
+    }
+
     func testRegisterWritesOnlyIntoBrowsersThatExistAndOnlyWhenChanged() throws {
         let home = folder.appendingPathComponent("home", isDirectory: true)
         let helium = home.appendingPathComponent("Library/Application Support/net.imput.helium", isDirectory: true)
