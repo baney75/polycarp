@@ -71,4 +71,18 @@ final class TilingDragTests: XCTestCase {
         var restless = drag()
         XCTAssertEqual((0..<40).map { restless.settled(frame.offsetBy(dx: Double($0), dy: 0)) }.firstIndex(of: true), 24, "nor later than 250 ms")
     }
+
+    func testDropTargetReportsSwapSplitAndEdgeIntents() throws {
+        var e = TilingEngine()
+        var o = TilingOptions()
+        o.everywhere = true
+        e.apply(o)
+        let area = CGRect(x: 0, y: 25, width: 1600, height: 1000)
+        let windows = [1, 2].map { TilingWindow(id: WindowID($0), pid: 7, bundle: "app", workspace: 1, frame: CGRect(x: 40, y: 60, width: 700, height: 500)) }
+        _ = e.plan(TilingShot(windows: windows, shown: [1: .init(display: "D1", area: area)], focused: 1))
+        let w2 = try XCTUnwrap(e.tile(of: 2))
+        XCTAssertEqual(e.dropTarget(1, at: CGPoint(x: w2.midX, y: w2.midY))?.intent, .swap)
+        XCTAssertEqual(e.dropTarget(1, at: CGPoint(x: w2.midX, y: w2.minY + 30))?.intent, .split(.up))
+        XCTAssertEqual(e.dropTarget(1, at: CGPoint(x: area.maxX - 4, y: w2.midY))?.intent, .edge(.right))
+    }
 }

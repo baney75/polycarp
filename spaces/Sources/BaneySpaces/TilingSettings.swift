@@ -143,14 +143,20 @@ struct WindowsPane: View {
         return HStack(spacing: 4) {
             ForEach(1...9, id: \.self) { n in
                 let on = options.tiles(n)
+                let agent = n == options.agentWorkspace
                 Button { settings.toggle(n) } label: {
                     Text("\(n)").font(Chrome.font(12, on ? .semibold : .regular)).frame(width: 24, height: 24)
+                        .foregroundStyle(agent ? Chrome.muted : (on ? Chrome.wash() : Chrome.wash(0.7)))
                         .background(Chrome.shape(.settingsCell, continuous: false).fill(on ? Chrome.lit(Chrome.accent, 0.28) : Chrome.cell(0.12)))
+                        .overlay(Chrome.shape(.settingsCell, continuous: false).strokeBorder(
+                            on ? Chrome.focusEdge(Chrome.accent) : Chrome.edge(0.12),
+                            lineWidth: Chrome.width(.settingsCell, focused: on)))
                 }
                 .buttonStyle(.plain)
-                .disabled(n == options.agentWorkspace)
+                .disabled(agent)
+                .opacity(agent ? 0.45 : 1)
                 .accessibilityLabel("Workspace \(n)")
-                .accessibilityValue(n == options.agentWorkspace ? "the agent workspace, never tiled" : on ? "tiles" : "doesn't tile")
+                .accessibilityValue(agent ? "the agent workspace, never tiled" : on ? "tiles" : "doesn't tile")
             }
         }
     }
@@ -190,7 +196,21 @@ struct WindowsPane: View {
     private func value<T>(_ get: @escaping () -> T, _ set: @escaping (T) -> Void) -> Binding<T> { Binding(get: get, set: set) }
 
     private func number(_ label: String, _ path: String, _ key: WritableKeyPath<Surfaces.Tiling, Int>, _ range: ClosedRange<Int>) -> some View {
-        SettingsRow(label) { stepper(label, t[keyPath: key], range, 2) { v in settings.set(path, .number(Double(v))) { $0[keyPath: key] = v } } }
+        let current = t[keyPath: key]
+        return SettingsRow(label) {
+            HStack(spacing: 8) {
+                Slider(value: Binding(
+                    get: { Double(current) },
+                    set: { v in
+                        let snapped = min(max(Int((v / 2).rounded()) * 2, range.lowerBound), range.upperBound)
+                        if snapped != t[keyPath: key] { settings.set(path, .number(Double(snapped))) { $0[keyPath: key] = snapped } }
+                    }), in: Double(range.lowerBound)...Double(range.upperBound), step: 2)
+                    .frame(width: 120)
+                    .accessibilityLabel(label)
+                    .accessibilityValue("\(current) points")
+                Text("\(current) pt").font(Chrome.font(12).monospacedDigit()).foregroundStyle(Chrome.muted).frame(width: 40, alignment: .trailing)
+            }
+        }
     }
 
     private func stepper(_ label: String, _ n: Int, _ range: ClosedRange<Int>, _ step: Int, _ set: @escaping (Int) -> Void) -> some View {
@@ -214,43 +234,104 @@ struct WindowsPane: View {
     }
 }
 
-/// Four windows laid out as the settings say, by the layout code itself.
+/// Live miniature desktop laid out by the tiling layout engine itself.
 struct TilingPreview: View {
     @ObservedObject private var appearance = Appearance.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var tiling: Surfaces.Tiling
+    @State private var windowCount = 4
 
-    private static let area = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+    private static let area = CGRect(x: 0, y: 0, width: 1600, height: 960)
+    private static let barHeight: CGFloat = 14
 
     /// Windows as a person leaves them, for `floating`.
     private static let loose: [(id: WindowID, frame: CGRect)] = [
-        (2, CGRect(x: 120, y: 90, width: 760, height: 520)), (3, CGRect(x: 820, y: 180, width: 640, height: 460)),
-        (4, CGRect(x: 240, y: 480, width: 620, height: 420)), (1, CGRect(x: 560, y: 320, width: 700, height: 500)),
+        (2, CGRect(x: 120, y: 90, width: 760, height: 500)), (3, CGRect(x: 820, y: 170, width: 640, height: 440)),
+        (4, CGRect(x: 240, y: 460, width: 620, height: 400)), (1, CGRect(x: 560, y: 300, width: 700, height: 480)),
     ]
 
-    private var frames: [(id: WindowID, frame: CGRect)] {
+    private var frames: [(id: WindowID, frame: CGRect, offscreen: Bool)] {
         let o = TilingOptions(tiling, agentWorkspace: nil)
+        let ids = (1...windowCount).map { WindowID($0) }
+        if o.style == .floating { return Self.loose.filter { ids.contains($0.id) }.map { ($0.id, $0.frame, false) } }
         var l = TileLayout(style: o.style)
-        l.sync([1, 2, 3, 4], focused: nil, area: Self.area)
-        if o.style == .floating { return Self.loose }
-        return l.frames(in: Self.area, gaps: o.gaps).filter { $0.value.maxX <= Self.area.maxX }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        l.sync(ids, focused: 1, area: Self.area)
+        var raw = l.frames(in: Self.area, gaps: o.gaps)
+        if ids.count == 1, let r = raw[1] {
+            let maxW: CGFloat? = {
+                switch tiling.loneWidth {
+                case .fill: return nil
+                case .smart: return CGFloat((Self.area.height * 1.4).rounded())
+                case .points(let w): return min(r.width, CGFloat(w))
+                }
+            }()
+            if let maxW, maxW < r.width {
+                raw[1] = CGRect(x: r.midX - maxW / 2, y: r.minY, width: maxW, height: r.height)
+            }
+        }
+        return raw.sorted { $0.key < $1.key }.map { item -> (id: WindowID, frame: CGRect, offscreen: Bool) in
+            (item.key, item.value, item.value.maxX > Self.area.maxX + 1)
+        }
     }
 
     var body: some View {
-        let scale = 0.15
-        ZStack(alignment: .topLeading) {
-            Chrome.shape(.settingsCell, continuous: false).fill(Chrome.cell(0.1))
-            ForEach(frames, id: \.id) { w in
-                Chrome.shape(.settingsCell, continuous: false)
-                    .fill(w.id == 1 ? Chrome.accent.opacity(0.5) : Chrome.wash(0.22))
-                    .frame(width: w.frame.width * scale, height: w.frame.height * scale)
-                    .offset(x: w.frame.minX * scale, y: w.frame.minY * scale)
+        let scale = 0.18
+        let desktopW = Self.area.width * scale
+        let desktopH = Self.area.height * scale
+        VStack(spacing: 10) {
+            VStack(spacing: 0) {
+                // Miniature Polycarp top bar
+                HStack(spacing: 4) {
+                    Capsule().fill(Chrome.accent).frame(width: 10, height: 4)
+                    Capsule().fill(Chrome.wash(0.28)).frame(width: 6, height: 4)
+                    Capsule().fill(Chrome.wash(0.28)).frame(width: 6, height: 4)
+                    Spacer()
+                    Capsule().fill(Chrome.wash(0.32)).frame(width: 24, height: 4)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: Self.barHeight)
+                .background(Chrome.panel(0.92))
+
+                ZStack(alignment: .topLeading) {
+                    Chrome.cell(0.14)
+                    ForEach(frames, id: \.id) { w in
+                        let active = w.id == 1
+                        VStack(spacing: 0) {
+                            HStack(spacing: 2) {
+                                Circle().fill(active ? Chrome.accent : Chrome.wash(0.25)).frame(width: 3, height: 3)
+                                Circle().fill(Chrome.wash(0.2)).frame(width: 3, height: 3)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.top, 3)
+                            Spacer()
+                        }
+                        .frame(width: max(6, w.frame.width * scale), height: max(6, w.frame.height * scale))
+                        .background(Chrome.shape(.settingsCell).fill(active ? Chrome.lit(Chrome.accent, 0.24) : Chrome.panel(0.88)))
+                        .overlay(Chrome.shape(.settingsCell).strokeBorder(
+                            active ? Chrome.focusEdge(Chrome.accent) : Chrome.edge(0.22),
+                            lineWidth: Chrome.width(.settingsCell, focused: active)))
+                        .opacity(w.offscreen ? 0.42 : 1)
+                        .offset(x: w.frame.minX * scale, y: w.frame.minY * scale)
+                    }
+                }
+                .frame(width: desktopW, height: desktopH)
+                .clipped()
             }
+            .clipShape(Chrome.shape(.settingsTile))
+            .overlay(Chrome.shape(.settingsTile).strokeBorder(Chrome.edge(0.22), lineWidth: Chrome.width(.settingsTile, focused: false)))
+
+            Picker("Preview windows", selection: $windowCount) {
+                Text("1 window").tag(1)
+                Text("2 windows").tag(2)
+                Text("4 windows").tag(4)
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(width: 220)
         }
-        .frame(width: Self.area.width * scale, height: Self.area.height * scale)
         .animation(reduceMotion ? nil : Chrome.ease(0.15), value: tiling)
-        .accessibilityElement()
-        .accessibilityLabel("Four windows in the \(tiling.style) style")
+        .animation(reduceMotion ? nil : Chrome.ease(0.15), value: windowCount)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(windowCount) windows in the \(tiling.style) style")
     }
 }
 

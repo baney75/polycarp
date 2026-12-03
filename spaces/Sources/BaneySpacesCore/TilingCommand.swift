@@ -275,6 +275,34 @@ extension TilingEngine {
 
     // MARK: Dragging
 
+    /// Where a dragged window would land and why, for the drop outline badge.
+    public func dropTarget(_ id: WindowID, at point: CGPoint) -> TileDropTarget? {
+        if let t = tabs(at: point, for: id) {
+            let groupTile = tile(of: t.front).map { $0.union(t.frame) } ?? t.frame
+            return TileDropTarget(frame: groupTile, intent: .joinGroup)
+        }
+        if let (_, slot, drop) = drop(id, at: point),
+           let frame = slot.layout.dropFrame(drop, id, area: slot.area, gaps: options.gaps, minimums: needs(slot)) {
+            let intent: TileDropIntent
+            switch drop {
+            case .swap: intent = .swap
+            case .beside(_, let d): intent = .split(d)
+            case .edge(let d): intent = .edge(d)
+            }
+            return TileDropTarget(frame: frame, intent: intent)
+        }
+        guard let w = seen[id], inSight.contains(w.workspace) else { return nil }
+        for workspace in inSight where options.tiles(workspace) {
+            guard let key = key(workspace), var slot = slots[key], !slot.holds(id), slot.area.contains(point) else { continue }
+            var after = self
+            after.landing[id] = point
+            after.insert(id, beside: slot.focused, mirrored: options.side == .before, &slot)
+            after.slots[key] = slot
+            if let frame = after.frames(workspace)[id] { return TileDropTarget(frame: frame, intent: .acrossDisplay) }
+        }
+        return nil
+    }
+
     /// Where a window held over a tiled workspace in sight would go, for the outline. Nil over its own tile and off every
     /// area.
     public func dropFrame(_ id: WindowID, at point: CGPoint) -> CGRect? {
@@ -390,5 +418,25 @@ extension TilingEngine {
         let order = displays.sorted { ($0.value.minX, $0.value.minY, $0.key) < ($1.value.minX, $1.value.minY, $1.key) }.map(\.key)
         guard order.count > 1, let i = order.firstIndex(of: from) else { return nil }
         return order[(i + 1) % order.count]
+    }
+}
+
+/// What a dragged window will do when released at the pointer, for the drop preview badge.
+public enum TileDropIntent: Equatable, Sendable {
+    case swap
+    case split(TileDirection)
+    case edge(TileDirection)
+    case joinGroup
+    case acrossDisplay
+    case float
+}
+
+/// The target outline frame and its semantic intent.
+public struct TileDropTarget: Equatable, Sendable {
+    public var frame: CGRect
+    public var intent: TileDropIntent
+    public init(frame: CGRect, intent: TileDropIntent) {
+        self.frame = frame
+        self.intent = intent
     }
 }

@@ -18,6 +18,7 @@ extension Tiling {
             case .changed:
                 key()
                 if case .move = command, let pressed { action(.move, how: "key", at: pressed, workspace: n) }
+                announce(command, on: n)
                 look()
                 done(nil)
             case .focus(let id):
@@ -110,6 +111,10 @@ extension Tiling {
         let next = was.toggled(n)
         engine.apply(next)
         changed()
+        let on = next.tiles(n)
+        hud.show(.badge(symbol: on ? "square.split.2x2" : "macwindow.on.rectangle",
+                        title: on ? "Tiling On" : "Tiling Off"),
+                 on: spaces.model.display(showing: n))
         look()
         Spaces.writer.async { [weak self] in
             let failed = Self.write(from: was, to: next)
@@ -149,6 +154,33 @@ extension Tiling {
             return "there is no other display"
         }
         return go(to: there, carrying: id)
+    }
+
+    /// Brief visual feedback on layout/mode keyboard actions.
+    private func announce(_ command: TilingCommand, on n: Int) {
+        let display = spaces.model.display(showing: n)
+        switch command {
+        case .style:
+            hud.show(.style(engine.style(of: n)), on: display)
+        case .full:
+            let on = engine.isFull(n)
+            hud.show(.badge(symbol: on ? "rectangle.inset.filled" : "square.split.2x2", title: on ? "Monocle" : "Tiled"), on: display)
+        case .zoom(.screen):
+            hud.show(.badge(symbol: "arrow.up.left.and.arrow.down.right", title: "Fullscreen Tile"), on: display)
+        case .zoom(.width):
+            hud.show(.badge(symbol: "arrow.left.and.right", title: "Full Width"), on: display)
+        case .float:
+            hud.show(.badge(symbol: "macwindow.on.rectangle", title: "Toggle Float"), on: display)
+        case .balance:
+            hud.show(.badge(symbol: "equal.square", title: "Balanced"), on: display)
+        case .flip:
+            hud.show(.badge(symbol: "rectangle.portrait.rotate", title: "Flipped Split"), on: display)
+        case .promote:
+            hud.show(.badge(symbol: "star", title: "Promoted to Main"), on: display)
+        case .group:
+            hud.show(.badge(symbol: "rectangle.stack", title: "Tab Group"), on: display)
+        default: break
+        }
     }
 
     private func go(to display: DisplayKey, carrying id: WindowID?) -> String? {

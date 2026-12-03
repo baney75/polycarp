@@ -45,6 +45,7 @@ final class Tiling {
     var dragTimer: Timer?
     var escape: Any?
     lazy var outline = TilingOutline()
+    lazy var hud = TilingHUD()
     lazy var probe = TilingProbeRun(tiling: self)
     var strips: TilingStrips?
 

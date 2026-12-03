@@ -19,9 +19,19 @@ extension Tiling {
         guard drag?.window == id, !dragLetGo else { return }
         let was = drag?.phase
         drag?.saw(frame)
-        guard let d = drag, d.phase == .moving else { return }
+        guard let d = drag, d.phase != .still else { return }
+        if d.phase == .resizing {
+            guard let frame, !d.cancelled else { return outline.hide() }
+            if was != .resizing { watchEscape() }
+            let area = spaces.model.workspace(of: id).flatMap { spaces.model.display(showing: $0) }
+                .flatMap { Spaces.displayFrames()[$0] }
+            outline.showResize(frame, area: area)
+            return
+        }
         if was != .moving { watchEscape(); drawStrips() }
-        guard frame != nil, !d.cancelled, !floatKeyDown, let to = engine.dropFrame(id, at: point) else { return outline.hide() }
+        guard let frame, !d.cancelled else { return outline.hide() }
+        if floatKeyDown { return outline.show(TileDropTarget(frame: frame, intent: .float)) }
+        guard let to = engine.dropTarget(id, at: point) else { return outline.hide() }
         outline.show(to)
     }
 
