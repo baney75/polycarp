@@ -859,6 +859,16 @@ struct SetupView: View {
                 }
             }
         }
+
+        SettingsGroup("Window borders") {
+            SettingsRow("Focused window border", help: "Draws the theme's accent border around the focused window.") {
+                Toggle("Focused window border", isOn: binding({ appearance.settings.windowBorders }, { appearance.settings.windowBorders = $0 })).labelsHidden()
+            }
+            SettingsRow("Other windows", help: "Draws the theme's border color around every other visible window too.") {
+                Toggle("Other windows", isOn: binding({ appearance.settings.otherWindowBorders }, { appearance.settings.otherWindowBorders = $0 })).labelsHidden()
+                    .disabled(!appearance.settings.windowBorders)
+            }
+        }
     }
 
     /// Auto and the 22 palettes, each with its swatch.

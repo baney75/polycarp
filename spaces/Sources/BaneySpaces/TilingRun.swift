@@ -98,6 +98,11 @@ extension Tiling {
         return out
     }
 
+    /// The tiling workspaces currently zoomed to monocle.
+    var fullWorkspaces: Set<Int> {
+        Set(Workspaces.range.filter { engine.options.tiles($0) && engine.isFull($0) })
+    }
+
     /// Turns a workspace on or off: at once here, and in surfaces.json.
     func toggle(_ n: Int, done: @escaping (String?) -> Void = { _ in }) {
         if let why = engine.options.refusesTurning(n) { return done(why) }

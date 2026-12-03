@@ -127,4 +127,18 @@ final class WindowBorderTests: XCTestCase {
         let back = try JSONDecoder().decode(AppearanceSettings.self, from: JSONEncoder().encode(on))
         XCTAssertTrue(back.windowBorders && back.otherWindowBorders)
     }
+
+    func testWindowBordersAndBarTilingChipAreWiredInApp() throws {
+        let borders = try SourceText.code("Sources/BaneySpaces/WindowBorders.swift")
+        XCTAssertTrue(borders.contains("WindowBorderPlan.targets("), "WindowBorders must use WindowBorderPlan")
+        XCTAssertTrue(borders.contains("WindowBorderStyle(look)"), "WindowBorders must derive style from Chrome.look")
+        XCTAssertTrue(borders.contains("p.ignoresMouseEvents = true"), "border panels must be click-through")
+        let app = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
+        XCTAssertTrue(app.contains("borders.start()"), "AppDelegate must start WindowBorders")
+        XCTAssertTrue(app.contains("borders.stop()"), "AppDelegate must tear down WindowBorders on quit")
+        let setup = try SourceText.code("Sources/BaneySpaces/Setup.swift")
+        XCTAssertTrue(setup.contains("appearance.settings.windowBorders"), "Settings > Appearance must expose windowBorders")
+        let bar = try SourceText.code("Sources/BaneySpaces/TopBar.swift")
+        XCTAssertTrue(bar.contains("TilingBarChip("), "TopBar must render the live TilingBarChip beside workspaces")
+    }
 }
