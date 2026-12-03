@@ -21,6 +21,7 @@ final class WindowNotesWiringTests: XCTestCase {
         XCTAssertTrue(body.contains("refresh(full: false, asking: [pid], then: nil)"))
         XCTAssertTrue(body.contains("onWindowNote(TileCauses.Cause(.new"))
         XCTAssertTrue(body.contains("onWindowNote(TileCauses.Cause(.close"))
+        XCTAssertTrue(body.contains("kAXStandardWindowSubrole"), "created notes filter out non-standard popups/helpers before emitting .new")
         XCTAssertTrue(body.contains("onChange?()"), "a window the window server dropped reaches tiling without a scan")
         XCTAssertTrue(code.contains("watcher.watchWindows("), "every scanned window is watched")
         XCTAssertTrue(try SourceText.code("Sources/BaneySpaces/AppDelegate.swift").contains("spaces.onWindowNote = { [weak self] cause in self?.tiling.cause(cause) }"))

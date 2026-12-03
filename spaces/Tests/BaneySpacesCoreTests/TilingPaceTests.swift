@@ -170,6 +170,26 @@ final class TilingPaceTests: XCTestCase {
         XCTAssertEqual(TileCauses.lateWait(looks: 10), 0.1)
     }
 
+    func testNativeTabSwapToleratesTabBarAndGridDeltasAndGroupedStayingCountsMembers() throws {
+        var (e, shot) = engine([1, 2])
+        let first = e.plan(shot)
+        let w1Tile = try XCTUnwrap(first.first { $0.id == 1 }?.to)
+        let w2Tile = try XCTUnwrap(first.first { $0.id == 2 }?.to)
+        shot.windows[0].frame = w1Tile
+        shot.windows[1].frame = w2Tile
+        _ = e.plan(shot)
+        // Native tab 3 replaces tab 1 with a 4 pt cell-grid width delta and 24 pt tab-bar height delta.
+        let tab3Frame = CGRect(x: w1Tile.minX + 2, y: w1Tile.minY, width: w1Tile.width - 4, height: w1Tile.height - 24)
+        shot.windows[0] = TilingWindow(id: 3, pid: 7, bundle: "app", workspace: 1, frame: tab3Frame)
+        _ = e.plan(shot)
+        XCTAssertEqual(e.windows(of: 1), [3, 2], "native tab with slight grid/tab-bar delta takes window 1's slot")
+        XCTAssertEqual(e.tile(of: 3), w1Tile, "new tab keeps the replaced tile instead of reshuffling")
+        // Grouped windows count in staying(after:).
+        _ = e.run(.group, on: 1, focused: 3)
+        _ = e.run(.move(.right), on: 1, focused: 2)
+        XCTAssertEqual(e.staying(after: [3])[1], 1, "staying counts remaining tiled/grouped member")
+    }
+
     func testEnhancedUIHoldIsOffMainAndBatchedScanRunsInWindowsAll() throws {
         let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
         let hold = try XCTUnwrap(SourceText.block(after: "enum EnhancedUI", in: windows))

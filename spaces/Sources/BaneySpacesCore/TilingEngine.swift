@@ -587,6 +587,13 @@ public struct TilingEngine: Equatable, Sendable {
 
     // MARK: Windows that come and go
 
+    /// Native tabs in Finder, Ghostty, and Safari can differ by cell-grid rounding or a tab/status bar height when
+    /// switching tabs. Tiled siblings on the same workspace occupy disjoint tiles, so this keeps tab swaps unambiguous.
+    public static func tabNear(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 8 && abs(a.minY - b.minY) <= 8
+            && abs(a.width - b.width) <= 8 && abs(a.height - b.height) <= 36
+    }
+
     /// A native tab that comes to the front is another window of the app at the place of one that went (closed, or no
     /// longer drawn): it takes its slot.
     private mutating func swapTabs(_ now: [WindowID: TilingWindow]) -> [WindowID: WindowID] {
@@ -596,7 +603,7 @@ public struct TilingEngine: Equatable, Sendable {
         for gone in seen.values.filter({ !$0.away && now[$0.id]?.away != false }).sorted(by: { $0.id < $1.id }) {
             let spots = [gone.frame, asked[gone.id]?.target, asked[gone.id]?.landed].compactMap { $0 }
             guard let i = came.firstIndex(where: { w in
-                w.pid == gone.pid && w.workspace == gone.workspace && spots.contains { Self.near($0, w.frame) }
+                w.pid == gone.pid && w.workspace == gone.workspace && spots.contains { Self.tabNear($0, w.frame) }
             }) else { continue }
             let new = came.remove(at: i).id
             swapped[gone.id] = new

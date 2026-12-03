@@ -36,7 +36,7 @@ extension Tiling {
         let at = Self.uptime
         dragLetGo = true
         stopEscape()
-        dragTimer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] timer in
+        dragTimer = Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { [weak self] timer in
             guard let self, self.dragTimer === timer else { return timer.invalidate() }
             let now = TopDragWatcher.bounds(of: id)
             guard self.drag?.settled(now) ?? true else { return }
