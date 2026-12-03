@@ -183,5 +183,32 @@ final class TilingPaceTests: XCTestCase {
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let restore = try XCTUnwrap(SourceText.block(after: "func restoreAll()", in: spaces))
         XCTAssertTrue(restore.contains("EnhancedUI.restoreAll()"), "quit must restore any held AXEnhancedUserInterface")
+        XCTAssertTrue(hold.contains("knownOff"), "EnhancedUI must cache apps whose attribute is false")
+        XCTAssertTrue(all.contains("guard isResponsive(pid) else { break }"), "Windows.all must stop after a PID times out")
+        let focused = try XCTUnwrap(SourceText.block(after: "static func focusedPid() -> pid_t?", in: windows))
+        XCTAssertTrue(focused.contains("AXUIElementSetMessagingTimeout("), "focusedPid fallback must bound its AX timeout")
+    }
+
+    func testSwitchUnblocksTilingBeforeParkAndGuardsDormantAndConceal() throws {
+        let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let tilingView = try SourceText.code("Sources/BaneySpaces/TilingView.swift")
+        XCTAssertTrue(tilingView.contains("!switching || parking"), "tilingView must open while leaving windows park")
+        let apply = try XCTUnwrap(SourceText.block(after: "private func apply(", in: spaces))
+        let parkFlag = try XCTUnwrap(apply.range(of: "parking = true"))
+        let settled = try XCTUnwrap(apply.range(of: "onSettled()"))
+        let parkCall = try XCTUnwrap(apply.range(of: "park(how,"))
+        XCTAssertLessThan(parkFlag.lowerBound, settled.lowerBound)
+        XCTAssertLessThan(settled.lowerBound, parkCall.lowerBound, "target workspace must tile before previous workspace parks")
+        let full = try XCTUnwrap(SourceText.block(after: "private func fullScreen(among ids: [WindowID])", in: spaces))
+        XCTAssertFalse(full.contains("Windows.serverWindows()"), "fullScreen must reuse the refresh snapshot instead of rescanning WindowServer")
+        let conceal = try XCTUnwrap(SourceText.block(after: "private func conceal(", in: spaces))
+        XCTAssertTrue(conceal.contains("guard gen == generation"), "delayed conceal restore must check generation")
+        XCTAssertTrue(conceal.contains("Spaces.axQueue.async"), "delayed conceal restore must run off main without cutting WriteGate")
+        XCTAssertTrue(spaces.contains("for id in closed where !destroyedIDs.contains(id)"), "destroyed windows must not enter dormant and defeat close-fill")
+        let moves = try SourceText.code("Sources/BaneySpaces/WindowMoves.swift")
+        let settle = try XCTUnwrap(SourceText.block(after: "static func settle(", in: moves))
+        let immediate = try XCTUnwrap(settle.range(of: "if settling.look(bounds(of: ids)"))
+        let timer = try XCTUnwrap(settle.range(of: "Timer.scheduledTimer"))
+        XCTAssertLessThan(immediate.lowerBound, timer.lowerBound, "settle must check immediately before starting a timer")
     }
 }

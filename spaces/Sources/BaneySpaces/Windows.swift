@@ -87,6 +87,7 @@ struct Window {
                 }
             }
         }
+        if whole { Windows.markResponsive(pid) }
         return whole
     }
 
@@ -122,12 +123,12 @@ struct Window {
         AXUIElementSetMessagingTimeout(element, 0.1)
         defer { AXUIElementSetMessagingTimeout(element, 0.25) }
         let main = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        guard main != .cannotComplete else { element.checked(main, call: "set AXMain"); return false }
+        guard main != .cannotComplete else { return false }
         let raise = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        guard raise != .cannotComplete else { element.checked(raise, call: "raise"); return false }
+        guard raise != .cannotComplete else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
-        app.checked(AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue), call: "set AXFrontmost")
+        _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         return raise == .success
     }
 }
@@ -391,6 +392,7 @@ enum Windows {
             var asks: [WaitingWindow.Seen] = []
             let scanAttrs = [kAXSubroleAttribute, kAXModalAttribute, kAXTitleAttribute, kAXMinimizedAttribute, "AXFullScreen"] as CFArray
             for (el, id) in zip(elements, ids) {
+                guard isResponsive(pid) else { break }
                 AXUIElementSetMessagingTimeout(el, 0.25)
                 guard let id else { continue }
                 let (subrole, modal, title, minimized, fullScreen) = el.scanAttributes(scanAttrs)
@@ -434,6 +436,7 @@ enum Windows {
                 var raw: CFTypeRef?
                 let error = AXUIElementCopyAttributeValue(w.element, kAXTitleAttribute as CFString, &raw)
                 guard w.element.checked(error, call: kAXTitleAttribute) else { continue }
+                markResponsive(w.pid)
                 mine[w.id] = WindowDetails(title: raw as? String ?? "", minimized: w.element.bool(kAXMinimizedAttribute))
             }
             lock.lock(); out.merge(mine) { a, _ in a }; lock.unlock()
@@ -511,6 +514,7 @@ enum Windows {
         let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
         var alive = Set<WindowID>(), appWindows = Set<WindowID>(), owners = Set<pid_t>(), offscreen: [WindowID: pid_t] = [:], onScreen: [WindowID: pid_t] = [:]
         var outsiders = Set<pid_t>()
+        var bounds: [WindowID: CGRect] = [:]
         let me = getpid()
         for w in info {
             guard let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { continue }
@@ -524,13 +528,16 @@ enum Windows {
             }
             appWindows.insert(id)
             owners.insert(pid)
+            if let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) {
+                bounds[id] = b
+            }
             if !shown { offscreen[id] = pid } else { onScreen[id] = pid }
         }
-        return (alive, appWindows, owners, offscreen, onScreen, outsiders)
+        return (alive, appWindows, owners, offscreen, onScreen, outsiders, bounds)
     }
 
     typealias Snapshot = (alive: Set<WindowID>, appWindows: Set<WindowID>, owners: Set<pid_t>, offscreen: [WindowID: pid_t],
-                          onScreen: [WindowID: pid_t], outsiders: Set<pid_t>)
+                          onScreen: [WindowID: pid_t], outsiders: Set<pid_t>, bounds: [WindowID: CGRect])
 
     /// Whether a window is on no macOS desktop at all, or on one a display is showing. A window
     /// the app closed but kept (Ghostty keeps every one; so does Music), or a tab behind
@@ -550,7 +557,12 @@ enum Windows {
     /// stale, so it is only the fallback.
     static func focusedPid() -> pid_t? {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier { return pid }
-        guard let app: AXUIElement = AXUIElementCreateSystemWide().value(kAXFocusedApplicationAttribute) else { return nil }
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.1)
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute as CFString, &raw) == .success,
+              let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        let app = raw as! AXUIElement
         var pid: pid_t = 0
         return AXUIElementGetPid(app, &pid) == .success && pid > 0 ? pid : nil
     }
@@ -571,9 +583,15 @@ enum Windows {
         guard isResponsive(pid) else { return [] }
         let ax = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(ax, 0.1)
-        let listed: [AXUIElement] = ax.value(kAXWindowsAttribute) ?? []
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &raw) == .success,
+              let listed = raw as? [AXUIElement] else { return [] }
         return Set(listed.compactMap { el in
-            el.string(kAXSubroleAttribute) == kAXStandardWindowSubrole as String ? el.windowID : nil
+            AXUIElementSetMessagingTimeout(el, 0.1)
+            var sub: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success,
+                  (sub as? String) == kAXStandardWindowSubrole as String else { return nil }
+            return el.windowID
         })
     }
 
@@ -832,20 +850,23 @@ extension AXUIElement {
 /// after `idleRestore` with no further moves. Remembers apps that don't support the attribute.
 enum EnhancedUI {
     private static let key = "AXEnhancedUserInterface" as CFString
-    private static let idleRestore: TimeInterval = 0.25
+    private static let idleRestore: TimeInterval = 0.5
+    private static let offCacheTTL: TimeInterval = 30
     private static let queue = DispatchQueue(label: "com.baney.polycarp.enhanced-ui", qos: .utility)
     private static let lock = NSLock()
     private static var active: [pid_t: Int] = [:]
     private static var held: Set<pid_t> = []
     private static var timers: [pid_t: DispatchWorkItem] = [:]
     private static var unsupported: Set<pid_t> = []
+    private static var knownOff: [pid_t: TimeInterval] = [:]
 
     static func hold(_ pid: pid_t, _ move: () -> Void) {
+        let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         active[pid, default: 0] += 1
         timers.removeValue(forKey: pid)?.cancel()
         let alreadyHeld = held.contains(pid)
-        let skip = unsupported.contains(pid)
+        let skip = unsupported.contains(pid) || knownOff[pid].map { now - $0 < offCacheTTL } == true
         lock.unlock()
 
         if !alreadyHeld, !skip {
@@ -855,9 +876,13 @@ enum EnhancedUI {
             let err = AXUIElementCopyAttributeValue(app, key, &raw)
             if err == .attributeUnsupported || err == .noValue {
                 lock.lock(); unsupported.insert(pid); lock.unlock()
-            } else if err == .success, (raw as? Bool) == true {
-                AXUIElementSetAttributeValue(app, key, kCFBooleanFalse)
-                lock.lock(); held.insert(pid); lock.unlock()
+            } else if err == .success {
+                if (raw as? Bool) == true {
+                    AXUIElementSetAttributeValue(app, key, kCFBooleanFalse)
+                    lock.lock(); held.insert(pid); knownOff.removeValue(forKey: pid); lock.unlock()
+                } else {
+                    lock.lock(); knownOff[pid] = now; lock.unlock()
+                }
             }
         }
 
@@ -909,6 +934,7 @@ enum EnhancedUI {
     static func keep(_ alive: Set<pid_t>) {
         lock.lock()
         unsupported.formIntersection(alive)
+        knownOff = knownOff.filter { alive.contains($0.key) }
         for pid in held where !alive.contains(pid) {
             held.remove(pid)
             timers.removeValue(forKey: pid)?.cancel()

@@ -26,9 +26,9 @@ extension Spaces {
         Dictionary(Windows.displays().map { ($0.key, $0.frame) }, uniquingKeysWith: { a, _ in a })
     }
 
-    /// Nil while windows are on the move: a switch, or displays that just changed.
+    /// Nil while windows on the target workspace are moving: a switch before `done`, or displays that just changed.
     func tilingView(bar: (DisplayKey) -> CGFloat) -> TilingView? {
-        guard active, !switching, !displaysSettling else { return nil }
+        guard active, !switching || parking, !displaysSettling else { return nil }
         let displays = Windows.displays()
         var shown: [Int: TilingShot.Place] = [:]
         for (i, d) in displays.enumerated() {
