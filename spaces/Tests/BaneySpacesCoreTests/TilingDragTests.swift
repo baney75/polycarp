@@ -63,10 +63,12 @@ final class TilingDragTests: XCTestCase {
     func testItWaitsUntilTheWindowHoldsStill() {
         var d = drag()
         let looks = (0..<9).map { d.settled(frame.offsetBy(dx: Double(min($0, 3)), dy: 0)) }
-        XCTAssertEqual(looks.firstIndex(of: true), 6, "still from the fourth look, for three more")
+        XCTAssertEqual(looks.firstIndex(of: true), 4, "still from the fourth look, confirmed on the fifth")
         var still = drag()
-        XCTAssertEqual((0..<9).map { _ in still.settled(frame) }.firstIndex(of: true), 4, "never sooner than a tenth of a second")
+        XCTAssertEqual((0..<9).map { _ in still.settled(frame) }.firstIndex(of: true), 1, "two identical non-nil reads at 10 ms")
+        var missing = drag()
+        XCTAssertEqual((0..<5).map { _ in missing.settled(nil) }.firstIndex(of: true), nil, "transient nil bounds never settle early")
         var restless = drag()
-        XCTAssertEqual((0..<40).map { restless.settled(frame.offsetBy(dx: Double($0), dy: 0)) }.firstIndex(of: true), 24, "nor later than half a second")
+        XCTAssertEqual((0..<40).map { restless.settled(frame.offsetBy(dx: Double($0), dy: 0)) }.firstIndex(of: true), 24, "nor later than 250 ms")
     }
 }

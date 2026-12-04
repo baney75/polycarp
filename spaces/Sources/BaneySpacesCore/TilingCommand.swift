@@ -362,7 +362,7 @@ extension TilingEngine {
     public func staying(after leaving: Set<WindowID>) -> [Int: Int] {
         var left: [Int: Int] = [:]
         for (key, slot) in slots where options.tiles(key.workspace) && slot.layout.style != .floating {
-            let here = Set(slot.layout.windows)
+            let here = Set(slot.all)
             guard !here.isDisjoint(with: leaving) else { continue }
             left[key.workspace, default: 0] += here.subtracting(leaving).count
         }

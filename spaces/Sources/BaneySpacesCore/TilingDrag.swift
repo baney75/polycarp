@@ -53,12 +53,12 @@ public struct TilingDrag: Equatable, Sendable {
         return .drop(point)
     }
 
-    /// One look, 20 ms after the last, once the button is up. True when the window holds still (60 ms, no sooner than a
-    /// tenth of a second after the release), or after half a second: the app and macOS may still be moving it.
+    /// One look, 10 ms after the last, once the button is up. True when the window holds still across two consecutive
+    /// reads (~20 ms), or after 250 ms: the app and macOS may still be moving it.
     public mutating func settled(_ frame: CGRect?) -> Bool {
         looks += 1
-        same = frame == last ? same + 1 : 0
+        same = (frame != nil && frame == last) ? same + 1 : 0
         last = frame
-        return (looks >= 5 && same >= 3) || looks >= 25
+        return same >= 1 || looks >= 25
     }
 }
