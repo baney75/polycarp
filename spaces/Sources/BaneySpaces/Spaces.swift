@@ -1669,11 +1669,11 @@ final class Spaces {
                 AXUIElementSetMessagingTimeout(element, 0.25)
                 let id = element.windowID
                 let scanAttrs = [kAXSubroleAttribute, kAXModalAttribute, kAXTitleAttribute, kAXMinimizedAttribute, "AXFullScreen"] as CFArray
-                let (subrole, _, title, minimized, fullScreen) = element.scanAttributes(scanAttrs)
-                // Sheets, popovers, tooltips, and Chromium helper windows are not standard tiled windows: skip them so
-                // they never emit phantom 3 s `.new` causes or trigger redundant scans.
-                if let subrole, subrole != kAXStandardWindowSubrole as String {
-                    if let id { DispatchQueue.main.async { self?.notWindows.insert(id) } }
+                let (subrole, modal, title, minimized, fullScreen) = element.scanAttributes(scanAttrs)
+                // Sheets, popovers, tooltips, modal dialogs, and Chromium helper windows are not standard tiled windows:
+                // skip them so they never emit phantom 3 s `.new` causes or trigger redundant scans.
+                if modal == true || (subrole != nil && subrole != kAXStandardWindowSubrole as String) {
+                    if let id, modal != true { DispatchQueue.main.async { self?.notWindows.insert(id) } }
                     return
                 }
                 var resizable: Bool?
@@ -1687,17 +1687,24 @@ final class Spaces {
                     guard let self, self.active else { return }
                     self.onWindowNote(TileCauses.Cause(.new, at: at, pid: pid))
                     if let id, subrole == kAXStandardWindowSubrole as String, self.windows[id] == nil,
-                       self.pendingLayout[id] == nil, self.dormant[id] == nil, self.leftEarly[id] == nil {
-                        self.notWindows.remove(id)
-                        self.windows[id] = Window(id: id, element: element, pid: pid, appName: appName)
-                        self.details[id] = WindowDetails(title: title, minimized: minimized)
-                        if let resizable { self.scannedTiling[id] = (resizable: resizable, fullScreen: fullScreen) }
-                        if !self.switching {
+                       self.pendingLayout[id] == nil, self.dormant[id] == nil, self.leftEarly[id] == nil,
+                       !self.switching, let b = WindowMoves.bounds(of: [id])[id] {
+                        var appeared: [WindowID: DisplayKey] = [:]
+                        var displayResolved = true
+                        if self.model.shown.count > 1 {
                             let displays = Windows.displays()
                             let frames = Dictionary(displays.map { ($0.key, $0.frame) }, uniquingKeysWith: { a, _ in a })
-                            var appeared: [WindowID: DisplayKey] = [:]
-                            if self.model.shown.count > 1, let b = WindowMoves.bounds(of: [id])[id],
-                               let d = Geometry.display(of: b, in: frames) { appeared[id] = d }
+                            if let d = Geometry.display(of: b, in: frames) {
+                                appeared[id] = d
+                            } else {
+                                displayResolved = false
+                            }
+                        }
+                        if displayResolved {
+                            self.notWindows.remove(id)
+                            self.windows[id] = Window(id: id, element: element, pid: pid, appName: appName)
+                            self.details[id] = WindowDetails(title: title, minimized: minimized)
+                            if let resizable { self.scannedTiling[id] = (resizable: resizable, fullScreen: fullScreen) }
                             _ = self.model.sync(seen: [id], alive: Set(self.model.home.keys).union([id]), on: appeared)
                             if let p = self.probe, p.pids.contains(pid) { self.model.assign(id, to: p.workspace, focus: false) }
                             self.persist()

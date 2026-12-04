@@ -184,10 +184,21 @@ final class TilingPaceTests: XCTestCase {
         _ = e.plan(shot)
         XCTAssertEqual(e.windows(of: 1), [3, 2], "native tab with slight grid/tab-bar delta takes window 1's slot")
         XCTAssertEqual(e.tile(of: 3), w1Tile, "new tab keeps the replaced tile instead of reshuffling")
-        // Grouped windows count in staying(after:).
-        _ = e.run(.group, on: 1, focused: 3)
-        _ = e.run(.move(.right), on: 1, focused: 2)
-        XCTAssertEqual(e.staying(after: [3])[1], 1, "staying counts remaining tiled/grouped member")
+        // Frames outside tabNear's tolerance (e.g. 50 pt height delta) do not swap into the old slot.
+        let farFrame = CGRect(x: w1Tile.minX + 20, y: w1Tile.minY, width: w1Tile.width - 20, height: w1Tile.height - 50)
+        var (eFar, shotFar) = engine([1, 2])
+        let firstFar = eFar.plan(shotFar)
+        shotFar.windows[0].frame = try XCTUnwrap(firstFar.first { $0.id == 1 }?.to)
+        shotFar.windows[1].frame = try XCTUnwrap(firstFar.first { $0.id == 2 }?.to)
+        _ = eFar.plan(shotFar)
+        shotFar.windows[0] = TilingWindow(id: 9, pid: 7, bundle: "app", workspace: 1, frame: farFrame)
+        _ = eFar.plan(shotFar)
+        XCTAssertNotEqual(eFar.tile(of: 9), w1Tile, "unrelated frame far outside tabNear tolerance must not hijack the old slot")
+        // Grouped windows (both front and hidden tabs) count in staying(after:).
+        XCTAssertEqual(e.run(.group, on: 1, focused: 3), .changed)
+        XCTAssertEqual(e.run(.join(.left), on: 1, focused: 2), .changed)
+        XCTAssertEqual(e.staying(after: [3])[1], 1, "staying counts hidden group member when front tab leaves")
+        XCTAssertEqual(e.staying(after: [2])[1], 1, "staying counts front group member when hidden tab leaves")
     }
 
     func testEnhancedUIHoldIsOffMainAndBatchedScanRunsInWindowsAll() throws {

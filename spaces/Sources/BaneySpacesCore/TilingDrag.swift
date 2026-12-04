@@ -57,8 +57,8 @@ public struct TilingDrag: Equatable, Sendable {
     /// reads (~20 ms), or after 250 ms: the app and macOS may still be moving it.
     public mutating func settled(_ frame: CGRect?) -> Bool {
         looks += 1
-        same = frame == last ? same + 1 : 0
+        same = (frame != nil && frame == last) ? same + 1 : 0
         last = frame
-        return (looks >= 2 && same >= 2) || looks >= 25
+        return same >= 1 || looks >= 25
     }
 }
