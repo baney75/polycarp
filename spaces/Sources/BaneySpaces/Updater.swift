@@ -104,17 +104,41 @@ final class Updater: NSObject {
         update.executableURL = BrowserUpdate.command(resources: resources)
         update.arguments = BrowserUpdate.arguments
         update.qualityOfService = .utility
+        let outPipe = Pipe()
         update.standardInput = FileHandle.nullDevice
-        update.standardOutput = FileHandle.nullDevice
-        update.standardError = FileHandle.nullDevice
-        update.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async {
+        update.standardOutput = outPipe
+        update.standardError = outPipe
+        let drained = DispatchGroup()
+        var captured = Data()
+        drained.enter()
+        update.terminationHandler = { [weak self] proc in
+            let code = proc.terminationStatus
+            drained.notify(queue: .main) {
+                if code != 0 {
+                    let text = String(data: captured, encoding: .utf8)?
+                        .split(whereSeparator: \.isNewline)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .last { !$0.isEmpty } ?? "no output"
+                    Trace.log("browser update failed (exit \(code)): \(text)")
+                }
                 guard let self else { return }
                 self.browserUpdate = nil
                 if self.rebuild.ended(free: self.rebuildFree) { self.runBrowserUpdate() }
             }
         }
-        do { try update.run() } catch { return }
+        do { try update.run() } catch {
+            drained.leave()
+            outPipe.fileHandleForWriting.closeFile()
+            outPipe.fileHandleForReading.closeFile()
+            Trace.log("browser update could not start: \(error.localizedDescription)")
+            return
+        }
+        outPipe.fileHandleForWriting.closeFile()
+        DispatchQueue.global(qos: .utility).async {
+            captured = outPipe.fileHandleForReading.readDataToEndOfFile()
+            outPipe.fileHandleForReading.closeFile()
+            drained.leave()
+        }
         rebuild.started()
         browserUpdate = update
     }
