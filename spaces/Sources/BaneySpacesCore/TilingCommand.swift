@@ -372,7 +372,7 @@ extension TilingEngine {
     public func zoom(of id: WindowID, on workspace: Int) -> TilingZoom? { key(workspace).flatMap { slots[$0]?.zoomed[id] } }
     public func isFloating(_ id: WindowID) -> Bool { seen[id].map(floats) ?? false }
     public func isGrouped(_ id: WindowID, on workspace: Int) -> Bool {
-        key(workspace).flatMap { slots[$0]?.groups.contains { $0.windows.contains(id) } } ?? false
+        key(workspace).flatMap { slots[$0]?.groups.contains { $0.members.contains(id) } } ?? false
     }
     /// The tiled window used last on a workspace.
     public func last(on workspace: Int) -> WindowID? {
