@@ -145,7 +145,8 @@ final class ThemeConformanceTests: XCTestCase {
     /// value of the BaneySpaces theme may be written down.
     private let surfaceFiles = ["WorkspaceSwitcher", "Launcher", "Viewer", "SwitchHUD", "Setup", "Appearance",
                                 "Permissions/PermissionsPane", "Permissions/DragHelper", "Player", "TopBar", "BarParts", "BarModules", "KeysSheet",
-                                "DefaultApps/DefaultAppsPane", "DefaultApps/RoleKeysGroup", "TilingStrips", "WindowBorders"]
+                                "DefaultApps/DefaultAppsPane", "DefaultApps/RoleKeysGroup", "TilingStrips", "WindowBorders",
+                                "TilingOutline", "TilingHUD", "TilingSettings"]
 
     private let banned: [(String, String)] = [
         (#"cornerRadius:\s*[0-9]"#, "a corner radius"),
@@ -199,7 +200,7 @@ final class ThemeConformanceTests: XCTestCase {
     /// `.primary` and `.secondary` text follows the color scheme: a light palette's panels need the light scheme,
     /// or the overview's text is white on a pale tile.
     func testEverySurfaceSetsTheColorSchemeFromThePalette() throws {
-        for file in ["WorkspaceSwitcher", "Launcher", "Viewer", "SwitchHUD", "TilingStrips"] {
+        for file in ["WorkspaceSwitcher", "Launcher", "Viewer", "SwitchHUD", "TilingStrips", "TilingOutline", "TilingHUD"] {
             let code = try Repo.code("Sources/BaneySpaces/\(file).swift")
             XCTAssertTrue(code.contains("\\.colorScheme, Chrome.scheme"), "\(file) pins the scheme instead of following the palette")
         }

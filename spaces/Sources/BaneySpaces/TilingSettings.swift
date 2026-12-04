@@ -17,6 +17,8 @@ final class TilingSettings: ObservableObject {
     @Published var recording: String? { didSet { if oldValue != recording { onRecording() } } }
     var onRecording: () -> Void = {}
     private var writing = 0
+    private var takeWork: DispatchWorkItem?
+    private var dragging = false
 
     private init() {
         NotificationCenter.default.addObserver(forName: SurfacesStore.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -24,9 +26,23 @@ final class TilingSettings: ObservableObject {
         }
     }
 
-    private func take() { if writing == 0 { tiling = SurfacesStore.shared.current.tiling } }
+    private func take() { if writing == 0, !dragging { tiling = SurfacesStore.shared.current.tiling } }
+
+    /// Updates live preview state during a slider drag without writing surfaces.json on every step.
+    func preview(_ change: (inout Surfaces.Tiling) -> Void) {
+        dragging = true
+        takeWork?.cancel()
+        change(&tiling)
+    }
+
+    /// Commits a slider change once dragging ends (or immediately on click/keyboard step).
+    func commit(_ path: String, _ value: SurfaceValue, _ change: (inout Surfaces.Tiling) -> Void) {
+        dragging = false
+        set(path, value, change)
+    }
 
     func set(_ path: String, _ value: SurfaceValue, _ change: (inout Surfaces.Tiling) -> Void) {
+        takeWork?.cancel()
         change(&tiling)
         write { SurfacesOps.set("tiling." + path, value, file: SurfacesFile.path()).failure }
     }
@@ -48,6 +64,7 @@ final class TilingSettings: ObservableObject {
     }
 
     private func write(_ go: @escaping () -> String?) {
+        takeWork?.cancel()
         writing += 1
         Spaces.writer.async {
             let failure = go()
@@ -55,7 +72,11 @@ final class TilingSettings: ObservableObject {
                 self.failed = failure
                 self.writing -= 1
                 // The file's watcher may be a moment behind the write.
-                if self.writing == 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.take() } }
+                if self.writing == 0 {
+                    let work = DispatchWorkItem { [weak self] in self?.take() }
+                    self.takeWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+                }
             }
         }
     }
@@ -69,6 +90,7 @@ extension SurfacesOps.Result {
 struct WindowsPane: View {
     @ObservedObject private var appearance = Appearance.shared
     @ObservedObject private var settings = TilingSettings.shared
+    @State private var sliderEditing = false
 
     private var t: Surfaces.Tiling { settings.tiling }
 
@@ -143,14 +165,20 @@ struct WindowsPane: View {
         return HStack(spacing: 4) {
             ForEach(1...9, id: \.self) { n in
                 let on = options.tiles(n)
+                let agent = n == options.agentWorkspace
                 Button { settings.toggle(n) } label: {
                     Text("\(n)").font(Chrome.font(12, on ? .semibold : .regular)).frame(width: 24, height: 24)
+                        .foregroundStyle(agent ? Chrome.muted : (on ? Chrome.wash() : Chrome.wash(0.7)))
                         .background(Chrome.shape(.settingsCell, continuous: false).fill(on ? Chrome.lit(Chrome.accent, 0.28) : Chrome.cell(0.12)))
+                        .overlay(Chrome.shape(.settingsCell, continuous: false).strokeBorder(
+                            on ? Chrome.focusEdge(Chrome.accent) : Chrome.edge(0.12),
+                            lineWidth: Chrome.width(.settingsCell, focused: on)))
                 }
                 .buttonStyle(.plain)
-                .disabled(n == options.agentWorkspace)
+                .disabled(agent)
+                .opacity(agent ? 0.45 : 1)
                 .accessibilityLabel("Workspace \(n)")
-                .accessibilityValue(n == options.agentWorkspace ? "the agent workspace, never tiled" : on ? "tiles" : "doesn't tile")
+                .accessibilityValue(agent ? "the agent workspace, never tiled" : on ? "tiles" : "doesn't tile")
             }
         }
     }
@@ -190,7 +218,32 @@ struct WindowsPane: View {
     private func value<T>(_ get: @escaping () -> T, _ set: @escaping (T) -> Void) -> Binding<T> { Binding(get: get, set: set) }
 
     private func number(_ label: String, _ path: String, _ key: WritableKeyPath<Surfaces.Tiling, Int>, _ range: ClosedRange<Int>) -> some View {
-        SettingsRow(label) { stepper(label, t[keyPath: key], range, 2) { v in settings.set(path, .number(Double(v))) { $0[keyPath: key] = v } } }
+        let current = t[keyPath: key]
+        return SettingsRow(label) {
+            HStack(spacing: 8) {
+                Slider(value: Binding(
+                    get: { Double(current) },
+                    set: { v in
+                        let snapped = min(max(Int((v / 2).rounded()) * 2, range.lowerBound), range.upperBound)
+                        guard snapped != t[keyPath: key] else { return }
+                        if sliderEditing {
+                            settings.preview { $0[keyPath: key] = snapped }
+                        } else {
+                            settings.commit(path, .number(Double(snapped))) { $0[keyPath: key] = snapped }
+                        }
+                    }), in: Double(range.lowerBound)...Double(range.upperBound), step: 2, onEditingChanged: { editing in
+                    sliderEditing = editing
+                    if !editing {
+                        let v = settings.tiling[keyPath: key]
+                        settings.commit(path, .number(Double(v))) { $0[keyPath: key] = v }
+                    }
+                })
+                    .frame(width: 120)
+                    .accessibilityLabel(label)
+                    .accessibilityValue("\(current) points")
+                Text("\(current) pt").font(Chrome.font(12).monospacedDigit()).foregroundStyle(Chrome.muted).frame(width: 40, alignment: .trailing)
+            }
+        }
     }
 
     private func stepper(_ label: String, _ n: Int, _ range: ClosedRange<Int>, _ step: Int, _ set: @escaping (Int) -> Void) -> some View {
@@ -214,43 +267,95 @@ struct WindowsPane: View {
     }
 }
 
-/// Four windows laid out as the settings say, by the layout code itself.
+/// Live miniature desktop laid out by the tiling layout engine itself.
 struct TilingPreview: View {
     @ObservedObject private var appearance = Appearance.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var tiling: Surfaces.Tiling
+    @State private var windowCount = 4
 
-    private static let area = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+    // Wide (>2:1) canvas so Smart loneWidth demonstrates its 16:10 centering via TilingOptions.lone.width(in:).
+    private static let area = CGRect(x: 0, y: 0, width: 1920, height: 900)
+    private static let barHeight: CGFloat = 14
 
     /// Windows as a person leaves them, for `floating`.
     private static let loose: [(id: WindowID, frame: CGRect)] = [
-        (2, CGRect(x: 120, y: 90, width: 760, height: 520)), (3, CGRect(x: 820, y: 180, width: 640, height: 460)),
-        (4, CGRect(x: 240, y: 480, width: 620, height: 420)), (1, CGRect(x: 560, y: 320, width: 700, height: 500)),
+        (2, CGRect(x: 140, y: 80, width: 840, height: 480)), (3, CGRect(x: 980, y: 150, width: 740, height: 420)),
+        (4, CGRect(x: 280, y: 420, width: 700, height: 390)), (1, CGRect(x: 640, y: 260, width: 800, height: 450)),
     ]
 
-    private var frames: [(id: WindowID, frame: CGRect)] {
+    private var frames: [(id: WindowID, frame: CGRect, offscreen: Bool)] {
         let o = TilingOptions(tiling, agentWorkspace: nil)
+        let ids = (1...windowCount).map { WindowID($0) }
+        if o.style == .floating { return Self.loose.filter { ids.contains($0.id) }.map { ($0.id, $0.frame, false) } }
         var l = TileLayout(style: o.style)
-        l.sync([1, 2, 3, 4], focused: nil, area: Self.area)
-        if o.style == .floating { return Self.loose }
-        return l.frames(in: Self.area, gaps: o.gaps).filter { $0.value.maxX <= Self.area.maxX }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        l.sync(ids, focused: 1, area: Self.area)
+        let loneMax = o.lone.width(in: Self.area).map { CGSize(width: $0, height: .infinity) }
+        let raw = l.frames(in: Self.area, gaps: o.gaps, loneMax: loneMax)
+        return raw.sorted { $0.key < $1.key }.map { item -> (id: WindowID, frame: CGRect, offscreen: Bool) in
+            (item.key, item.value, item.value.maxX > Self.area.maxX + 1)
+        }
     }
 
     var body: some View {
         let scale = 0.15
-        ZStack(alignment: .topLeading) {
-            Chrome.shape(.settingsCell, continuous: false).fill(Chrome.cell(0.1))
-            ForEach(frames, id: \.id) { w in
-                Chrome.shape(.settingsCell, continuous: false)
-                    .fill(w.id == 1 ? Chrome.accent.opacity(0.5) : Chrome.wash(0.22))
-                    .frame(width: w.frame.width * scale, height: w.frame.height * scale)
-                    .offset(x: w.frame.minX * scale, y: w.frame.minY * scale)
+        let desktopW = Self.area.width * scale
+        let desktopH = Self.area.height * scale
+        VStack(spacing: 10) {
+            VStack(spacing: 0) {
+                // Miniature Polycarp top bar
+                HStack(spacing: 4) {
+                    Capsule().fill(Chrome.accent).frame(width: 10, height: 4)
+                    Capsule().fill(Chrome.wash(0.28)).frame(width: 6, height: 4)
+                    Capsule().fill(Chrome.wash(0.28)).frame(width: 6, height: 4)
+                    Spacer()
+                    Capsule().fill(Chrome.wash(0.32)).frame(width: 24, height: 4)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: Self.barHeight)
+                .background(Chrome.panel(0.92))
+
+                ZStack(alignment: .topLeading) {
+                    Chrome.cell(0.14)
+                    ForEach(frames, id: \.id) { w in
+                        let active = w.id == 1
+                        VStack(spacing: 0) {
+                            HStack(spacing: 2) {
+                                Circle().fill(active ? Chrome.accent : Chrome.wash(0.25)).frame(width: 3, height: 3)
+                                Circle().fill(Chrome.wash(0.2)).frame(width: 3, height: 3)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.top, 3)
+                            Spacer()
+                        }
+                        .frame(width: max(6, w.frame.width * scale), height: max(6, w.frame.height * scale))
+                        .background(Chrome.shape(.settingsCell).fill(active ? Chrome.lit(Chrome.accent, 0.24) : Chrome.panel(0.88)))
+                        .overlay(Chrome.shape(.settingsCell).strokeBorder(
+                            active ? Chrome.focusEdge(Chrome.accent) : Chrome.edge(0.22),
+                            lineWidth: Chrome.width(.settingsCell, focused: active)))
+                        .opacity(w.offscreen ? 0.42 : 1)
+                        .offset(x: w.frame.minX * scale, y: w.frame.minY * scale)
+                    }
+                }
+                .frame(width: desktopW, height: desktopH)
+                .clipped()
             }
+            .frame(width: desktopW)
+            .clipShape(Chrome.shape(.settingsTile))
+            .overlay(Chrome.shape(.settingsTile).strokeBorder(Chrome.edge(0.22), lineWidth: Chrome.width(.settingsTile, focused: false)))
+
+            Picker("Preview windows", selection: $windowCount) {
+                Text("1 window").tag(1)
+                Text("2 windows").tag(2)
+                Text("4 windows").tag(4)
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(width: 220)
         }
-        .frame(width: Self.area.width * scale, height: Self.area.height * scale)
         .animation(reduceMotion ? nil : Chrome.ease(0.15), value: tiling)
-        .accessibilityElement()
-        .accessibilityLabel("Four windows in the \(tiling.style) style")
+        .animation(reduceMotion ? nil : Chrome.ease(0.15), value: windowCount)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(windowCount) windows in the \(tiling.style) style")
     }
 }
 
