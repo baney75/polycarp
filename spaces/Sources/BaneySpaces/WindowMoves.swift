@@ -37,7 +37,7 @@ enum WindowMoves {
     /// falling back to AX `w.frame` when missing. A window whose app doesn't answer can't move now; it isn't in the answer.
     static func targets(_ moves: [(Window, CGRect)], screens: [CGRect], bounds: [WindowID: CGRect] = [:]) -> [Homing] {
         Lanes.map(moves, by: \.0.pid) { w, frame in
-            guard let size = bounds[w.id]?.size ?? w.frame?.size else { return nil }
+            guard Windows.isResponsive(w.pid), let size = bounds[w.id]?.size ?? w.frame?.size else { return nil }
             return Homing(window: w, to: Geometry.restoreFrame(saved: frame, size: size, screens: screens), size: size)
         }.compactMap { $0 }
     }

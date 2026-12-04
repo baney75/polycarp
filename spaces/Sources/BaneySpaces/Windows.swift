@@ -390,9 +390,10 @@ enum Windows {
             let elements = listed ?? []
             let ids = elements.map(\.windowID)
             var asks: [WaitingWindow.Seen] = []
+            var truncated = false
             let scanAttrs = [kAXSubroleAttribute, kAXModalAttribute, kAXTitleAttribute, kAXMinimizedAttribute, "AXFullScreen"] as CFArray
             for (el, id) in zip(elements, ids) {
-                guard isResponsive(pid) else { break }
+                guard isResponsive(pid) else { truncated = true; break }
                 AXUIElementSetMessagingTimeout(el, 0.25)
                 guard let id else { continue }
                 let (subrole, modal, title, minimized, fullScreen) = el.scanAttributes(scanAttrs)
@@ -414,7 +415,9 @@ enum Windows {
             }
             a.asking = asks
             a.listed = Set(ids.compactMap { $0 })
-            a.partial = ids.contains(nil)
+            let incomplete = truncated || !isResponsive(pid)
+            if incomplete { a.answered = false }
+            a.partial = incomplete || ids.contains(nil)
             lock.lock()
             out[pid] = a
             lock.unlock()
@@ -557,10 +560,8 @@ enum Windows {
     /// stale, so it is only the fallback.
     static func focusedPid() -> pid_t? {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier { return pid }
-        let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, 0.1)
         var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute as CFString, &raw) == .success,
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute as CFString, &raw) == .success,
               let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let app = raw as! AXUIElement
         var pid: pid_t = 0
@@ -586,13 +587,17 @@ enum Windows {
         var raw: CFTypeRef?
         guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &raw) == .success,
               let listed = raw as? [AXUIElement] else { return [] }
-        return Set(listed.compactMap { el in
+        var out = Set<WindowID>()
+        for el in listed {
             AXUIElementSetMessagingTimeout(el, 0.1)
             var sub: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success,
-                  (sub as? String) == kAXStandardWindowSubrole as String else { return nil }
-            return el.windowID
-        })
+            let err = AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
+            if err == .cannotComplete || err == .apiDisabled { break }
+            if err == .success, (sub as? String) == kAXStandardWindowSubrole as String, let id = el.windowID {
+                out.insert(id)
+            }
+        }
+        return out
     }
 
     /// Every window number the app lists, of any kind; nil when it doesn't answer in full.
@@ -859,6 +864,8 @@ enum EnhancedUI {
     private static var timers: [pid_t: DispatchWorkItem] = [:]
     private static var unsupported: Set<pid_t> = []
     private static var knownOff: [pid_t: TimeInterval] = [:]
+    private static var restoring: [pid_t: Int] = [:]
+    private static var restoreEpoch: [pid_t: UInt64] = [:]
 
     static func hold(_ pid: pid_t, _ move: () -> Void) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -866,7 +873,9 @@ enum EnhancedUI {
         active[pid, default: 0] += 1
         timers.removeValue(forKey: pid)?.cancel()
         let alreadyHeld = held.contains(pid)
-        let skip = unsupported.contains(pid) || knownOff[pid].map { now - $0 < offCacheTTL } == true
+        let isRestoring = restoring[pid, default: 0] > 0
+        let epoch = restoreEpoch[pid, default: 0]
+        let skip = unsupported.contains(pid) || (!isRestoring && knownOff[pid].map { now - $0 < offCacheTTL } == true)
         lock.unlock()
 
         if !alreadyHeld, !skip {
@@ -881,7 +890,11 @@ enum EnhancedUI {
                     AXUIElementSetAttributeValue(app, key, kCFBooleanFalse)
                     lock.lock(); held.insert(pid); knownOff.removeValue(forKey: pid); lock.unlock()
                 } else {
-                    lock.lock(); knownOff[pid] = now; lock.unlock()
+                    lock.lock()
+                    if !held.contains(pid), restoring[pid, default: 0] == 0, restoreEpoch[pid, default: 0] == epoch {
+                        knownOff[pid] = now
+                    }
+                    lock.unlock()
                 }
             }
         }
@@ -910,10 +923,18 @@ enum EnhancedUI {
             lock.unlock(); return
         }
         timers.removeValue(forKey: pid)
+        restoring[pid, default: 0] += 1
+        restoreEpoch[pid, default: 0] &+= 1
+        knownOff.removeValue(forKey: pid)
         lock.unlock()
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         AXUIElementSetAttributeValue(app, key, kCFBooleanTrue)
+        lock.lock()
+        let left = (restoring[pid] ?? 1) - 1
+        if left <= 0 { restoring.removeValue(forKey: pid) } else { restoring[pid] = left }
+        knownOff.removeValue(forKey: pid)
+        lock.unlock()
     }
 
     static func restoreAll() {
@@ -922,6 +943,11 @@ enum EnhancedUI {
         held = []
         let pending = timers
         timers = [:]
+        for pid in pids {
+            restoring[pid, default: 0] += 1
+            restoreEpoch[pid, default: 0] &+= 1
+            knownOff.removeValue(forKey: pid)
+        }
         lock.unlock()
         for work in pending.values { work.cancel() }
         for pid in pids {
@@ -929,12 +955,20 @@ enum EnhancedUI {
             AXUIElementSetMessagingTimeout(app, 0.25)
             AXUIElementSetAttributeValue(app, key, kCFBooleanTrue)
         }
+        lock.lock()
+        for pid in pids {
+            let left = (restoring[pid] ?? 1) - 1
+            if left <= 0 { restoring.removeValue(forKey: pid) } else { restoring[pid] = left }
+            knownOff.removeValue(forKey: pid)
+        }
+        lock.unlock()
     }
 
     static func keep(_ alive: Set<pid_t>) {
         lock.lock()
         unsupported.formIntersection(alive)
         knownOff = knownOff.filter { alive.contains($0.key) }
+        restoreEpoch = restoreEpoch.filter { alive.contains($0.key) || restoring[$0.key, default: 0] > 0 }
         for pid in held where !alive.contains(pid) {
             held.remove(pid)
             timers.removeValue(forKey: pid)?.cancel()
