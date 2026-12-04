@@ -281,8 +281,8 @@ extension TilingEngine {
             let groupTile = tile(of: t.front).map { $0.union(t.frame) } ?? t.frame
             return TileDropTarget(frame: groupTile, intent: .joinGroup)
         }
-        if let (_, slot, drop) = drop(id, at: point),
-           let frame = slot.layout.dropFrame(drop, id, area: slot.area, gaps: options.gaps, minimums: needs(slot)) {
+        if let (_, slot, drop) = drop(id, at: point) {
+            guard let frame = slot.layout.dropFrame(drop, id, area: slot.area, gaps: options.gaps, minimums: needs(slot)) else { return nil }
             let intent: TileDropIntent
             switch drop {
             case .swap: intent = .swap
@@ -291,6 +291,7 @@ extension TilingEngine {
             }
             return TileDropTarget(frame: frame, intent: intent)
         }
+        // Over another display: where it lands there. A window out of sight isn't in anyone's hand.
         guard let w = seen[id], inSight.contains(w.workspace) else { return nil }
         for workspace in inSight where options.tiles(workspace) {
             guard let key = key(workspace), var slot = slots[key], !slot.holds(id), slot.area.contains(point) else { continue }
@@ -307,20 +308,7 @@ extension TilingEngine {
     /// area.
     public func dropFrame(_ id: WindowID, at point: CGPoint) -> CGRect? {
         if let t = tabs(at: point, for: id) { return t.frame }
-        if let (_, slot, drop) = drop(id, at: point) {
-            return slot.layout.dropFrame(drop, id, area: slot.area, gaps: options.gaps, minimums: needs(slot))
-        }
-        // Over another display: where it lands there. A window out of sight isn't in anyone's hand.
-        guard let w = seen[id], inSight.contains(w.workspace) else { return nil }
-        for workspace in inSight where options.tiles(workspace) {
-            guard let key = key(workspace), var slot = slots[key], !slot.holds(id), slot.area.contains(point) else { continue }
-            var after = self
-            after.landing[id] = point
-            after.insert(id, beside: slot.focused, mirrored: options.side == .before, &slot)
-            after.slots[key] = slot
-            return after.frames(workspace)[id]
-        }
-        return nil
+        return dropTarget(id, at: point)?.frame
     }
 
     /// Lets a dragged window go. True when the layout changed.
@@ -381,6 +369,11 @@ extension TilingEngine {
     /// What a workspace's tiling is now, for the bar and the command line.
     public func style(of workspace: Int) -> TileStyle { key(workspace).flatMap { slots[$0]?.layout.style } ?? options.style }
     public func isFull(_ workspace: Int) -> Bool { key(workspace).flatMap { slots[$0]?.layout.full } ?? false }
+    public func zoom(of id: WindowID, on workspace: Int) -> TilingZoom? { key(workspace).flatMap { slots[$0]?.zoomed[id] } }
+    public func isFloating(_ id: WindowID) -> Bool { seen[id].map(floats) ?? false }
+    public func isGrouped(_ id: WindowID, on workspace: Int) -> Bool {
+        key(workspace).flatMap { slots[$0]?.groups.contains { $0.windows.contains(id) } } ?? false
+    }
     /// The tiled window used last on a workspace.
     public func last(on workspace: Int) -> WindowID? {
         key(workspace).flatMap { slots[$0] }.flatMap { $0.focused ?? $0.layout.windows.first }

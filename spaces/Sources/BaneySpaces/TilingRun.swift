@@ -13,13 +13,14 @@ extension Tiling {
             look()
             // Timed only where the key's own look writes (R-TS2): a key that writes nothing leaves no cause behind.
             let key = { if let pressed { self.cause(TileCauses.Cause(.key, at: pressed)) } }
-            switch engine.run(command, on: n, focused: spaces.front()) {
+            let front = spaces.front()
+            switch engine.run(command, on: n, focused: front) {
             case .nothing(let why): done(why)
             case .changed:
                 key()
                 if case .move = command, let pressed { action(.move, how: "key", at: pressed, workspace: n) }
-                announce(command, on: n)
                 look()
+                announce(command, on: n, focused: front)
                 done(nil)
             case .focus(let id):
                 engine.focused(id)
@@ -35,9 +36,13 @@ extension Tiling {
             case .toggle: toggle(n, done: done)
             case .scratchpad: spaces.toggleScratchpad(done: done)
             case .pin(let id, let sized):
-                if !spaces.model.pinned.contains(id) { engine.popOut(id, sized: sized) }
-                spaces.pin(id, !spaces.model.pinned.contains(id))
+                let pinning = !spaces.model.pinned.contains(id)
+                if pinning { engine.popOut(id, sized: sized) }
+                spaces.pin(id, pinning)
                 look()
+                if let display = spaces.model.display(showing: n) {
+                    hud.show(.badge(symbol: pinning ? "pin.fill" : "pin.slash", title: pinning ? "Pinned" : "Unpinned"), on: display)
+                }
                 done(nil)
             case .toScratchpad(let id):
                 spaces.sendToScratchpad(id, at: engine.release(id))
@@ -111,11 +116,12 @@ extension Tiling {
         let next = was.toggled(n)
         engine.apply(next)
         changed()
-        let on = next.tiles(n)
-        hud.show(.badge(symbol: on ? "square.split.2x2" : "macwindow.on.rectangle",
-                        title: on ? "Tiling On" : "Tiling Off"),
-                 on: spaces.model.display(showing: n))
         look()
+        let on = next.tiles(n)
+        if let display = spaces.model.display(showing: n) {
+            hud.show(.badge(symbol: on ? "square.split.2x2" : "macwindow.on.rectangle",
+                            title: on ? "Tiling On" : "Tiling Off"), on: display)
+        }
         Spaces.writer.async { [weak self] in
             let failed = Self.write(from: was, to: next)
             DispatchQueue.main.async {
@@ -157,8 +163,9 @@ extension Tiling {
     }
 
     /// Brief visual feedback on layout/mode keyboard actions.
-    private func announce(_ command: TilingCommand, on n: Int) {
-        let display = spaces.model.display(showing: n)
+    private func announce(_ command: TilingCommand, on n: Int, focused: WindowID?) {
+        guard let display = spaces.model.display(showing: n) else { return }
+        let target = focused ?? engine.last(on: n)
         switch command {
         case .style:
             hud.show(.style(engine.style(of: n)), on: display)
@@ -166,11 +173,17 @@ extension Tiling {
             let on = engine.isFull(n)
             hud.show(.badge(symbol: on ? "rectangle.inset.filled" : "square.split.2x2", title: on ? "Monocle" : "Tiled"), on: display)
         case .zoom(.screen):
-            hud.show(.badge(symbol: "arrow.up.left.and.arrow.down.right", title: "Fullscreen Tile"), on: display)
+            let on = target.map { engine.zoom(of: $0, on: n) == .screen } ?? false
+            hud.show(.badge(symbol: on ? "arrow.up.left.and.arrow.down.right" : "square.split.2x2",
+                            title: on ? "Fullscreen Tile" : "Tiled"), on: display)
         case .zoom(.width):
-            hud.show(.badge(symbol: "arrow.left.and.right", title: "Full Width"), on: display)
+            let on = target.map { engine.zoom(of: $0, on: n) == .width } ?? false
+            hud.show(.badge(symbol: on ? "arrow.left.and.arrow.right" : "square.split.2x2",
+                            title: on ? "Full Width" : "Tiled"), on: display)
         case .float:
-            hud.show(.badge(symbol: "macwindow.on.rectangle", title: "Toggle Float"), on: display)
+            let on = target.map { engine.isFloating($0) } ?? false
+            hud.show(.badge(symbol: on ? "macwindow.on.rectangle" : "square.split.2x2",
+                            title: on ? "Floating" : "Tiled"), on: display)
         case .balance:
             hud.show(.badge(symbol: "equal.square", title: "Balanced"), on: display)
         case .flip:
@@ -178,7 +191,9 @@ extension Tiling {
         case .promote:
             hud.show(.badge(symbol: "star", title: "Promoted to Main"), on: display)
         case .group:
-            hud.show(.badge(symbol: "rectangle.stack", title: "Tab Group"), on: display)
+            let on = target.map { engine.isGrouped($0, on: n) } ?? false
+            hud.show(.badge(symbol: on ? "rectangle.stack" : "square.split.2x2",
+                            title: on ? "Tab Group" : "Ungrouped"), on: display)
         default: break
         }
     }

@@ -2,8 +2,8 @@ import AppKit
 import BaneySpacesCore
 import SwiftUI
 
-/// Brief, non-activating confirmation pill for keyboard and bar tiling actions (style cycle, toggle, monocle, float,
-/// balance, flip, group, pin). Never steals focus or clicks, and skips motion under Reduce Motion.
+/// Brief, non-activating confirmation pill for keyboard and bar tiling actions (style cycle, toggle, monocle, zoom,
+/// float, balance, flip, promote, group, pin). Never steals focus or clicks, and skips motion under Reduce Motion.
 final class TilingHUD {
     enum Content: Equatable {
         case style(TileStyle)
@@ -12,33 +12,51 @@ final class TilingHUD {
 
     private var panel: NSPanel?
     private var hideWork: DispatchWorkItem?
-    private let model = TilingHUDModel()
+    private var generation = 0
 
     func show(_ content: Content, on display: DisplayKey? = nil) {
-        model.content = content
-        let p = panel ?? makePanel()
+        generation &+= 1
+        let gen = generation
+        hideWork?.cancel()
+        let p = panel ?? makePanel(content: content)
         panel = p
-        if let host = p.contentView { host.layoutSubtreeIfNeeded(); p.setContentSize(host.fittingSize) }
+        let size: CGSize
+        if let host = p.contentView as? NSHostingView<TilingHUDView> {
+            host.rootView = TilingHUDView(content: content)
+            host.layoutSubtreeIfNeeded()
+            size = host.fittingSize
+        } else {
+            size = p.frame.size
+        }
         if let screen = display.flatMap(Windows.screen(for:))
             ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
-            let size = p.frame.size
-            p.setFrameOrigin(NSPoint(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + screen.frame.height * 0.12))
+            let origin = NSPoint(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + screen.frame.height * 0.12)
+            p.setFrame(NSRect(origin: origin, size: size), display: true)
+        } else {
+            p.setContentSize(size)
         }
-        hideWork?.cancel()
-        p.alphaValue = 1
+        // Cancel any in-flight fade-out animation before showing again.
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = .zero
+            p.animator().alphaValue = 1
+        }
         p.orderFrontRegardless()
-        let work = DispatchWorkItem { [weak p] in
-            NSAnimationContext.runAnimationGroup { ctx in
+        let work = DispatchWorkItem { [weak self, weak p] in
+            guard let self, self.generation == gen, let p else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = Chrome.duration(0.16, .panelOut)
-                p?.animator().alphaValue = 0
-            }
+                p.animator().alphaValue = 0
+            }, completionHandler: { [weak self, weak p] in
+                if self?.generation == gen { p?.orderOut(nil) }
+            })
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
     }
 
-    private func makePanel() -> NSPanel {
-        let host = NSHostingView(rootView: TilingHUDView(model: model))
+    private func makePanel(content: Content) -> NSPanel {
+        let host = NSHostingView(rootView: TilingHUDView(content: content))
+        host.sizingOptions = []
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
@@ -52,18 +70,14 @@ final class TilingHUD {
     }
 }
 
-private final class TilingHUDModel: ObservableObject {
-    @Published var content: TilingHUD.Content = .style(.dwindle)
-}
-
 private struct TilingHUDView: View {
-    @ObservedObject var model: TilingHUDModel
+    let content: TilingHUD.Content
     @ObservedObject private var appearance = Appearance.shared
     @ObservedObject private var styles = Styles.shared
 
     var body: some View {
         Group {
-            switch model.content {
+            switch content {
             case .style(let active):
                 HStack(spacing: 6) {
                     ForEach(TileStyle.allCases, id: \.self) { style in

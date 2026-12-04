@@ -72,17 +72,76 @@ final class TilingDragTests: XCTestCase {
         XCTAssertEqual((0..<40).map { restless.settled(frame.offsetBy(dx: Double($0), dy: 0)) }.firstIndex(of: true), 24, "nor later than 250 ms")
     }
 
-    func testDropTargetReportsSwapSplitAndEdgeIntents() throws {
+    func testDropTargetReportsSwapSplitEdgeGroupAndAcrossDisplayWithFrames() throws {
         var e = TilingEngine()
         var o = TilingOptions()
         o.everywhere = true
         e.apply(o)
-        let area = CGRect(x: 0, y: 25, width: 1600, height: 1000)
-        let windows = [1, 2].map { TilingWindow(id: WindowID($0), pid: 7, bundle: "app", workspace: 1, frame: CGRect(x: 40, y: 60, width: 700, height: 500)) }
-        _ = e.plan(TilingShot(windows: windows, shown: [1: .init(display: "D1", area: area)], focused: 1))
+        let area1 = CGRect(x: 0, y: 25, width: 1600, height: 1000)
+        let area2 = CGRect(x: 1600, y: 25, width: 1600, height: 1000)
+        let windows = [
+            TilingWindow(id: 1, pid: 7, bundle: "app", workspace: 1, frame: CGRect(x: 40, y: 60, width: 700, height: 500)),
+            TilingWindow(id: 2, pid: 7, bundle: "app", workspace: 1, frame: CGRect(x: 840, y: 60, width: 700, height: 500)),
+            TilingWindow(id: 3, pid: 8, bundle: "app", workspace: 2, frame: CGRect(x: 1640, y: 60, width: 700, height: 500)),
+        ]
+        let shot = TilingShot(windows: windows, shown: [1: .init(display: "D1", area: area1), 2: .init(display: "D2", area: area2)], focused: 1)
+        _ = e.plan(shot)
+        let w1 = try XCTUnwrap(e.tile(of: 1))
         let w2 = try XCTUnwrap(e.tile(of: 2))
-        XCTAssertEqual(e.dropTarget(1, at: CGPoint(x: w2.midX, y: w2.midY))?.intent, .swap)
-        XCTAssertEqual(e.dropTarget(1, at: CGPoint(x: w2.midX, y: w2.minY + 30))?.intent, .split(.up))
-        XCTAssertEqual(e.dropTarget(1, at: CGPoint(x: area.maxX - 4, y: w2.midY))?.intent, .edge(.right))
+
+        // Own tile and off-area points return nil.
+        XCTAssertNil(e.dropTarget(1, at: CGPoint(x: w1.midX, y: w1.midY)))
+        XCTAssertNil(e.dropTarget(1, at: CGPoint(x: -50, y: -50)))
+
+        // Swap, split, and edge match dropFrame's geometry and report exact intents.
+        let swapPt = CGPoint(x: w2.midX, y: w2.midY)
+        let swap = try XCTUnwrap(e.dropTarget(1, at: swapPt))
+        XCTAssertEqual(swap.intent, .swap)
+        XCTAssertEqual(swap.frame, e.dropFrame(1, at: swapPt))
+        XCTAssertEqual(swap.frame, w2)
+
+        let splitPt = CGPoint(x: w2.midX, y: w2.minY + 30)
+        let split = try XCTUnwrap(e.dropTarget(1, at: splitPt))
+        XCTAssertEqual(split.intent, .split(.up))
+        XCTAssertEqual(split.frame, e.dropFrame(1, at: splitPt))
+        XCTAssertGreaterThan(split.frame.width, 0)
+
+        let edgePt = CGPoint(x: area1.maxX - 4, y: w2.midY)
+        let edge = try XCTUnwrap(e.dropTarget(1, at: edgePt))
+        XCTAssertEqual(edge.intent, .edge(.right))
+        XCTAssertEqual(edge.frame, e.dropFrame(1, at: edgePt))
+        XCTAssertGreaterThan(edge.frame.width, 0)
+
+        // Across display reports .acrossDisplay with the landing frame on D2.
+        let acrossPt = CGPoint(x: area2.midX, y: area2.midY)
+        let across = try XCTUnwrap(e.dropTarget(1, at: acrossPt))
+        XCTAssertEqual(across.intent, .acrossDisplay)
+        XCTAssertEqual(across.frame, e.dropFrame(1, at: acrossPt))
+        XCTAssertTrue(area2.contains(across.frame))
+
+        // Joining a tab group returns full-tile union while dropFrame stays on the tab strip.
+        XCTAssertEqual(e.run(.group, on: 1, focused: 2), .changed)
+        _ = e.plan(shot)
+        let strip = try XCTUnwrap(e.tabs(1).first)
+        let stripPt = CGPoint(x: strip.frame.midX, y: strip.frame.midY)
+        let join = try XCTUnwrap(e.dropTarget(1, at: stripPt))
+        XCTAssertEqual(join.intent, .joinGroup)
+        XCTAssertEqual(e.dropFrame(1, at: stripPt), strip.frame)
+        XCTAssertGreaterThan(join.frame.height, strip.frame.height, "joinGroup outline covers the group tile plus tab strip")
+
+        // Post-command state accessors reflect toggles on and off for HUD announcements.
+        XCTAssertTrue(e.isGrouped(2, on: 1))
+        XCTAssertEqual(e.run(.group, on: 1, focused: 2), .changed)
+        XCTAssertFalse(e.isGrouped(2, on: 1))
+
+        XCTAssertEqual(e.run(.zoom(.screen), on: 1, focused: 1), .changed)
+        XCTAssertEqual(e.zoom(of: 1, on: 1), .screen)
+        XCTAssertEqual(e.run(.zoom(.screen), on: 1, focused: 1), .changed)
+        XCTAssertNil(e.zoom(of: 1, on: 1))
+
+        XCTAssertEqual(e.run(.float, on: 1, focused: 1), .changed)
+        XCTAssertTrue(e.isFloating(1))
+        XCTAssertEqual(e.run(.float, on: 1, focused: 1), .changed)
+        XCTAssertFalse(e.isFloating(1))
     }
 }

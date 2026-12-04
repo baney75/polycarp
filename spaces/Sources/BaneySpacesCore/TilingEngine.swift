@@ -67,7 +67,7 @@ public enum TilingLone: Equatable, Sendable {
     case points(Double)
 
     /// The widest, nil for all of the area.
-    func width(in area: CGRect) -> Double? {
+    public func width(in area: CGRect) -> Double? {
         switch self {
         case .fill: nil
         case .points(let w): w

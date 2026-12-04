@@ -48,8 +48,17 @@ final class TilingOutline {
             p.alphaValue = 0
             p.orderFrontRegardless()
         }
-        if case .resize = nextMode {
-            p.alphaValue = 1
+        let liveTrack: Bool = {
+            switch nextMode {
+            case .resize, .drop(.float): return true
+            case .drop: return false
+            }
+        }()
+        if liveTrack {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = .zero
+                p.animator().alphaValue = 1
+            }
             if !first { p.setFrame(to, display: true) }
             return
         }
