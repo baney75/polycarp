@@ -165,6 +165,7 @@ public enum NewTabHost {
         case "filters": return filters(source)
         case "edits": return edits(source)
         case "theme": return json(withTheme(["ok": true], source))
+        case "sync": return sync(source)
         case "sharePage": return sharePage(request, source)
         case let op?: return failure("there is no request called \(op)")
         case nil: return failure("the request has no op")
@@ -267,6 +268,23 @@ public enum NewTabHost {
         }
     }
 
+    /// `{"op":"sync"}`: theme, filters, and edits in one native-messaging round-trip so the extension spawns one
+    /// process instead of three on each refresh.
+    private static func sync(_ source: Source) -> Data {
+        var reply: [String: Any] = withTheme(["ok": true], source)
+        switch source.filters() {
+        case .success(let rules): reply["filters"] = rules.map { $0.value.any }
+        case .failure(let issue): reply["filtersError"] = "\(Filters.name) is invalid: \(issue)"
+        }
+        switch source.edits() {
+        case .success(let edits): reply["edits"] = edits.map(\.any)
+        case .failure(let issue): reply["editsError"] = "\(Edits.name) is invalid: \(issue)"
+        }
+        let data = json(reply)
+        if data.count <= maxMessage { return data }
+        return failure("sync reply too large")
+    }
+
     /// `{"op":"filters"}`: filters.json's rules, normalized, for the extension to hide matching posts and page parts.
     private static func filters(_ source: Source) -> Data {
         switch source.filters() {
@@ -302,12 +320,16 @@ public enum NewTabHost {
 
     // MARK: Registration
 
-    /// The browsers' own folders, under the home folder, in the order they are written: Polycarp Browser, Helium, Chrome, Chromium.
+    /// The browsers' own folders, under the home folder, in the order they are written.
     public static let browserFolders = [
         "Library/Application Support/Polycarp/Browser",
         "Library/Application Support/net.imput.helium",
         "Library/Application Support/Google/Chrome",
         "Library/Application Support/Chromium",
+        "Library/Application Support/BraveSoftware/Brave-Browser",
+        "Library/Application Support/Microsoft Edge",
+        "Library/Application Support/Vivaldi",
+        "Library/Application Support/Arc/User Data",
     ]
 
     /// The browsers' names for a log line, by folder.
@@ -316,6 +338,10 @@ public enum NewTabHost {
         case "Browser": "Polycarp Browser"
         case "net.imput.helium": "Helium"
         case "Chrome": "Chrome"
+        case "Brave-Browser": "Brave"
+        case "Microsoft Edge": "Edge"
+        case "Vivaldi": "Vivaldi"
+        case "User Data": "Arc"
         default: "Chromium"
         }
     }
@@ -344,7 +370,7 @@ public enum NewTabHost {
         public var failed: [String] = []
 
         public var line: String {
-            if written.isEmpty && current.isEmpty && failed.isEmpty { return "newtab host: no Polycarp Browser, Helium, Chrome or Chromium folder, nothing registered" }
+            if written.isEmpty && current.isEmpty && failed.isEmpty { return "newtab host: no supported browser folder, nothing registered" }
             var parts: [String] = []
             if !written.isEmpty { parts.append("written for \(written.joined(separator: ", "))") }
             if !current.isEmpty { parts.append("already current for \(current.joined(separator: ", "))") }

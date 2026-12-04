@@ -261,6 +261,88 @@ final class NewTabHostTests: XCTestCase {
         XCTAssertEqual(NewTabHost.targets(home: home, existing: []), [])
     }
 
+    func testSyncReturnsThemeFiltersAndEditsInOneCall() throws {
+        var s = source()
+        let theme = NewTabTheme(shared: ["--pc-radius": "8px"], light: ["--pc-bg": "#ffffff"], dark: ["--pc-bg": "#111111"], mode: "dark")
+        var rule = FilterRule(id: "r1")
+        rule.sites = ["example.com"]
+        rule.words = ["noise"]
+        let edit = SurfaceValue.object(["id": .string("e1"), "site": .string("example.com"), "css": .string("body{}")])
+        s.theme = { theme }
+        s.filters = { .success([rule]) }
+        s.edits = { .success([edit]) }
+        let reply = try ask(#"{"op":"sync"}"#, s)
+        XCTAssertEqual(reply["ok"] as? Bool, true)
+        XCTAssertEqual((reply["theme"] as? [String: Any])?["mode"] as? String, "dark")
+        XCTAssertEqual(reply["stamp"] as? String, theme.stamp)
+        XCTAssertEqual((reply["filters"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual((reply["edits"] as? [[String: Any]])?.count, 1)
+        XCTAssertNil(reply["filtersError"])
+        XCTAssertNil(reply["editsError"])
+
+        // Partial and full errors surface per section without dropping the rest of the reply.
+        var errSource = s
+        errSource.filters = { .failure(SurfacesIssue("filters", "bad syntax")) }
+        errSource.edits = { .failure(SurfacesIssue("edits", "bad edit")) }
+        let partial = try ask(#"{"op":"sync"}"#, errSource)
+        XCTAssertEqual(partial["ok"] as? Bool, true)
+        XCTAssertEqual((partial["theme"] as? [String: Any])?["mode"] as? String, "dark")
+        XCTAssertTrue((partial["filtersError"] as? String)?.contains("bad syntax") == true)
+        XCTAssertTrue((partial["editsError"] as? String)?.contains("bad edit") == true)
+
+        // Combined payloads over Chrome's 1 MiB native-messaging cap return a structured error for fallback.
+        var bigSource = s
+        let huge = String(repeating: "a", count: 40_000)
+        bigSource.edits = { .success((0..<32).map { SurfaceValue.object(["id": .string("e\($0)"), "css": .string(huge)]) }) }
+        let big = try ask(#"{"op":"sync"}"#, bigSource)
+        XCTAssertEqual(big["ok"] as? Bool, false)
+        XCTAssertEqual(big["error"] as? String, "sync reply too large")
+    }
+
+    func testAdditionalChromiumBrowsersRegisterAndNameCleanly() {
+        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        let support = "/Users/someone/Library/Application Support"
+        let extra: Set<String> = [
+            "\(support)/BraveSoftware/Brave-Browser",
+            "\(support)/Microsoft Edge",
+            "\(support)/Vivaldi",
+            "\(support)/Arc/User Data",
+        ]
+        XCTAssertEqual(NewTabHost.targets(home: home, existing: extra).map(\.path), [
+            "\(support)/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.polycarp.newtab.json",
+            "\(support)/Microsoft Edge/NativeMessagingHosts/com.polycarp.newtab.json",
+            "\(support)/Vivaldi/NativeMessagingHosts/com.polycarp.newtab.json",
+            "\(support)/Arc/User Data/NativeMessagingHosts/com.polycarp.newtab.json",
+        ])
+        XCTAssertEqual(NewTabHost.browserName("Library/Application Support/BraveSoftware/Brave-Browser"), "Brave")
+        XCTAssertEqual(NewTabHost.browserName("Library/Application Support/Microsoft Edge"), "Edge")
+        XCTAssertEqual(NewTabHost.browserName("Library/Application Support/Vivaldi"), "Vivaldi")
+        XCTAssertEqual(NewTabHost.browserName("Library/Application Support/Arc/User Data"), "Arc")
+    }
+
+    func testHeliumSpacesAndThemeFolderSafeguardsAreWired() throws {
+        let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let alongside = try XCTUnwrap(SourceText.block(after: "private func parkAlongside(", in: spaces))
+        XCTAssertTrue(alongside.contains("WindowMoves.bounds(of:") && alongside.contains("!isMinimized(id)"),
+                      "parkAlongside reads bounds from WindowServer and cached minimized state")
+        XCTAssertFalse(alongside.contains("w.frame"), "parkAlongside must not fall back to main-thread AX w.frame")
+        XCTAssertTrue(alongside.contains("WindowMoves.move("), "parkAlongside moves in parallel lanes")
+        let leaveFS = try XCTUnwrap(SourceText.block(after: "private func leaveFullScreen(", in: spaces))
+        XCTAssertTrue(leaveFS.contains("net.imput.helium") && leaveFS.contains("for w in chromium { w.pressFullScreenButton() }"),
+                      "Chromium fullscreen exit presses the fullscreen button once immediately")
+        XCTAssertTrue(leaveFS.contains("nonChromium.filter(\\.isFullScreen)"),
+                      "0.8 s fallback must exclude Chromium windows")
+        let settle = try XCTUnwrap(SourceText.block(after: "private func settle(", in: spaces))
+        XCTAssertTrue(settle.contains("SlowMovers.recordFast(") && settle.contains("SlowMovers.recordSlow("),
+                      "Spaces.settle must track consecutive slow moves and reset on fast moves")
+        let keys = try SourceText.code("Sources/BaneySpaces/Keys.swift")
+        XCTAssertTrue(keys.contains(#"private static let key = "slowMovers3""#) && keys.contains("static func recordSlow("),
+                      "SlowMovers bumps its key for a clean slate and requires consecutive slow moves")
+        let themeFolder = try SourceText.code("Sources/BaneySpaces/Browser/BrowserThemeFolder.swift")
+        XCTAssertTrue(themeFolder.contains("Darwin.rmdir(folder.path)"),
+                      "BrowserThemeFolder uses atomic rmdir so sibling icon.icns is never deleted")
+    }
+
     func testRegisterWritesOnlyIntoBrowsersThatExistAndOnlyWhenChanged() throws {
         let home = folder.appendingPathComponent("home", isDirectory: true)
         let helium = home.appendingPathComponent("Library/Application Support/net.imput.helium", isDirectory: true)

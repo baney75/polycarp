@@ -1276,10 +1276,26 @@ final class Spaces {
     /// Takes windows out of full screen, and with `fill` fills the screen with each. Calls back
     /// with the windows that refused, which are remembered so they aren't asked again.
     private func leaveFullScreen(_ fullScreen: [Window], fill: Bool, then: @escaping ([Window]) -> Void) {
-        fullScreen.forEach { $0.exitFullScreen() }
-        // Some apps (Chromium browsers among them) ignore the request. Their green button doesn't.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            fullScreen.filter(\.isFullScreen).forEach { $0.pressFullScreenButton() }
+        let chromiumIDs = Set(["net.imput.helium", "com.baney.polycarp.browser", "com.google.Chrome",
+                               "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac",
+                               "com.vivaldi.Vivaldi", "company.thebrowser.Browser"])
+        var chromium: [Window] = []
+        var nonChromium: [Window] = []
+        for w in fullScreen {
+            if let bid = NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier, chromiumIDs.contains(bid) {
+                chromium.append(w)
+            } else {
+                nonChromium.append(w)
+            }
+        }
+        // Chromium browsers ignore AXFullScreen = false; press their fullscreen button once without stalling 0.8 s.
+        for w in chromium { w.pressFullScreenButton() }
+        for w in nonChromium { w.exitFullScreen() }
+        // Any non-Chromium app that ignored AXFullScreen gets the green button fallback.
+        if !nonChromium.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                nonChromium.filter(\.isFullScreen).forEach { $0.pressFullScreenButton() }
+            }
         }
         waitUntil(timeout: 4, interval: 0.05, { fullScreen.allSatisfy { !$0.isFullScreen } }) {
             // The exit animation keeps resizing the window for a moment after the flag flips.
@@ -2691,19 +2707,28 @@ final class Spaces {
     }
 
     /// Parks, in place and at once, the other windows of apps that have a window here. Hiding
-    /// such an app would hide the window you came for, so these move where they are.
+    /// such an app would hide the window you came for, so these move where they are. Reads frames
+    /// from the window server and moves in parallel lanes so Helium/Chromium never blocks main.
     private func parkAlongside(_ how: Concealment, screens: [CGRect]) {
         let spot = Geometry.hidingSpot(screens: screens)
-        for id in how.park {
-            guard let w = windows[id], how.showApps.contains(w.pid), !w.isMinimized,
-                  saved.frames[id] == nil || w.frame.map({ !Geometry.isStranded($0, screens: screens) }) == true else { continue }
-            if saved.frames[id] == nil {
-                // Visible until now: remember where it stood. No readable frame, no parking.
-                guard let f = w.frame else { continue }
-                saved.frames[id] = f
-            }
-            w.setOrigin(spot)
+        let candidates = how.park.compactMap { id -> Window? in
+            guard let w = windows[id], how.showApps.contains(w.pid), !isMinimized(id) else { return nil }
+            return w
         }
+        guard !candidates.isEmpty else { return }
+        let bounds = WindowMoves.bounds(of: Set(candidates.map(\.id)))
+        var toPark: [Window] = []
+        for w in candidates {
+            guard let f = bounds[w.id] else { continue }
+            if saved.frames[w.id] == nil {
+                saved.frames[w.id] = f
+            } else if Geometry.isStranded(f, screens: screens) {
+                continue
+            }
+            toPark.append(w)
+        }
+        guard !toPark.isEmpty else { return }
+        WindowMoves.move(toPark, to: spot)
     }
 
     /// Brings parked windows back to where they stood, unseen. A window whose whole path is
@@ -2770,10 +2795,13 @@ final class Spaces {
     /// then on.
     private func settle(_ ids: Set<WindowID>, goal: Settling.Goal, screens: [CGRect], then: @escaping () -> Void) {
         WindowMoves.settle(ids, goal: goal, screens: screens) { [self] slow in
-            for pid in Set(slow.compactMap { windows[$0]?.pid }) {
-                guard let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, !SlowMovers.bundleIDs.contains(id) else { continue }
-                SlowMovers.bundleIDs.insert(id)
-                Trace.log("slow mover: \(id) animates its moves; hiding it instead of parking")
+            let slowIDs = Set(slow.compactMap { windows[$0]?.pid }.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+            let fastIDs = Set(ids.subtracting(slow).compactMap { windows[$0]?.pid }.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }).subtracting(slowIDs)
+            for id in fastIDs { SlowMovers.recordFast(id) }
+            for id in slowIDs where !SlowMovers.bundleIDs.contains(id) {
+                if SlowMovers.recordSlow(id) {
+                    Trace.log("slow mover: \(id) animated \(SlowMovers.threshold) moves in a row; hiding it instead of parking")
+                }
             }
             then()
         }

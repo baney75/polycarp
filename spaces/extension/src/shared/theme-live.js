@@ -5,7 +5,7 @@
 (function () {
   "use strict";
   const KEPT = "polycarp.theme.css"; // localStorage, shared by the extension's pages and nobody else
-  const AGAIN = 2000; // the app is asked at most this often as pages are switched between
+  const AGAIN = 15000; // the background sync keeps storage fresh; avoid spawning host processes on rapid tab switches
   const me = document.currentScript;
   let style = null;
 
