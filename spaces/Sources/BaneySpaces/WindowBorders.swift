@@ -144,7 +144,7 @@ final class WindowBorders {
             if let view = panel.contentView as? BorderStrokeView {
                 view.update(style: style, focused: true, glowRadius: glowRadius, force: forceStyle)
             }
-            panel.orderFrontRegardless()
+            if !panel.isVisible { panel.orderFrontRegardless() }
         } else if let panel = focusedPanel, panel.isVisible {
             panel.orderOut(nil)
         }
@@ -194,7 +194,6 @@ private final class BorderStrokeView: NSView {
         layer?.masksToBounds = false
         shape.fillColor = nil
         outerMask.fillRule = .evenOdd
-        outerMask.fillColor = CGColor(gray: 0, alpha: 1)
         layer?.addSublayer(shape)
     }
 
@@ -231,18 +230,23 @@ private final class BorderStrokeView: NSView {
         let rgb = focused ? style.focused : style.unfocused
         let cgColor = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: focused ? 0.95 : 0.55).cgColor
         shape.frame = bounds
-        shape.path = CGPath(roundedRect: geom.rect, cornerWidth: geom.radius, cornerHeight: geom.radius, transform: nil)
+        if geom.rect.width > 0, geom.rect.height > 0 {
+            shape.path = CGPath(roundedRect: geom.rect, cornerWidth: geom.radius, cornerHeight: geom.radius, transform: nil)
+        } else {
+            shape.path = nil
+        }
         shape.strokeColor = cgColor
         shape.lineWidth = style.width
         shape.shadowColor = effectiveGlow > 0 ? cgColor : nil
         shape.shadowOpacity = effectiveGlow > 0 ? 0.45 : 0
         shape.shadowRadius = effectiveGlow
         shape.shadowOffset = .zero
-        if effectiveGlow > 0 {
+        if effectiveGlow > 0, geom.cutout.width > 0, geom.cutout.height > 0 {
             let maskPath = CGMutablePath()
             maskPath.addRect(bounds)
             maskPath.addRoundedRect(in: geom.cutout, cornerWidth: geom.cutoutRadius, cornerHeight: geom.cutoutRadius)
             outerMask.frame = bounds
+            outerMask.fillColor = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1).cgColor
             outerMask.path = maskPath
             layer?.mask = outerMask
         } else {

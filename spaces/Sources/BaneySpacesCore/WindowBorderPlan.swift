@@ -55,9 +55,12 @@ public struct WindowBorderStyle: Equatable, Sendable {
         let pad = glowPad(for: glowRadius)
         let inner = CGSize(width: max(0, size.width - pad * 2), height: max(0, size.height - pad * 2))
         let base = stroke(in: inner)
+        let rect = base.rect.isNull ? .zero : base.rect.offsetBy(dx: pad, dy: pad)
+        let strokeRadius = max(0, min(base.radius, min(rect.width, rect.height) / 2))
         let cutout = CGRect(x: pad + width, y: pad + width,
                             width: max(0, inner.width - width * 2), height: max(0, inner.height - width * 2))
-        return (base.rect.offsetBy(dx: pad, dy: pad), base.radius, cutout, radius)
+        let cutoutRadius = max(0, min(radius, min(cutout.width, cutout.height) / 2))
+        return (rect, strokeRadius, cutout, cutoutRadius)
     }
 }
 

@@ -143,6 +143,11 @@ final class WindowBorderTests: XCTestCase {
         XCTAssertEqual(geom.radius, 12)
         XCTAssertEqual(geom.cutout, CGRect(x: 16, y: 16, width: 640, height: 480))
         XCTAssertEqual(geom.cutoutRadius, 10)
+        // Large theme radii clamp cleanly to half the shortest side so CGPath(roundedRect:) never traps.
+        let big = WindowBorderStyle(focused: s.focused, unfocused: s.unfocused, width: 2, radius: 28)
+        let small = big.stroke(in: big.panelFrame(CGRect(x: 0, y: 0, width: 50, height: 50), glowRadius: 6).size, glowRadius: 6)
+        XCTAssertLessThanOrEqual(small.radius * 2, min(small.rect.width, small.rect.height))
+        XCTAssertLessThanOrEqual(small.cutoutRadius * 2, min(small.cutout.width, small.cutout.height))
     }
 
     func testWindowBordersAndBarTilingChipAreWiredInApp() throws {
@@ -150,14 +155,16 @@ final class WindowBorderTests: XCTestCase {
         XCTAssertTrue(borders.contains("WindowBorderPlan.targets("), "WindowBorders must use WindowBorderPlan")
         XCTAssertTrue(borders.contains("WindowBorderStyle(look)"), "WindowBorders must derive style from Chrome.look")
         XCTAssertTrue(borders.contains("p.ignoresMouseEvents = true"), "border panels must be click-through")
-        XCTAssertTrue(borders.contains("enabled = false"), "stop() must reset enabled so nudge() cannot resurrect panels and start() reactivates")
+        let stopBlock = try XCTUnwrap(SourceText.block(after: "func stop()", in: borders))
+        XCTAssertTrue(stopBlock.contains("enabled = false"), "stop() must reset enabled so nudge() cannot resurrect panels and start() reactivates")
         XCTAssertTrue(borders.contains("activeTokens.removeAll()"), "teardown() must release screen-parameter observers when toggled off")
         XCTAssertTrue(borders.contains("BarLayout.levelBelowWindows - 1"), "unfocused borders must stay below normal windows")
         XCTAssertTrue(borders.contains("layer?.mask = outerMask"), "glow must mask out the focused window interior")
         let app = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
         XCTAssertGreaterThanOrEqual(app.components(separatedBy: "borders.start()").count - 1, 2,
                                     "AppDelegate must start WindowBorders on launch and resume after trust loss")
-        XCTAssertTrue(app.contains("borders.stop()"), "AppDelegate must tear down WindowBorders on quit and pause")
+        XCTAssertGreaterThanOrEqual(app.components(separatedBy: "borders.stop()").count - 1, 2,
+                                    "AppDelegate must tear down WindowBorders on quit and pause")
         let setup = try SourceText.code("Sources/BaneySpaces/Setup.swift")
         XCTAssertTrue(setup.contains("appearance.settings.windowBorders"), "Settings > Appearance must expose windowBorders")
         let bar = try SourceText.code("Sources/BaneySpaces/TopBar.swift")
