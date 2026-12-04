@@ -127,4 +127,51 @@ final class WindowBorderTests: XCTestCase {
         let back = try JSONDecoder().decode(AppearanceSettings.self, from: JSONEncoder().encode(on))
         XCTAssertTrue(back.windowBorders && back.otherWindowBorders)
     }
+
+    func testGlowPadsPanelOutwardAndCutsOutTheWindowInterior() {
+        let s = WindowBorderStyle(focused: RGB(r: 1, g: 0, b: 0), unfocused: RGB(r: 0, g: 0, b: 1), width: 4, radius: 10)
+        let window = CGRect(x: 100, y: 200, width: 640, height: 480)
+        XCTAssertEqual(s.panelFrame(window, glowRadius: 0), s.panelFrame(window))
+        let glow: Double = 6
+        let pad = s.glowPad(for: glow)
+        XCTAssertEqual(pad, 12)
+        let padded = s.panelFrame(window, glowRadius: glow)
+        XCTAssertEqual(padded, CGRect(x: 84, y: 184, width: 672, height: 512))
+        let geom = s.stroke(in: padded.size, glowRadius: glow)
+        // Outer stroke edge stays 12pt inside the panel boundary (full glow clearance) and inner edge stays on the window edge.
+        XCTAssertEqual(geom.rect, CGRect(x: 14, y: 14, width: 644, height: 484))
+        XCTAssertEqual(geom.radius, 12)
+        XCTAssertEqual(geom.cutout, CGRect(x: 16, y: 16, width: 640, height: 480))
+        XCTAssertEqual(geom.cutoutRadius, 10)
+        // Large theme radii clamp cleanly to half the shortest side so CGPath(roundedRect:) never traps.
+        let big = WindowBorderStyle(focused: s.focused, unfocused: s.unfocused, width: 2, radius: 28)
+        let small = big.stroke(in: big.panelFrame(CGRect(x: 0, y: 0, width: 50, height: 50), glowRadius: 6).size, glowRadius: 6)
+        XCTAssertLessThanOrEqual(small.radius * 2, min(small.rect.width, small.rect.height))
+        XCTAssertLessThanOrEqual(small.cutoutRadius * 2, min(small.cutout.width, small.cutout.height))
+    }
+
+    func testWindowBordersAndBarTilingChipAreWiredInApp() throws {
+        let borders = try SourceText.code("Sources/BaneySpaces/WindowBorders.swift")
+        XCTAssertTrue(borders.contains("WindowBorderPlan.targets("), "WindowBorders must use WindowBorderPlan")
+        XCTAssertTrue(borders.contains("WindowBorderStyle(look)"), "WindowBorders must derive style from Chrome.look")
+        XCTAssertTrue(borders.contains("p.ignoresMouseEvents = true"), "border panels must be click-through")
+        let stopBlock = try XCTUnwrap(SourceText.block(after: "func stop()", in: borders))
+        XCTAssertTrue(stopBlock.contains("enabled = false"), "stop() must reset enabled so nudge() cannot resurrect panels and start() reactivates")
+        XCTAssertTrue(borders.contains("activeTokens.removeAll()"), "teardown() must release screen-parameter observers when toggled off")
+        XCTAssertTrue(borders.contains("BarLayout.levelBelowWindows - 1"), "unfocused borders must stay below normal windows")
+        XCTAssertTrue(borders.contains("layer?.mask = outerMask"), "glow must mask out the focused window interior")
+        let app = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
+        XCTAssertGreaterThanOrEqual(app.components(separatedBy: "borders.start()").count - 1, 2,
+                                    "AppDelegate must start WindowBorders on launch and resume after trust loss")
+        XCTAssertGreaterThanOrEqual(app.components(separatedBy: "borders.stop()").count - 1, 2,
+                                    "AppDelegate must tear down WindowBorders on quit and pause")
+        let setup = try SourceText.code("Sources/BaneySpaces/Setup.swift")
+        XCTAssertTrue(setup.contains("appearance.settings.windowBorders"), "Settings > Appearance must expose windowBorders")
+        let bar = try SourceText.code("Sources/BaneySpaces/TopBar.swift")
+        XCTAssertTrue(bar.contains("TilingBarChip("), "TopBar must render the live TilingBarChip beside workspaces")
+        let strips = try SourceText.code("Sources/BaneySpaces/TilingStrips.swift")
+        XCTAssertTrue(strips.contains("self.drawStrips(focused: id)"), "tab clicks must pass the newly focused window id")
+        let run = try SourceText.code("Sources/BaneySpaces/TilingRun.swift")
+        XCTAssertTrue(run.contains("drawStrips(focused: id)"), "focus commands must pass the newly focused window id")
+    }
 }

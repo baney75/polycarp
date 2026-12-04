@@ -854,8 +854,11 @@ struct TopBarView: View {
                 OliveMark().fill(s.ink(Chrome.accent)).frame(width: 15, height: 15)
             }
         case .workspaces:
-            WorkspaceStrip(shown: BarWorkspaces.shown(occupied: model.occupied, current: here), here: here, occupied: model.occupied,
-                           elsewhere: Set(model.current.filter { $0.key != display }.values), style: s, region: region, book: styles.book) { model.onPick($0, screen) }
+            HStack(spacing: 4) {
+                WorkspaceStrip(shown: BarWorkspaces.shown(occupied: model.occupied, current: here), here: here, occupied: model.occupied,
+                               elsewhere: Set(model.current.filter { $0.key != display }.values), style: s, region: region, book: styles.book) { model.onPick($0, screen) }
+                TilingBarChip(workspace: here, screen: screen, style: s)
+            }
         case .hour:
             words(BarText.hour(model.now, names: model.bar.hourNames), s).foregroundStyle(quiet).modifier(BarInset())
         case .clock:

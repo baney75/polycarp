@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     /// Windows side by side (`tiling.*` in surfaces.json); reads and moves nothing until a workspace tiles.
     private lazy var tiling = Tiling(spaces: spaces)
+    /// Theme-driven window borders (spec/themes.md); holds no timer or window until turned on.
+    private let borders = WindowBorders()
     /// The tiling keys registered last; nil before the first time.
     private var tilingShortcuts: TilingShortcuts?
     private var tilingKeysKept: Set<String> = []
@@ -579,6 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.switcher.titlesChanged()
             self.tiling.drawStrips()
             self.tiling.lookSoon(0.02)
+            self.borders.nudge()
             // The first window went to the scratchpad or was pinned, or the last one left it.
             if self.tilingKeysKept != self.tilingKeysToKeep { self.tilingKeysMayHaveChanged() }
         }
@@ -595,7 +598,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voiceOver = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
             DispatchQueue.main.async { self?.tilingKeysMayHaveChanged() }
         }
-        tiling.onChange = { [weak self] in TilingState.shared.set(self?.tiling.styles ?? [:]) }
+        tiling.onChange = { [weak self] in
+            guard let self else { return }
+            TilingState.shared.set(self.tiling.styles, full: self.tiling.fullWorkspaces)
+            self.borders.nudge()
+        }
         TilingState.shared.run = { [weak self] command, screen in
             guard let self else { return }
             self.spaces.useDisplay(of: screen)
@@ -613,6 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // It reads surfaces.json and stays away while `bar.enabled` is off.
         topBar.start()
+        borders.start()
         // A new theme redraws the menu bar indicator as well as the panels.
         NotificationCenter.default.addObserver(forName: Appearance.didChange, object: nil, queue: .main) { [weak self] _ in
             self?.updateIcon()
@@ -741,6 +749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.removeObject(forKey: InstallHandoff.key)
         DockRestart.isQuitting = true
         topDrag.stop()
+        borders.stop()
         DragFrameTrace.stopAll()
         // Mission Control comes back with the Dock, so there's always a way to see the desktops.
         // Quitting for an update is the exception: the new build takes over, and if it never
@@ -814,6 +823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Off, settings left taken over (a crash, a change while it wasn't running) go back.
         if TopDragWatcher.enabled { SystemTopDrag.takeOver() } else { SystemTopDrag.restore() }
         syncWindowDrags()
+        borders.start()
         startSession()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.sendBackOldMovedIn() }
         updateIcon()
@@ -854,6 +864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchdog?.invalidate()
         missionControlKeys.stop()
         topDrag.stop()
+        borders.stop()
         DragFrameTrace.stopAll()
         cancelSettling()
         // Not watching any more, so macOS answers the drag and the corners again until BaneySpaces is back.

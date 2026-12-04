@@ -22,7 +22,7 @@ extension Tiling {
                 done(nil)
             case .focus(let id):
                 engine.focused(id)
-                drawStrips()
+                drawStrips(focused: id)
                 spaces.focus(id, on: n, announce: false)
                 if let pressed {
                     let now = Self.uptime
@@ -96,6 +96,11 @@ extension Tiling {
         var out: [Int: TileStyle] = [:]
         for n in Workspaces.range where engine.options.tiles(n) { out[n] = engine.style(of: n) }
         return out
+    }
+
+    /// The tiling workspaces currently zoomed to monocle.
+    var fullWorkspaces: Set<Int> {
+        Set(Workspaces.range.filter { engine.options.tiles($0) && engine.isFull($0) })
     }
 
     /// Turns a workspace on or off: at once here, and in surfaces.json.

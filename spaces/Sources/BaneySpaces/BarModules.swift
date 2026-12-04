@@ -102,6 +102,79 @@ private struct WorkspaceMarker: View {
     }
 }
 
+/// Compact tiling indicator beside the workspace strip when the current workspace tiles.
+/// Click cycles layout; Option-click toggles tiling on this workspace.
+struct TilingBarChip: View {
+    let workspace: Int
+    let screen: NSScreen
+    let style: ComputedStyle
+    @ObservedObject private var tiling = TilingState.shared
+
+    private var tileStyle: TileStyle? { tiling.layouts[workspace] }
+    private var isFull: Bool { tiling.full.contains(workspace) }
+
+    var body: some View {
+        if let tileStyle {
+            TilingBarChipFace(tileStyle: tileStyle, isFull: isFull, screen: screen, style: style)
+        }
+    }
+
+    static func label(for style: TileStyle) -> String {
+        switch style {
+        case .dwindle: "Dwindle"
+        case .columns: "Columns"
+        case .main: "Main"
+        case .scrolling: "Scroll"
+        case .floating: "Float"
+        }
+    }
+
+    static func symbol(for style: TileStyle) -> String {
+        switch style {
+        case .dwindle: "square.split.2x2"
+        case .columns: "rectangle.split.3x1"
+        case .main: "rectangle.leftthird.inset.filled"
+        case .scrolling: "rectangle.split.3x1.fill"
+        case .floating: "macwindow.on.rectangle"
+        }
+    }
+}
+
+private struct TilingBarChipFace: View {
+    let tileStyle: TileStyle
+    let isFull: Bool
+    let screen: NSScreen
+    let style: ComputedStyle
+    @State private var over = false
+
+    var body: some View {
+        let label = TilingBarChip.label(for: tileStyle)
+        let symbol = TilingBarChip.symbol(for: tileStyle)
+        let isFloating = tileStyle == .floating
+        BarButton(width: 0, inset: CGFloat(BarGeometry.textInset),
+                  label: "Tiling: \(label)\(isFull ? ", zoomed" : "")",
+                  help: "Tiling: \(label) (click to cycle, ⌥-click to toggle)",
+                  action: {
+                      let toggle = NSEvent.modifierFlags.contains(.option)
+                      TilingState.shared.run(toggle ? .toggle : .style(nil), screen)
+                  }) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(style.ink(isFloating ? Chrome.muted : Chrome.accent))
+                BarWords.text(label, style, .medium)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(style.ink(over ? Chrome.wash() : Chrome.wash(0.78)))
+                if isFull {
+                    Image(systemName: "rectangle.inset.filled").font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(style.ink(Chrome.accent))
+                }
+            }
+        }
+        .background { PointerArea { over = $0 } }
+    }
+}
+
 /// Every app's status items. macOS's own stay in view as symbols in the bar's ink; your apps' fold into a drawer behind
 /// a chevron (`bar.tray` drawer) that opens while the pointer is on it, or until you click the chevron again. With
 /// `bar.tray` row they are all in one row, as many as fit from the right.
