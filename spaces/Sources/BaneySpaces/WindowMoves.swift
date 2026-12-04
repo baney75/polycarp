@@ -33,10 +33,12 @@ enum WindowMoves {
         }) { $1 }
     }
 
-    /// Where each parked window goes back to. A window whose app doesn't answer can't move now; it isn't in the answer.
-    static func targets(_ moves: [(Window, CGRect)], screens: [CGRect]) -> [Homing] {
+    /// Where each parked window goes back to. Uses WindowServer `bounds` when present to skip two AX IPCs per window,
+    /// falling back to AX `w.frame` when missing. A window whose app doesn't answer can't move now; it isn't in the answer.
+    static func targets(_ moves: [(Window, CGRect)], screens: [CGRect], bounds: [WindowID: CGRect] = [:]) -> [Homing] {
         Lanes.map(moves, by: \.0.pid) { w, frame in
-            w.frame.map { Homing(window: w, to: Geometry.restoreFrame(saved: frame, size: $0.size, screens: screens), size: $0.size) }
+            guard Windows.isResponsive(w.pid), let size = bounds[w.id]?.size ?? w.frame?.size else { return nil }
+            return Homing(window: w, to: Geometry.restoreFrame(saved: frame, size: size, screens: screens), size: size)
         }.compactMap { $0 }
     }
 
@@ -56,13 +58,14 @@ enum WindowMoves {
         _ = Lanes.map(windows, by: \.pid) { $0.setOrigin(p, file: file, line: line) }
     }
 
-    /// Looks every 10 ms until each window has stopped (`Settling`), then says which animated their move. Gives up after
-    /// 0.4 s.
+    /// Looks immediately, then every 5 ms until each window has stopped (`Settling`), then says which animated their move.
+    /// Gives up after 0.4 s.
     static func settle(_ ids: Set<WindowID>, goal: Settling.Goal, screens: [CGRect], then: @escaping (Set<WindowID>) -> Void) {
         guard !ids.isEmpty else { return then([]) }
         var settling = Settling(ids, goal: goal, screens: screens, start: ProcessInfo.processInfo.systemUptime)
+        if settling.look(bounds(of: ids), at: ProcessInfo.processInfo.systemUptime) { return then(settling.slow) }
         let deadline = Date().addingTimeInterval(0.4)
-        Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { timer in
+        Timer.scheduledTimer(withTimeInterval: 0.005, repeats: true) { timer in
             let done = settling.look(bounds(of: ids), at: ProcessInfo.processInfo.systemUptime)
             guard done || Date() > deadline else { return }
             timer.invalidate()
