@@ -1276,19 +1276,26 @@ final class Spaces {
     /// Takes windows out of full screen, and with `fill` fills the screen with each. Calls back
     /// with the windows that refused, which are remembered so they aren't asked again.
     private func leaveFullScreen(_ fullScreen: [Window], fill: Bool, then: @escaping ([Window]) -> Void) {
-        let chromium = Set(["net.imput.helium", "com.baney.polycarp.browser", "com.google.Chrome",
-                            "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac",
-                            "com.vivaldi.Vivaldi", "company.thebrowser.Browser"])
+        let chromiumIDs = Set(["net.imput.helium", "com.baney.polycarp.browser", "com.google.Chrome",
+                               "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac",
+                               "com.vivaldi.Vivaldi", "company.thebrowser.Browser"])
+        var chromium: [Window] = []
+        var nonChromium: [Window] = []
         for w in fullScreen {
-            w.exitFullScreen()
-            // Chromium browsers ignore AXFullScreen = false; press their fullscreen button immediately instead of stalling 0.8 s.
-            if let bid = NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier, chromium.contains(bid) {
-                w.pressFullScreenButton()
+            if let bid = NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier, chromiumIDs.contains(bid) {
+                chromium.append(w)
+            } else {
+                nonChromium.append(w)
             }
         }
+        // Chromium browsers ignore AXFullScreen = false; press their fullscreen button once without stalling 0.8 s.
+        for w in chromium { w.pressFullScreenButton() }
+        for w in nonChromium { w.exitFullScreen() }
         // Any non-Chromium app that ignored AXFullScreen gets the green button fallback.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            fullScreen.filter(\.isFullScreen).forEach { $0.pressFullScreenButton() }
+        if !nonChromium.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                nonChromium.filter(\.isFullScreen).forEach { $0.pressFullScreenButton() }
+            }
         }
         waitUntil(timeout: 4, interval: 0.05, { fullScreen.allSatisfy { !$0.isFullScreen } }) {
             // The exit animation keeps resizing the window for a moment after the flag flips.
@@ -2660,11 +2667,10 @@ final class Spaces {
         let bounds = WindowMoves.bounds(of: Set(candidates.map(\.id)))
         var toPark: [Window] = []
         for w in candidates {
-            let f = bounds[w.id] ?? w.frame
+            guard let f = bounds[w.id] else { continue }
             if saved.frames[w.id] == nil {
-                guard let f else { continue }
                 saved.frames[w.id] = f
-            } else if f.map({ Geometry.isStranded($0, screens: screens) }) == true {
+            } else if Geometry.isStranded(f, screens: screens) {
                 continue
             }
             toPark.append(w)
@@ -2737,13 +2743,10 @@ final class Spaces {
     /// then on.
     private func settle(_ ids: Set<WindowID>, goal: Settling.Goal, screens: [CGRect], then: @escaping () -> Void) {
         WindowMoves.settle(ids, goal: goal, screens: screens) { [self] slow in
-            let slowPids = Set(slow.compactMap { windows[$0]?.pid })
-            let fastPids = Set(ids.subtracting(slow).compactMap { windows[$0]?.pid }).subtracting(slowPids)
-            for pid in fastPids {
-                if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier { SlowMovers.recordFast(id) }
-            }
-            for pid in slowPids {
-                guard let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, !SlowMovers.bundleIDs.contains(id) else { continue }
+            let slowIDs = Set(slow.compactMap { windows[$0]?.pid }.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+            let fastIDs = Set(ids.subtracting(slow).compactMap { windows[$0]?.pid }.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }).subtracting(slowIDs)
+            for id in fastIDs { SlowMovers.recordFast(id) }
+            for id in slowIDs where !SlowMovers.bundleIDs.contains(id) {
                 if SlowMovers.recordSlow(id) {
                     Trace.log("slow mover: \(id) animated \(SlowMovers.threshold) moves in a row; hiding it instead of parking")
                 }

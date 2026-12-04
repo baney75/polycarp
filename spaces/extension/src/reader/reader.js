@@ -733,13 +733,7 @@
     applySettings(null);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applySettings(R.settings));
     chrome.storage.onChanged.addListener((ch, area) => {
-      if (area !== "local") return;
-      if (ch[P.THEME_KEY]) {
-        const nextCss = ch[P.THEME_KEY].newValue && ch[P.THEME_KEY].newValue.css || "";
-        pinned = P.themeMode(nextCss);
-        applySettings(R.settings);
-      }
-      if (!ch[P.SETTINGS_KEY]) return;
+      if (area !== "local" || !ch[P.SETTINGS_KEY]) return;
       const prev = R.settings;
       R.settings = P.migrate(ch[P.SETTINGS_KEY].newValue);
       applySettings(prev);

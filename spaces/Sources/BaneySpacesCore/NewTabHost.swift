@@ -280,7 +280,9 @@ public enum NewTabHost {
         case .success(let edits): reply["edits"] = edits.map(\.any)
         case .failure(let issue): reply["editsError"] = "\(Edits.name) is invalid: \(issue)"
         }
-        return json(reply)
+        let data = json(reply)
+        if data.count <= maxMessage { return data }
+        return failure("sync reply too large")
     }
 
     /// `{"op":"filters"}`: filters.json's rules, normalized, for the extension to hide matching posts and page parts.
@@ -368,7 +370,7 @@ public enum NewTabHost {
         public var failed: [String] = []
 
         public var line: String {
-            if written.isEmpty && current.isEmpty && failed.isEmpty { return "newtab host: no Polycarp Browser, Helium, Chrome or Chromium folder, nothing registered" }
+            if written.isEmpty && current.isEmpty && failed.isEmpty { return "newtab host: no supported browser folder, nothing registered" }
             var parts: [String] = []
             if !written.isEmpty { parts.append("written for \(written.joined(separator: ", "))") }
             if !current.isEmpty { parts.append("already current for \(current.joined(separator: ", "))") }

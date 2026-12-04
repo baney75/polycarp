@@ -508,14 +508,14 @@ async function storeAppList(r, op, key, field, most, errField) {
   }
   if (JSON.stringify(next) !== JSON.stringify(cur)) await chrome.storage.local.set({ [key]: next });
 }
+async function clearAppList(key, field) {
+  const cur = (await chrome.storage.local.get(key))[key] || null;
+  const next = { [field]: [], connected: false };
+  if (JSON.stringify(next) !== JSON.stringify(cur)) await chrome.storage.local.set({ [key]: next });
+}
 // One list: ask for `op`, keep the reply's `op` list under `key` as { [field]: list, connected, error }.
 async function keepAppList(op, key, field, most) {
-  const cur = (await chrome.storage.local.get(key))[key] || null;
-  if (!(await appConnected())) {
-    const next = { [field]: [], connected: false };
-    if (JSON.stringify(next) !== JSON.stringify(cur)) await chrome.storage.local.set({ [key]: next });
-    return;
-  }
+  if (!(await appConnected())) return clearAppList(key, field);
   await storeAppList(await askFiltersHost({ op }), op, key, field, most, null);
 }
 function refreshAppFilters() {
@@ -523,9 +523,11 @@ function refreshAppFilters() {
   if (filtersAsking) return filtersAsking;
   filtersAsking = (async () => {
     if (!(await appConnected())) {
-      await P.keepTheme(null).catch(() => {});
-      if (F) await keepAppList("filters", F.APP_KEY, "rules", 500);
-      if (E) await keepAppList("edits", E.APP_KEY, "edits", E.MAX.edits);
+      await Promise.allSettled([
+        P.keepTheme(null),
+        F ? clearAppList(F.APP_KEY, "rules") : null,
+        E ? clearAppList(E.APP_KEY, "edits") : null
+      ]);
       return;
     }
     const r = await askFiltersHost({ op: "sync" });
@@ -537,8 +539,8 @@ function refreshAppFilters() {
       ]);
       return;
     }
-    // Older host without `sync`: fall back to individual requests.
-    if (r && r.ok === false && r.error === "there is no request called sync") {
+    // Older host without `sync`, or combined payload exceeded Chrome's 1 MB reply cap: fall back to individual requests.
+    if (r && r.ok === false && (r.error === "there is no request called sync" || r.error === "sync reply too large")) {
       P.askTheme().catch(() => {});
       await Promise.allSettled([
         F ? keepAppList("filters", F.APP_KEY, "rules", 500) : null,
@@ -546,8 +548,10 @@ function refreshAppFilters() {
       ]);
       return;
     }
+    // Clear theme only when the native host is missing or forbidden; preserve cached theme on transient exits.
+    const gone = !!(r && r.failed && /not found|forbidden/i.test(String(r.failed)));
     await Promise.allSettled([
-      P.keepTheme(r),
+      gone ? P.keepTheme(null) : null,
       F ? storeAppList(r, "filters", F.APP_KEY, "rules", 500, "filtersError") : null,
       E ? storeAppList(r, "edits", E.APP_KEY, "edits", E.MAX.edits, "editsError") : null
     ]);
