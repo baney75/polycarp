@@ -6,29 +6,34 @@ import QuartzCore
 /// window in the theme's accent color, and optionally around every other eligible window in its border color. Holds
 /// no watcher, timer, or panel while `Appearance.shared.settings.windowBorders` is off.
 final class WindowBorders {
-    private var panels: [NSPanel] = []
+    private var focusedPanel: NSPanel?
+    private var otherPanels: [NSPanel] = []
     private var lastFrames: [UInt32: CGRect] = [:]
     private var pace = BorderPace()
     private var timer: Timer?
     private var fast = false
     private var observing = false
-    private var tokens: [NSObjectProtocol] = []
+    private var appearanceToken: NSObjectProtocol?
+    private var activeTokens: [NSObjectProtocol] = []
     private var wsTokens: [NSObjectProtocol] = []
     private var enabled = false
 
     func start() {
         guard !observing else { return }
         observing = true
-        tokens.append(NotificationCenter.default.addObserver(forName: Appearance.didChange, object: nil, queue: .main) { [weak self] _ in
+        appearanceToken = NotificationCenter.default.addObserver(forName: Appearance.didChange, object: nil, queue: .main) { [weak self] _ in
             self?.sync()
-        })
+        }
         sync()
     }
 
     func stop() {
         teardown()
-        for t in tokens { NotificationCenter.default.removeObserver(t) }
-        tokens.removeAll()
+        enabled = false
+        if let token = appearanceToken {
+            NotificationCenter.default.removeObserver(token)
+            appearanceToken = nil
+        }
         observing = false
     }
 
@@ -57,8 +62,8 @@ final class WindowBorders {
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             wsTokens.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.tick() })
         }
-        tokens.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-                                                             object: nil, queue: .main) { [weak self] _ in self?.tick() })
+        activeTokens.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                                   object: nil, queue: .main) { [weak self] _ in self?.tick() })
         schedule(fast: false)
         tick(forceStyle: true)
     }
@@ -69,8 +74,12 @@ final class WindowBorders {
         fast = false
         for t in wsTokens { NSWorkspace.shared.notificationCenter.removeObserver(t) }
         wsTokens.removeAll()
-        for p in panels { p.orderOut(nil) }
-        panels.removeAll()
+        for t in activeTokens { NotificationCenter.default.removeObserver(t) }
+        activeTokens.removeAll()
+        focusedPanel?.orderOut(nil)
+        focusedPanel = nil
+        for p in otherPanels { p.orderOut(nil) }
+        otherPanels.removeAll()
         lastFrames.removeAll()
         pace = BorderPace()
     }
@@ -85,7 +94,8 @@ final class WindowBorders {
 
     private func tick(forceStyle: Bool = false) {
         guard enabled, let primaryHeight = NSScreen.screens.first?.frame.height else {
-            for p in panels { p.orderOut(nil) }
+            focusedPanel?.orderOut(nil)
+            for p in otherPanels { p.orderOut(nil) }
             return
         }
         let screens = Windows.screens()
@@ -94,13 +104,12 @@ final class WindowBorders {
         let plan = WindowBorderPlan.targets(candidates, frontPID: frontPID, selfPID: getpid(), screens: screens,
                                             others: Appearance.shared.settings.otherWindowBorders)
         let byID = Dictionary(candidates.map { ($0.id, $0.frame) }, uniquingKeysWith: { a, _ in a })
-        var ordered: [(id: UInt32, frame: CGRect, focused: Bool)] = []
-        if let f = plan.focused, let r = byID[f] { ordered.append((f, r, true)) }
-        for id in plan.others {
-            if let r = byID[id] { ordered.append((id, r, false)) }
-        }
+        let focusedItem: (id: UInt32, frame: CGRect)? = plan.focused.flatMap { id in byID[id].map { (id, $0) } }
+        let otherItems: [(id: UInt32, frame: CGRect)] = plan.others.compactMap { id in byID[id].map { (id, $0) } }
 
-        let currentFrames = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0.frame) })
+        var currentFrames: [UInt32: CGRect] = [:]
+        if let f = focusedItem { currentFrames[f.id] = f.frame }
+        for o in otherItems { currentFrames[o.id] = o.frame }
         let moved = currentFrames != lastFrames
         lastFrames = currentFrames
         let buttonDown = CGEventSource.buttonState(.combinedSessionState, button: .left)
@@ -109,20 +118,36 @@ final class WindowBorders {
 
         let look = Chrome.look
         let style = WindowBorderStyle(look)
-        let glowRadius = (look.spec.shadow?.radius ?? 0) > 0 ? min(CGFloat(style.width) * 2.5, 8) : 0
+        let glowRadius = (look.spec.shadow?.radius ?? 0) > 0 ? min(style.width * 2.5, 8) : 0
 
-        for (i, item) in ordered.enumerated() {
-            if i == panels.count { panels.append(makePanel()) }
-            let panel = panels[i]
-            let axRect = style.panelFrame(item.frame)
+        // Unfocused borders stay below normal windows so occluded windows never draw across foreground content.
+        for (i, item) in otherItems.enumerated() {
+            if i == otherPanels.count { otherPanels.append(makePanel(focused: false)) }
+            let panel = otherPanels[i]
+            let axRect = style.panelFrame(item.frame, glowRadius: 0)
             let appRect = Geometry.toAX(axRect, primaryHeight: primaryHeight)
             if panel.frame != appRect { panel.setFrame(appRect, display: false) }
             if let view = panel.contentView as? BorderStrokeView {
-                view.update(style: style, focused: item.focused, glowRadius: glowRadius, force: forceStyle)
+                view.update(style: style, focused: false, glowRadius: 0, force: forceStyle)
             }
             if !panel.isVisible { panel.orderFrontRegardless() }
         }
-        for p in panels.dropFirst(ordered.count) where p.isVisible { p.orderOut(nil) }
+        for p in otherPanels.dropFirst(otherItems.count) where p.isVisible { p.orderOut(nil) }
+
+        // Focused border is ordered last on its own floating panel so unfocused borders never stack above it.
+        if let item = focusedItem {
+            let panel = focusedPanel ?? makePanel(focused: true)
+            focusedPanel = panel
+            let axRect = style.panelFrame(item.frame, glowRadius: glowRadius)
+            let appRect = Geometry.toAX(axRect, primaryHeight: primaryHeight)
+            if panel.frame != appRect { panel.setFrame(appRect, display: false) }
+            if let view = panel.contentView as? BorderStrokeView {
+                view.update(style: style, focused: true, glowRadius: glowRadius, force: forceStyle)
+            }
+            panel.orderFrontRegardless()
+        } else if let panel = focusedPanel, panel.isVisible {
+            panel.orderOut(nil)
+        }
     }
 
     private static func candidates() -> [BorderCandidate] {
@@ -137,7 +162,7 @@ final class WindowBorders {
         }
     }
 
-    private func makePanel() -> NSPanel {
+    private func makePanel(focused: Bool) -> NSPanel {
         let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -145,7 +170,9 @@ final class WindowBorders {
         p.ignoresMouseEvents = true
         p.hidesOnDeactivate = false
         p.animationBehavior = .none
-        p.level = .floating
+        p.level = focused
+            ? .floating
+            : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.normalWindow)) + BarLayout.levelBelowWindows - 1)
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         p.contentView = BorderStrokeView()
         return p
@@ -154,42 +181,73 @@ final class WindowBorders {
 
 private final class BorderStrokeView: NSView {
     private let shape = CAShapeLayer()
+    private let outerMask = CAShapeLayer()
     private var lastStyle: WindowBorderStyle?
     private var lastFocused: Bool?
-    private var lastGlow: CGFloat = 0
+    private var lastGlow: Double = 0
     private var lastSize: CGSize = .zero
+    private var lastScale: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
         shape.fillColor = nil
-        shape.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        outerMask.fillRule = .evenOdd
+        outerMask.fillColor = CGColor(gray: 0, alpha: 1)
         layer?.addSublayer(shape)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func update(style: WindowBorderStyle, focused: Bool, glowRadius: CGFloat, force: Bool) {
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyScale()
+    }
+
+    private func applyScale() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        guard scale != lastScale else { return }
+        lastScale = scale
+        shape.contentsScale = scale
+        outerMask.contentsScale = scale
+    }
+
+    func update(style: WindowBorderStyle, focused: Bool, glowRadius: Double, force: Bool) {
         let size = bounds.size
-        guard force || style != lastStyle || focused != lastFocused || glowRadius != lastGlow || size != lastSize else { return }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        guard force || style != lastStyle || focused != lastFocused || glowRadius != lastGlow || size != lastSize || scale != lastScale else { return }
         lastStyle = style
         lastFocused = focused
         lastGlow = glowRadius
         lastSize = size
+        lastScale = scale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let stroke = style.stroke(in: size)
+        shape.contentsScale = scale
+        outerMask.contentsScale = scale
+        let effectiveGlow = focused ? glowRadius : 0
+        let geom = style.stroke(in: size, glowRadius: effectiveGlow)
         let rgb = focused ? style.focused : style.unfocused
         let cgColor = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: focused ? 0.95 : 0.55).cgColor
         shape.frame = bounds
-        shape.path = CGPath(roundedRect: stroke.rect, cornerWidth: stroke.radius, cornerHeight: stroke.radius, transform: nil)
+        shape.path = CGPath(roundedRect: geom.rect, cornerWidth: geom.radius, cornerHeight: geom.radius, transform: nil)
         shape.strokeColor = cgColor
         shape.lineWidth = style.width
-        shape.shadowColor = focused && glowRadius > 0 ? cgColor : nil
-        shape.shadowOpacity = focused && glowRadius > 0 ? 0.45 : 0
-        shape.shadowRadius = focused ? glowRadius : 0
+        shape.shadowColor = effectiveGlow > 0 ? cgColor : nil
+        shape.shadowOpacity = effectiveGlow > 0 ? 0.45 : 0
+        shape.shadowRadius = effectiveGlow
         shape.shadowOffset = .zero
+        if effectiveGlow > 0 {
+            let maskPath = CGMutablePath()
+            maskPath.addRect(bounds)
+            maskPath.addRoundedRect(in: geom.cutout, cornerWidth: geom.cutoutRadius, cornerHeight: geom.cutoutRadius)
+            outerMask.frame = bounds
+            outerMask.path = maskPath
+            layer?.mask = outerMask
+        } else {
+            layer?.mask = nil
+        }
         CATransaction.commit()
     }
 }

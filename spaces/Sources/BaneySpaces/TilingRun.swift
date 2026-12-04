@@ -22,7 +22,7 @@ extension Tiling {
                 done(nil)
             case .focus(let id):
                 engine.focused(id)
-                drawStrips()
+                drawStrips(focused: id)
                 spaces.focus(id, on: n, announce: false)
                 if let pressed {
                     let now = Self.uptime

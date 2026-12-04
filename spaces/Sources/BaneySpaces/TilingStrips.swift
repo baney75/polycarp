@@ -59,7 +59,6 @@ private struct TilingStripView: View {
     let groupFocused: Bool
     let pick: (WindowID) -> Void
     @ObservedObject private var appearance = Appearance.shared
-    @ObservedObject private var styles = Styles.shared
     @State private var hovered: WindowID?
 
     var body: some View {
@@ -84,7 +83,7 @@ private struct TilingStripView: View {
                     .overlay(alignment: .bottom) {
                         if active, indicator == .underline {
                             Capsule().fill(groupFocused ? Chrome.accent : Chrome.wash(0.45))
-                                .frame(height: Chrome.width(.overviewChip, focused: groupFocused))
+                                .frame(height: max(2, Chrome.width(.overviewChip, focused: groupFocused)))
                                 .padding(.horizontal, 10)
                         }
                     }
@@ -126,21 +125,21 @@ private struct TilingStripView: View {
 
 extension Tiling {
     /// Draws the strips of the workspaces in sight. One on the move has none until it is let go.
-    func drawStrips() {
+    func drawStrips(focused overrideFocused: WindowID? = nil) {
         let moving = drag.flatMap { $0.phase == .moving ? $0.window : nil }
         let tabs = spaces.active ? spaces.shownWorkspaces.sorted().flatMap(engine.tabs) : []
         guard !tabs.isEmpty || strips != nil else { return }
         if strips == nil { strips = TilingStrips() }
         // Asked only while there are strips: the window list is no small call.
         let onScreen = tabs.isEmpty ? [] : Windows.onScreenIDs()
-        let focused = spaces.model.lastFocused[spaces.model.current]
+        let focused = overrideFocused ?? spaces.front() ?? spaces.model.lastFocused[spaces.model.current]
         strips?.show(TilingTabs.drawn(tabs, moving: moving, onScreen: onScreen) { id in
             let pid = spaces.window(id)?.pid ?? 0
             return (spaces.title(of: id), NSRunningApplication(processIdentifier: pid)?.localizedName ?? "", pid)
         }, focused: focused) { [weak self] id in
             guard let self, let n = self.spaces.model.workspace(of: id) else { return }
             self.engine.focused(id)
-            self.drawStrips()
+            self.drawStrips(focused: id)
             self.spaces.focus(id, on: n, announce: false)
         }
     }

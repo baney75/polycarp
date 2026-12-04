@@ -36,9 +36,28 @@ public struct WindowBorderStyle: Equatable, Sendable {
     /// The border window for a window frame: the frame grown by the width on every side.
     public func panelFrame(_ window: CGRect) -> CGRect { window.insetBy(dx: -width, dy: -width) }
 
+    /// Extra margin outside the outer stroke edge so an outer glow never clips at the panel boundary.
+    public func glowPad(for glowRadius: Double) -> Double { glowRadius > 0 ? ceil(glowRadius * 2) : 0 }
+
+    /// The border window for a window frame with room outside the stroke for a theme glow.
+    public func panelFrame(_ window: CGRect, glowRadius: Double) -> CGRect {
+        let pad = glowPad(for: glowRadius)
+        return panelFrame(window).insetBy(dx: -pad, dy: -pad)
+    }
+
     /// The stroke's centre line inside a border window of `size`, and its corner radius.
     public func stroke(in size: CGSize) -> (rect: CGRect, radius: Double) {
         (CGRect(origin: .zero, size: size).insetBy(dx: width / 2, dy: width / 2), radius > 0 ? radius + width / 2 : 0)
+    }
+
+    /// Stroke geometry and target-window interior cutout inside a glow-padded panel of `size`.
+    public func stroke(in size: CGSize, glowRadius: Double) -> (rect: CGRect, radius: Double, cutout: CGRect, cutoutRadius: Double) {
+        let pad = glowPad(for: glowRadius)
+        let inner = CGSize(width: max(0, size.width - pad * 2), height: max(0, size.height - pad * 2))
+        let base = stroke(in: inner)
+        let cutout = CGRect(x: pad + width, y: pad + width,
+                            width: max(0, inner.width - width * 2), height: max(0, inner.height - width * 2))
+        return (base.rect.offsetBy(dx: pad, dy: pad), base.radius, cutout, radius)
     }
 }
 

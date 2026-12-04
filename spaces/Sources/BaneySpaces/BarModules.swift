@@ -109,35 +109,13 @@ struct TilingBarChip: View {
     let screen: NSScreen
     let style: ComputedStyle
     @ObservedObject private var tiling = TilingState.shared
-    @State private var over = false
 
     private var tileStyle: TileStyle? { tiling.layouts[workspace] }
     private var isFull: Bool { tiling.full.contains(workspace) }
 
     var body: some View {
         if let tileStyle {
-            let label = Self.label(for: tileStyle)
-            let symbol = Self.symbol(for: tileStyle)
-            let isFloating = tileStyle == .floating
-            BarButton(width: 0, inset: CGFloat(BarGeometry.textInset),
-                      label: "Tiling: \(label)\(isFull ? ", zoomed" : "")",
-                      help: "Tiling: \(label) (click to cycle, ⌥-click to toggle)",
-                      action: {
-                          let toggle = NSEvent.modifierFlags.contains(.option)
-                          TilingState.shared.run(toggle ? .toggle : .style(nil), screen)
-                      }) {
-                HStack(spacing: 4) {
-                    Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(style.ink(isFloating ? Chrome.muted : Chrome.accent))
-                    BarWords.text(label, style, .medium)
-                        .foregroundStyle(style.ink(over ? Chrome.wash() : Chrome.wash(0.78)))
-                    if isFull {
-                        Image(systemName: "rectangle.inset.filled").font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(style.ink(Chrome.accent))
-                    }
-                }
-            }
-            .background { PointerArea { over = $0 } }
+            TilingBarChipFace(tileStyle: tileStyle, isFull: isFull, screen: screen, style: style)
         }
     }
 
@@ -159,6 +137,41 @@ struct TilingBarChip: View {
         case .scrolling: "rectangle.split.3x1.fill"
         case .floating: "macwindow.on.rectangle"
         }
+    }
+}
+
+private struct TilingBarChipFace: View {
+    let tileStyle: TileStyle
+    let isFull: Bool
+    let screen: NSScreen
+    let style: ComputedStyle
+    @State private var over = false
+
+    var body: some View {
+        let label = TilingBarChip.label(for: tileStyle)
+        let symbol = TilingBarChip.symbol(for: tileStyle)
+        let isFloating = tileStyle == .floating
+        BarButton(width: 0, inset: CGFloat(BarGeometry.textInset),
+                  label: "Tiling: \(label)\(isFull ? ", zoomed" : "")",
+                  help: "Tiling: \(label) (click to cycle, ⌥-click to toggle)",
+                  action: {
+                      let toggle = NSEvent.modifierFlags.contains(.option)
+                      TilingState.shared.run(toggle ? .toggle : .style(nil), screen)
+                  }) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(style.ink(isFloating ? Chrome.muted : Chrome.accent))
+                BarWords.text(label, style, .medium)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(style.ink(over ? Chrome.wash() : Chrome.wash(0.78)))
+                if isFull {
+                    Image(systemName: "rectangle.inset.filled").font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(style.ink(Chrome.accent))
+                }
+            }
+        }
+        .background { PointerArea { over = $0 } }
     }
 }
 
