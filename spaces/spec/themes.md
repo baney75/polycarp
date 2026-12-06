@@ -202,17 +202,15 @@ branch of `brand/mark.svg` (`brand/mark-small.svg` below 48 px) on the rounded s
 
 5. Polycarp shows the icon for the theme in force at launch and after every change of theme or Dark Mode
    (`AppIconKeeper`): the Dock at once, as the app's icon image.
-6. Three seconds after the last change, the bundle's own icon file (what Finder, Spotlight and the launcher show) is
-   replaced the only way that keeps its signature whole (`AppIconSwap`). The icon goes into a copy on the same disk, which
-   is signed again with the key the app is signed with, keeping its identifier, entitlements and requirement. The copy must
-   pass `codesign --verify --deep --strict` and keep the app's designated requirement, and the app must not have changed
-   meanwhile (an update); then the copy is swapped in at once and the app's date moved so Finder looks again. If what the
-   swap took out is not the app that was checked, an update went in at the last moment: it is swapped back in. The key comes
-   from `signing-identity.sh --keep`, which never makes, restores or replaces one.
+6. Polycarp.app's own bundle on disk is never replaced while the app is running. Swapping a running bundle with
+   `renamex_np(RENAME_SWAP)` and deleting the replacement directory unlinks the running executable, which causes
+   `tccd`'s `proc_pidpath_audittoken()` to fail with `ENOENT` and WindowServer to drop every mouse click and keystroke
+   passing through Polycarp's active event taps (`Sender is prohibited from synthesizing events`). The bundle file on
+   disk keeps the icon the app shipped with.
 7. Finder's custom icon (`NSWorkspace.setIcon`) is never used: its resource fork and Finder info fail `codesign --strict`.
-8. On a Mac without the key (a release installed from the website), on an app signed ad hoc, or when any check fails, the
-   file keeps the icon the app came with and only the Dock changes; `trace.log` says why (`app icon:`). When macOS refuses
-   the swap itself (App Management, `EPERM`), the file is not tried again until Polycarp starts again.
+8. `AppIconSwap.replace` works only on non-running bundles: it refuses any bundle with a live process (`"the app is
+   running"`), signs a copy on the same disk keeping its identifier, entitlements and designated requirement, checks
+   `codesign --verify --deep --strict`, and swaps atomically only when the app is still stopped and unchanged.
 
 9. Polycarp Browser's icon is the same drawing, in the theme's colors outside Dark Mode: the browser carries one icon,
    so a Dark Mode flip alone does not build it again. While a theme is in force Polycarp keeps it in `browser-theme/icon.icns`

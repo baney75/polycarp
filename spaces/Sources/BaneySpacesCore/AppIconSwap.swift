@@ -1,11 +1,14 @@
 import CoreServices
+import Darwin
 import Foundation
 
-/// Puts a new icon file in an app bundle and keeps its code signature whole (spec/themes.md, "The icons"). Finder's own
-/// custom icon (`NSWorkspace.setIcon`) adds a resource fork and Finder info, which `codesign --strict` refuses, so the icon
-/// goes into the bundle instead: into a copy beside it on the same disk, which is signed again by the same identity with
-/// its identifier, entitlements and requirement kept, checked, and only then swapped in at once. Anything that fails leaves
-/// the app as it was. Slow (a copy and a signature): never on the main thread.
+/// Puts a new icon file in a non-running app bundle and keeps its code signature whole (spec/themes.md, "The icons").
+/// Finder's own custom icon (`NSWorkspace.setIcon`) adds a resource fork and Finder info, which `codesign --strict`
+/// refuses, so the icon goes into the bundle instead: into a copy beside it on the same disk, which is signed again by
+/// the same identity with its identifier, entitlements and requirement kept, checked, and only then swapped in at once.
+/// Swapping a running bundle unlinks its executable and breaks TCC audit-token validation, so any bundle with a live
+/// process is refused. Anything that fails leaves the app as it was. Slow (a copy and a signature): never on the main
+/// thread.
 public enum AppIconSwap {
     public enum Outcome: Equatable, Sendable {
         case changed
@@ -27,8 +30,9 @@ public enum AppIconSwap {
         }
     }
 
-    public static func replace(app: URL, icns: Data, signer: Signer) -> Outcome {
+    public static func replace(app: URL, icns: Data, signer: Signer, isRunning: (URL) -> Bool = bundleIsRunning) -> Outcome {
         let fm = FileManager.default
+        guard !isRunning(app) else { return .refused("the app is running") }
         guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
               var name = info["CFBundleIconFile"] as? String, !name.contains("/")
         else { return .refused("the app names no icon file") }
@@ -56,6 +60,7 @@ public enum AppIconSwap {
         guard self.requirement(copy) == requirement else { return .refused("the copy's requirement is not the app's") }
         // An update that went in meanwhile is newer than the copy: keep it.
         guard cdhash(app) == before else { return .refused("the app changed meanwhile") }
+        guard !isRunning(app) else { return .refused("the app is running") }
         guard renamex_np(copy.path, app.path, UInt32(RENAME_SWAP)) == 0 else {
             if errno == EPERM || errno == EACCES { return .notPermitted }
             return .refused("the swap failed: \(String(cString: strerror(errno)))")
@@ -69,6 +74,33 @@ public enum AppIconSwap {
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: app.path)
         LSRegisterURL(app as CFURL, true)
         return .changed
+    }
+
+    /// True when the current process or any live process runs from inside `app` (fails closed if PIDs can't be listed).
+    public static func bundleIsRunning(_ app: URL) -> Bool {
+        let target = app.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = target.hasSuffix("/") ? target : target + "/"
+        if Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path == target { return true }
+        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath().standardizedFileURL.path,
+           exe.hasPrefix(prefix) { return true }
+        let estimated = proc_listallpids(nil, 0)
+        guard estimated > 0 else { return true }
+        var pids = [pid_t](repeating: 0, count: Int(estimated) + 64)
+        var count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        if count >= pids.count {
+            pids = [pid_t](repeating: 0, count: count + 256)
+            count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        }
+        guard count > 0, count < pids.count else { return true }
+        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        for pid in pids.prefix(count) where pid > 0 {
+            let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+            if len > 0 {
+                let path = URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().standardizedFileURL.path
+                if path.hasPrefix(prefix) { return true }
+            }
+        }
+        return false
     }
 
     /// `codesign --verify --deep --strict`.

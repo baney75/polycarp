@@ -72,4 +72,82 @@ final class AppIconSwapTests: XCTestCase {
                        .refused("its signature has no requirement of its own"))
         XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Test.icns")), Data("old icon".utf8))
     }
+
+    func testARunningAppBundleIsNeverReplaced() throws {
+        let fm = FileManager.default, app = folder.appendingPathComponent("Running.app")
+        for d in ["Contents/MacOS", "Contents/Resources"] {
+            try fm.createDirectory(at: app.appendingPathComponent(d), withIntermediateDirectories: true)
+        }
+        let exec = app.appendingPathComponent("Contents/MacOS/Running")
+        // Compile a native host-arch helper (copying /bin/sleep carries arm64e/x86_64 slices that can fail or stall under
+        // ad-hoc re-signing on CI runners) and signal readiness on stdout before calling replace.
+        let cc = Process(), src = Pipe()
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
+        cc.arguments = ["-x", "c", "-", "-o", exec.path]
+        cc.standardInput = src
+        try cc.run()
+        src.fileHandleForWriting.write(Data("#include <unistd.h>\nint main(void){char c='1';(void)write(1,&c,1);for(;;)pause();}\n".utf8))
+        src.fileHandleForWriting.closeFile()
+        cc.waitUntilExit()
+        XCTAssertEqual(cc.terminationStatus, 0, "clang failed to build test helper")
+        let info: NSDictionary = ["CFBundleExecutable": "Running", "CFBundleIdentifier": "com.baney.polycarp.icon-running-test",
+                                  "CFBundleIconFile": "Running", "CFBundlePackageType": "APPL"]
+        try info.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let oldIcon = Data("old icon".utf8)
+        try oldIcon.write(to: app.appendingPathComponent("Contents/Resources/Running.icns"))
+        let signed = AppIconSwap.run(["--force", "--sign", "-", "--identifier", "com.baney.polycarp.icon-running-test",
+                                      "-r=designated => identifier \"com.baney.polycarp.icon-running-test\"", app.path])
+        XCTAssertEqual(signed.status, 0, signed.text)
+        let before = AppIconSwap.cdhash(app)
+        let icns = try XCTUnwrap(ThemeIcon.icns(ThemeIcon.brand))
+
+        let running = Process(), ready = Pipe()
+        running.executableURL = exec
+        running.standardOutput = ready
+        try running.run()
+        defer {
+            if running.isRunning {
+                running.terminate()
+                running.waitUntilExit()
+            }
+        }
+        let byte = ready.fileHandleForReading.readData(ofLength: 1)
+        XCTAssertEqual(byte, Data("1".utf8), "helper exited early (running=\(running.isRunning))")
+        XCTAssertTrue(running.isRunning)
+
+        XCTAssertEqual(AppIconSwap.replace(app: app, icns: icns, signer: adHoc), .refused("the app is running"))
+        XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Running.icns")), oldIcon)
+        XCTAssertEqual(AppIconSwap.cdhash(app), before)
+
+        running.terminate()
+        running.waitUntilExit()
+        XCTAssertEqual(AppIconSwap.replace(app: app, icns: icns, signer: adHoc), .changed)
+    }
+
+    func testBundleIsRunningSeesOlderRunningAppsOutsideFirstQuarterOfPidList() {
+        // loginwindow starts at boot and sits near the tail of XNU's allproc list.
+        let loginwindow = URL(fileURLWithPath: "/System/Library/CoreServices/loginwindow.app")
+        XCTAssertTrue(AppIconSwap.bundleIsRunning(loginwindow))
+    }
+
+    func testAppLaunchingDuringCopyAndSignIsStillRefusedBeforeSwap() throws {
+        let app = try signedApp()
+        let before = AppIconSwap.cdhash(app)
+        let icns = try XCTUnwrap(ThemeIcon.icns(ThemeIcon.brand))
+        var checks = 0
+        let outcome = AppIconSwap.replace(app: app, icns: icns, signer: adHoc, isRunning: { _ in
+            checks += 1
+            return checks > 1
+        })
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(outcome, .refused("the app is running"))
+        XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Test.icns")), Data("old icon".utf8))
+        XCTAssertEqual(AppIconSwap.cdhash(app), before)
+    }
+
+    func testAppIconKeeperNeverReplacesTheRunningAppBundle() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/AppIconKeeper.swift")
+        XCTAssertFalse(code.contains("AppIconSwap.replace"), "replacing the running bundle unlinks its executable and breaks TCC event taps")
+        XCTAssertTrue(code.contains("applicationIconImage"), "Dock icon still updates live")
+    }
 }

@@ -1,12 +1,13 @@
 import AppKit
 import BaneySpacesCore
 
-/// Keeps Polycarp's icon in the theme's colors (spec/themes.md, "The icons"). The Dock takes it at once. The app's own icon
-/// file, which Finder, Spotlight and the launcher show, follows a few seconds after the last change, when this Mac has the
-/// key Polycarp is signed with: the bundle is signed again with it (`AppIconSwap`), so its signature and permissions stay.
-/// Without the key only the Dock changes, and the file keeps the icon the app came with. Polycarp Browser's icon is the same
-/// drawing, kept in `browser-theme/icon.icns` while a theme is in force; when it changes, `rebuildBrowser` builds the browser
-/// again with it (`polycarp browser update --when-quit`, signed as every build is). Main thread, except the files.
+/// Keeps Polycarp's Dock icon in the theme's colors (spec/themes.md, "The icons"). The Dock takes it at once as
+/// `NSApp.applicationIconImage`, and Polycarp.app's own bundle on disk is never replaced while running: swapping and
+/// deleting a running bundle unlinks its executable, which makes `tccd`'s `proc_pidpath_audittoken()` fail with `ENOENT`
+/// and causes WindowServer to drop events passing through Polycarp's active `CGEventTap`s. Polycarp Browser's icon is
+/// the same drawing, kept in `browser-theme/icon.icns` while a theme is in force; when it changes, `rebuildBrowser`
+/// builds the browser again with it (`polycarp browser update --when-quit`, signed as every build is). Main thread,
+/// except the browser icon file.
 @MainActor
 final class AppIconKeeper {
     static let shared = AppIconKeeper()
@@ -16,8 +17,6 @@ final class AppIconKeeper {
     private var pending: DispatchWorkItem?
     private let queue = DispatchQueue(label: "com.baney.polycarp.app-icon", qos: .utility)
     private var observer: NSObjectProtocol?
-    /// Set on `queue` once macOS refuses the swap: the file is not tried again until Polycarp starts again.
-    private nonisolated(unsafe) static var notPermitted = false
     /// Builds Polycarp Browser again with the icon now in `browser-theme/`.
     var rebuildBrowser: () -> Void = {}
 
@@ -44,17 +43,17 @@ final class AppIconKeeper {
         // build it again. No theme: no file, and the browser goes back to the icon it ships with.
         let browser = theme.flatMap { ThemeIcon.icns(ThemeIcon.colors($0, systemDark: false)) }
         guard colors != shown || browser != browserShown else { return }
+        let syncBrowser = shown == nil || browser != browserShown
         shown = colors
         browserShown = browser
         if let image = ThemeIcon.image(colors, pixels: 1024) {
             NSApp.applicationIconImage = NSImage(cgImage: image, size: NSSize(width: 512, height: 512))
         }
+        guard syncBrowser else { return }
         // The Settings picker can pass through several themes in a second; only the last one is written.
         pending?.cancel()
-        let app = Bundle.main.bundleURL, tools = Bundle.main.resourceURL?.appendingPathComponent("make-browser")
         let rebuild = rebuildBrowser
         let work = DispatchWorkItem {
-            Self.write(colors, into: app, tools: tools)
             _ = ThemeIcon.syncFile(browser, at: Self.browserIconFile)
             if browser != Self.browserIconNow {
                 Self.browserIconNow = browser
@@ -63,39 +62,5 @@ final class AppIconKeeper {
         }
         pending = work
         queue.asyncAfter(deadline: .now() + 3, execute: work)
-    }
-
-    private nonisolated static func write(_ colors: ThemeIcon.Colors, into app: URL, tools: URL?) {
-        guard !notPermitted, app.pathExtension == "app", let tools, let icns = ThemeIcon.icns(colors) else { return }
-        guard let signer = signer(tools.appendingPathComponent("signing-identity.sh")) else { return }
-        switch AppIconSwap.replace(app: app, icns: icns, signer: signer) {
-        case .changed: Trace.log("app icon: now \(colors.background.hex) and \(colors.mark.hex)")
-        case .unchanged: break
-        case .notPermitted:
-            notPermitted = true
-            Trace.log("app icon: the Dock's only, macOS does not let Polycarp change its own app where it is")
-        case .refused(let why): Trace.log("app icon: the Dock's only, \(why)")
-        }
-    }
-
-    /// The key Polycarp is signed with, from the script `polycarp browser` signs with. `--keep` never makes, restores or
-    /// replaces a key: no key (exit 3) leaves the file as it is.
-    private nonisolated static func signer(_ script: URL) -> AppIconSwap.Signer? {
-        guard FileManager.default.fileExists(atPath: script.path) else { return nil }
-        let p = Process(), out = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = [script.path, "--keep"]
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
-            if p.terminationStatus != 3 { Trace.log("app icon: the Dock's only, the signing key can't be used now") }
-            return nil
-        }
-        let parts = text.trimmingCharacters(in: .newlines).split(separator: "\t", maxSplits: 1).map(String.init)
-        guard parts.count == 2, !parts[0].isEmpty else { return nil }
-        return AppIconSwap.Signer(identity: parts[0], keychain: parts[1])
     }
 }
