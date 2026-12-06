@@ -13,6 +13,10 @@ import SwiftUI
 /// it, so the bar never hides a window's buttons or title. It never takes focus and stays off full-screen apps. A click
 /// switches workspaces (a number) or opens what the macOS bar would (an app's menu, a status item). Main thread only.
 final class TopBar {
+    /// The panels' frames on every display where the bar is active, including ones temporarily hidden for full screen,
+    /// so tiling keeps the bar's place reserved while a full-screen video or game runs (`spec/bar.md`).
+    static private(set) var reservedFrames: [CGRect] = []
+
     let model = TopBarModel()
     private let spaces: Spaces
     let notices = NoticeWatcher()
@@ -22,6 +26,7 @@ final class TopBar {
     private let agentsPanel = BarPanel("Agents", anchor: .right, width: AgentsList.width)
     private var noticeCount: AnyCancellable?
     private var panels: [CGDirectDisplayID: NSPanel] = [:]
+    private var fullScreenTimer: Timer?
     private var tick: Timer?
     private let network = NWPathMonitor()
     private var powerSource: CFRunLoopSource?
@@ -129,6 +134,19 @@ final class TopBar {
         workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             SystemMenuBar.hide(!self.panels.isEmpty)
+            self.syncFullScreen()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.syncFullScreen() }
+        }
+        // Switching to, hiding or quitting a borderless full-screen game or video updates the bar right away.
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
+                     NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
+                     NSWorkspace.didTerminateApplicationNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.syncFullScreen()
+            }
+        }
+        center.addObserver(forName: Player.fillDidChange, object: nil, queue: .main) { [weak self] _ in
+            self?.syncFullScreen()
         }
         // The menus are the menu bar owner's, which an accessory app coming forward (Raycast, a launcher) doesn't take.
         // Some apps fill their menu bar a moment after they take it, so it is read again half a second on.
@@ -174,6 +192,7 @@ final class TopBar {
     func workspacesChanged() {
         guard !panels.isEmpty else { return }
         SystemMenuBar.hide(true)
+        syncFullScreen()
         readWorkspaces()
         pageChanged()
     }
@@ -208,6 +227,7 @@ final class TopBar {
         let height = Styles.shared.book.barHeight(Double(bar.height))
         placedHeight = height
         var keep = Set<CGDirectDisplayID>()
+        var keptScreens: [(id: CGDirectDisplayID, screen: NSScreen, notch: Bool)] = []
         var covered = 0
         for screen in NSScreen.screens {
             guard let id = screen.displayID else { continue }
@@ -217,9 +237,15 @@ final class TopBar {
                 continue
             }
             keep.insert(id)
-            place(on: screen, id: id, notch: notch, height: CGFloat(height))
+            keptScreens.append((id, screen, notch))
+        }
+        let nextHidden = computeFullScreenHidden(for: keptScreens.map { ($0.id, $0.screen) })
+        for entry in keptScreens {
+            place(on: entry.screen, id: entry.id, notch: entry.notch, height: CGFloat(height), hidden: nextHidden.contains(entry.id))
         }
         for (id, p) in panels where !keep.contains(id) { p.orderOut(nil); panels[id] = nil }
+        dismissOverlaysOnHiddenDisplays(nextHidden)
+        Self.reservedFrames = panels.values.map(\.frame)
         // Where the bar is up, macOS's own bar may not come in over it.
         SystemMenuBar.hide(!keep.isEmpty)
         if covered > 0, keep.isEmpty, !loggedCovered {
@@ -227,6 +253,7 @@ final class TopBar {
         }
         loggedCovered = covered > 0 && keep.isEmpty
         guard !panels.isEmpty else { stopTicking(); forgetReads(); return }
+        startFullScreenTimer()
         readWorkspaces()
         readBattery()
         readMenus()
@@ -239,14 +266,19 @@ final class TopBar {
         refreshTime()
     }
 
-    private func place(on screen: NSScreen, id: CGDirectDisplayID, notch: Bool, height: CGFloat) {
+    private func place(on screen: NSScreen, id: CGDirectDisplayID, notch: Bool, height: CGFloat, hidden: Bool) {
         // On a screen with a notch the bar fills the strip beside the camera; elsewhere it takes `bar.height`.
         let h = notch ? screen.safeAreaInsets.top : height
         let frame = NSRect(x: screen.frame.minX, y: screen.frame.maxY - h, width: screen.frame.width, height: h)
         let sides = notch ? (left: screen.auxiliaryTopLeftArea?.width ?? 0, right: screen.auxiliaryTopRightArea?.width ?? 0) : nil
         if let p = panels[id] {
-            if p.frame != frame { p.setFrame(frame, display: true) }
+            if p.frame != frame { p.setFrame(frame, display: !hidden) }
             (p.contentView as? NSHostingView<TopBarView>)?.rootView = TopBarView(model: model, display: id, screen: screen, sides: sides)
+            if hidden {
+                if p.isVisible { p.orderOut(nil) }
+            } else if !p.isVisible {
+                p.orderFrontRegardless()
+            }
             return
         }
         let p = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -261,7 +293,7 @@ final class TopBar {
         p.isReleasedWhenClosed = false
         p.title = "Polycarp bar"
         p.contentView = NSHostingView(rootView: TopBarView(model: model, display: id, screen: screen, sides: sides))
-        p.orderFrontRegardless()
+        if !hidden { p.orderFrontRegardless() }
         panels[id] = p
     }
 
@@ -271,8 +303,93 @@ final class TopBar {
         SystemMenuBar.hide(false)
         for p in panels.values { p.orderOut(nil) }
         panels = [:]
+        Self.reservedFrames = []
         stopTicking()
         forgetReads()
+    }
+
+    /// Hides the bar on displays currently showing a full-screen app (native Full Screen Space or borderless
+    /// full-screen window) and brings it back once full screen ends (`spec/bar.md`).
+    func syncFullScreen() {
+        guard !panels.isEmpty else { return }
+        let screens = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, NSScreen)? in
+            guard let id = screen.displayID, panels[id] != nil else { return nil }
+            return (id, screen)
+        }
+        let next = computeFullScreenHidden(for: screens)
+        for (id, _) in screens {
+            guard let panel = panels[id] else { continue }
+            if next.contains(id) {
+                if panel.isVisible {
+                    panel.orderOut(nil)
+                    Trace.log("top bar: hidden on display \(id) (full screen)")
+                }
+            } else if !panel.isVisible {
+                panel.orderFrontRegardless()
+                Trace.log("top bar: shown on display \(id)")
+            }
+        }
+        dismissOverlaysOnHiddenDisplays(next)
+    }
+
+    private func dismissOverlaysOnHiddenDisplays(_ hidden: Set<CGDirectDisplayID>) {
+        if let open = model.open, hidden.contains(open.display) {
+            noticePanel.hide()
+            calendarPanel.hide()
+            agentsPanel.hide()
+        }
+        if let drag = model.drag, hidden.contains(drag.display) {
+            dragger.cancel()
+        }
+        if model.arranging, !panels.isEmpty, panels.keys.allSatisfy({ hidden.contains($0) }) {
+            dragger.endArranging("full screen")
+        }
+    }
+
+    private func computeFullScreenHidden(for screens: [(CGDirectDisplayID, NSScreen)]) -> Set<CGDirectDisplayID> {
+        guard !screens.isEmpty else { return [] }
+        let spaces = DockSpaces.fullScreenDisplays()
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let displays = screens.map { id, screen in
+            BarFullScreen.Display(id: id, key: Windows.key(of: screen),
+                                  frame: Geometry.toAX(screen.frame, primaryHeight: primaryHeight))
+        }
+        if displays.allSatisfy({ spaces.has($0.key) }) {
+            return Set(displays.map(\.id))
+        }
+        let selfPID = getpid()
+        let ignoredIDs = Set(panels.values.compactMap { $0.windowNumber > 0 ? UInt32($0.windowNumber) : nil })
+        let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var windows: [BarFullScreen.Window] = []
+        windows.reserveCapacity(raw.count)
+        for info in raw {
+            guard let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue,
+                  let box = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: box) else { continue }
+            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
+            var candidate = BarFullScreen.Window(id: wid, pid: pid, owner: owner, frame: frame,
+                                                 layer: layer, alpha: alpha, ignoresEvents: false)
+            guard BarFullScreen.isCandidate(candidate, selfPID: selfPID, ignoredIDs: ignoredIDs) else { continue }
+            if layer == 0 || displays.contains(where: { BarFullScreen.covers(frame, display: $0.frame) }) {
+                if !PressTarget.takesPress(alpha: alpha, tags: TopDragWatcher.tags(of: wid)) {
+                    candidate.ignoresEvents = true
+                }
+            }
+            windows.append(candidate)
+        }
+        return BarFullScreen.hiddenDisplays(displays, spaces: spaces, windows: windows,
+                                            selfPID: selfPID, ignoredIDs: ignoredIDs)
+    }
+
+    private func startFullScreenTimer() {
+        guard fullScreenTimer == nil else { return }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.syncFullScreen() }
+        t.tolerance = 0.15
+        RunLoop.main.add(t, forMode: .common)
+        fullScreenTimer = t
     }
 
     /// No bar is drawn: let go of every app's elements and stop the status timer.
@@ -471,6 +588,8 @@ final class TopBar {
     private func stopTicking() {
         tick?.invalidate()
         tick = nil
+        fullScreenTimer?.invalidate()
+        fullScreenTimer = nil
     }
 }
 

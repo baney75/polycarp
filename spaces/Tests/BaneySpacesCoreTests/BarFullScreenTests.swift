@@ -1,0 +1,140 @@
+import CoreGraphics
+import XCTest
+@testable import BaneySpacesCore
+
+/// Full-screen hiding rules for the macOS top bar (`BarFullScreen`, `spec/bar.md`).
+final class BarFullScreenTests: XCTestCase {
+    private let laptop = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    private let external = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+    private let selfPID: Int32 = 4242
+
+    private var displays: [BarFullScreen.Display] {
+        [
+            BarFullScreen.Display(id: 1, key: "LAPTOP-UUID", frame: laptop),
+            BarFullScreen.Display(id: 2, key: "EXTERNAL-UUID", frame: external),
+        ]
+    }
+
+    private func win(_ frame: CGRect, layer: Int = 0, pid: Int32 = 100, owner: String = "Game",
+                     alpha: Double = 1, ignoresEvents: Bool = false, id: UInt32 = 10) -> BarFullScreen.Window {
+        BarFullScreen.Window(id: id, pid: pid, owner: owner, frame: frame,
+                             layer: layer, alpha: alpha, ignoresEvents: ignoresEvents)
+    }
+
+    func testNativeFullScreenSpaceHidesOnlyThatDisplay() {
+        let raw: [[String: Any]] = [
+            ["Display Identifier": "LAPTOP-UUID", "Current Space": ["type": 4, "id64": 263]],
+            ["Display Identifier": "EXTERNAL-UUID", "Current Space": ["type": 0, "id64": 1]],
+        ]
+        let spaces = BarFullScreen.parseSpaces(raw)
+        XCTAssertTrue(spaces.has("LAPTOP-UUID"))
+        XCTAssertFalse(spaces.has("EXTERNAL-UUID"))
+
+        // Even though a notched MacBook puts a full-screen YouTube video below the notch (y = 33..982),
+        // the full-screen Space hides that display's bar while leaving the external monitor's bar up.
+        let youtubeBelowNotch = win(CGRect(x: 0, y: 33, width: 1512, height: 949), owner: "Helium")
+        let hidden = BarFullScreen.hiddenDisplays(displays, spaces: spaces, windows: [youtubeBelowNotch], selfPID: selfPID)
+        XCTAssertEqual(hidden, [1])
+    }
+
+    func testMainFullScreenSpaceHidesAllDisplaysWhenSeparateSpacesIsOff() {
+        let raw: [[String: Any]] = [
+            ["Display Identifier": "Main", "Current Space": ["type": 4, "id64": 99]],
+        ]
+        let spaces = BarFullScreen.parseSpaces(raw)
+        XCTAssertTrue(spaces.allDisplays)
+        let hidden = BarFullScreen.hiddenDisplays(displays, spaces: spaces, windows: [], selfPID: selfPID)
+        XCTAssertEqual(hidden, [1, 2])
+    }
+
+    func testDesktopSpacesAndEmptySpaceListDoNotHideByThemselves() {
+        let desktop: [[String: Any]] = [
+            ["Display Identifier": "LAPTOP-UUID", "Current Space": ["type": 0]],
+            ["Display Identifier": "EXTERNAL-UUID", "Current Space": ["type": 0]],
+        ]
+        XCTAssertEqual(BarFullScreen.parseSpaces(desktop), BarFullScreen.SpacesState())
+        XCTAssertEqual(BarFullScreen.parseSpaces([]), BarFullScreen.SpacesState())
+    }
+
+    func testBorderlessFullScreenWindowHidesOnlyItsOwnDisplay() {
+        let editor = win(CGRect(x: 100, y: 100, width: 800, height: 600), owner: "Code")
+        let game1 = win(laptop, owner: "Minecraft")
+        let game2 = win(external, owner: "VLC")
+
+        XCTAssertEqual(BarFullScreen.hiddenDisplays(displays, spaces: .init(), windows: [game1, editor], selfPID: selfPID), [1])
+        XCTAssertEqual(BarFullScreen.hiddenDisplays(displays, spaces: .init(), windows: [game2, game1, editor], selfPID: selfPID), [1, 2])
+        XCTAssertEqual(BarFullScreen.hiddenDisplays(displays, spaces: .init(), windows: [game2, editor], selfPID: selfPID), [2])
+        XCTAssertEqual(BarFullScreen.hiddenDisplays(displays, spaces: .init(), windows: [editor], selfPID: selfPID), [])
+    }
+
+    func testWindowsBelowNotchOrBelowBarKeepTheBarVisible() {
+        // A Polycarp-filled or tiled window on a notched MacBook sits below the 32 pt notch.
+        let filledLaptop = win(CGRect(x: 0, y: 32, width: 1512, height: 950), owner: "Helium")
+        // A tiled window on a non-notched external display sits below the 26 pt bar.
+        let tiledExternal = win(CGRect(x: 1512, y: 26, width: 1920, height: 1054), owner: "Ghostty")
+        let hidden = BarFullScreen.hiddenDisplays(displays, spaces: .init(), windows: [filledLaptop, tiledExternal], selfPID: selfPID)
+        XCTAssertEqual(hidden, [])
+    }
+
+    func testFloatingPictureInPictureDoesNotBringTheBarBackOverFullScreen() {
+        let pip = win(CGRect(x: 1100, y: 700, width: 380, height: 220), layer: 3, owner: "Helium")
+        let note = win(CGRect(x: 40, y: 60, width: 260, height: 180), layer: 3, owner: "Notes")
+        let video = win(laptop, layer: 0, owner: "mpv")
+
+        XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [pip, video], selfPID: selfPID))
+        XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [pip, note, video], selfPID: selfPID))
+        // A normal (layer 0) window brought in front of the video DOES bring the bar back.
+        let normal = win(CGRect(x: 1100, y: 700, width: 380, height: 220), layer: 0, owner: "Finder")
+        XCTAssertFalse(BarFullScreen.fullScreenOn(display: laptop, windows: [normal, video], selfPID: selfPID))
+        // A full-screen presentation or game above normal layer (e.g. Keynote / shield level) still hides the bar.
+        let keynote = win(laptop, layer: 24, owner: "Keynote")
+        XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [keynote], selfPID: selfPID))
+    }
+
+    func testSystemInvisibleClickThroughAndPolycarpOverlaysAreIgnored() {
+        let menuBar = win(CGRect(x: 0, y: 0, width: 1512, height: 33), layer: 25, owner: "MenuBarAgent")
+        let backdrop = win(laptop, layer: -2147483622, owner: "WindowManager")
+        let invisible = win(laptop, layer: 0, owner: "Helium", alpha: 0)
+        let recorder = win(laptop, layer: 3, owner: "ScreenRecorder", alpha: 1, ignoresEvents: true)
+        let polycarpLauncher = win(CGRect(x: 400, y: 200, width: 680, height: 420), layer: 3, pid: selfPID, owner: "Polycarp")
+        let polycarpIdleCover = win(laptop, layer: 1000, pid: selfPID, owner: "Polycarp")
+        let editor = win(CGRect(x: 50, y: 50, width: 800, height: 600), layer: 0, owner: "Ghostty")
+
+        // None of those overlays should hide the bar on a normal desktop.
+        XCTAssertFalse(BarFullScreen.fullScreenOn(
+            display: laptop,
+            windows: [polycarpIdleCover, menuBar, recorder, invisible, editor, backdrop],
+            selfPID: selfPID
+        ))
+
+        // Polycarp's launcher floating over a borderless full-screen game must not bring the bar back behind it.
+        let game = win(laptop, layer: 0, owner: "Roblox")
+        XCTAssertTrue(BarFullScreen.fullScreenOn(
+            display: laptop,
+            windows: [menuBar, polycarpLauncher, recorder, invisible, game],
+            selfPID: selfPID
+        ))
+
+        // Polycarp's own built-in Player window (layer 0) filled to screen.frame DOES hide the bar.
+        let player = win(laptop, layer: 0, pid: selfPID, owner: "Polycarp")
+        XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [player, editor], selfPID: selfPID))
+    }
+
+    func testWindowOnAdjacentDisplayTouchingEdgeDoesNotCancelFullScreen() {
+        let onExternal = win(CGRect(x: 1512, y: 0, width: 600, height: 500), owner: "Finder")
+        let gameOnLaptop = win(laptop, owner: "Game")
+        XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [onExternal, gameOnLaptop], selfPID: selfPID))
+    }
+
+    func testTopBarAndTilingWiringPreserveReservedFramesAndSyncOnSpaceChange() throws {
+        let topBar = try Repo.text("Sources/BaneySpaces/TopBar.swift")
+        XCTAssertTrue(topBar.contains("static private(set) var reservedFrames: [CGRect] = []"))
+        XCTAssertTrue(topBar.contains("self.syncFullScreen()"))
+        XCTAssertTrue(topBar.contains("BarFullScreen.hiddenDisplays"))
+        XCTAssertTrue(topBar.contains("DockSpaces.fullScreenDisplays()"))
+
+        let tiling = try Repo.text("Sources/BaneySpaces/Tiling.swift")
+        XCTAssertTrue(tiling.contains("TilingRead.reach(of: TopBar.reservedFrames, into: screen.frame)"),
+                      "tiling keeps the bar's reserved height while the bar hides for full screen")
+    }
+}

@@ -48,6 +48,14 @@ On Windows the current workspace's number is drawn in `foreground` with a 2 px `
   area is whole again. A daemon killed outright (`taskkill /F`) runs no cleanup, and the shell drops the bar with its
   window: on the CI runner the work area was whole again within 3 s (the live suite logs it after each run).
 - The bar never takes the front: a click on it leaves your window in front.
+- macOS: while a full-screen app (video, game, presentation, Split View) is up on a display, that display's bar hides
+  and its place stays kept for tiling (`BarFullScreen`, `TopBar.reservedFrames`). A display has one when macOS puts it
+  on a full-screen Space (`SLSCopyManagedDisplaySpaces`, Space type != 0, including a video placed below a MacBook
+  notch) or when the frontmost window reaching onto it (visible, not below normal windows, not click-through, not a
+  macOS system overlay or Polycarp's own panels) covers the display's whole rect (`BarFullScreen.fullScreenOn`). A
+  floating window (`layer > 0`) that does not cover the display, such as a picture-in-picture video or a pinned note,
+  is passed over without bringing the bar back; any normal window in front of it does. Only the full-screen display's
+  bar hides; other displays keep theirs. Any open bar popover or module drag on that display closes when it hides.
 - macOS: every icon sits in one slot (27 pt), and what is under the pointer gets one face, in the theme's corners, with
   a small press on a click (none under Reduce Motion). The whole height of the bar takes the click. The middle's modules
   take the width they need up to 44% and the sides get the rest; on a screen with a notch they sit on the camera's right
