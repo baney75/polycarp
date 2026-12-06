@@ -111,6 +111,27 @@ final class AppIconSwapTests: XCTestCase {
         XCTAssertEqual(AppIconSwap.replace(app: app, icns: icns, signer: adHoc), .changed)
     }
 
+    func testBundleIsRunningSeesOlderRunningAppsOutsideFirstQuarterOfPidList() {
+        // loginwindow starts at boot and sits near the tail of XNU's allproc list.
+        let loginwindow = URL(fileURLWithPath: "/System/Library/CoreServices/loginwindow.app")
+        XCTAssertTrue(AppIconSwap.bundleIsRunning(loginwindow))
+    }
+
+    func testAppLaunchingDuringCopyAndSignIsStillRefusedBeforeSwap() throws {
+        let app = try signedApp()
+        let before = AppIconSwap.cdhash(app)
+        let icns = try XCTUnwrap(ThemeIcon.icns(ThemeIcon.brand))
+        var checks = 0
+        let outcome = AppIconSwap.replace(app: app, icns: icns, signer: adHoc, isRunning: { _ in
+            checks += 1
+            return checks > 1
+        })
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(outcome, .refused("the app is running"))
+        XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Test.icns")), Data("old icon".utf8))
+        XCTAssertEqual(AppIconSwap.cdhash(app), before)
+    }
+
     func testAppIconKeeperNeverReplacesTheRunningAppBundle() throws {
         let code = try SourceText.code("Sources/BaneySpaces/AppIconKeeper.swift")
         XCTAssertFalse(code.contains("AppIconSwap.replace"), "replacing the running bundle unlinks its executable and breaks TCC event taps")

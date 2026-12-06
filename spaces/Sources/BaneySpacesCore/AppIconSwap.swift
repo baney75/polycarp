@@ -58,9 +58,9 @@ public enum AppIconSwap {
         guard run(sign + [copy.path]).status == 0 else { return .refused("signing the copy failed") }
         guard whole(copy) else { return .refused("the signed copy is not whole") }
         guard self.requirement(copy) == requirement else { return .refused("the copy's requirement is not the app's") }
-        guard !isRunning(app) else { return .refused("the app is running") }
         // An update that went in meanwhile is newer than the copy: keep it.
         guard cdhash(app) == before else { return .refused("the app changed meanwhile") }
+        guard !isRunning(app) else { return .refused("the app is running") }
         guard renamex_np(copy.path, app.path, UInt32(RENAME_SWAP)) == 0 else {
             if errno == EPERM || errno == EACCES { return .notPermitted }
             return .refused("the swap failed: \(String(cString: strerror(errno)))")
@@ -86,9 +86,12 @@ public enum AppIconSwap {
         let estimated = proc_listallpids(nil, 0)
         guard estimated > 0 else { return true }
         var pids = [pid_t](repeating: 0, count: Int(estimated) + 64)
-        let bytes = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        guard bytes > 0 else { return true }
-        let count = Int(bytes) / MemoryLayout<pid_t>.stride
+        var count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        if count >= pids.count {
+            pids = [pid_t](repeating: 0, count: count + 256)
+            count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        }
+        guard count > 0, count < pids.count else { return true }
         var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         for pid in pids.prefix(count) where pid > 0 {
             let len = proc_pidpath(pid, &buf, UInt32(buf.count))
