@@ -11,6 +11,9 @@ import QuartzCore
 /// main thread, and the photos either side are decoded before you ask for them. The rules it follows (which files,
 /// the folder playlist, the keys, where a long video picks up again) are pure and tested in BaneySpacesCore.
 enum Player {
+    /// Posted when the built-in player enters or leaves its full-screen fill so the top bar hides or returns at once.
+    static let fillDidChange = Notification.Name("PolycarpPlayerFillDidChange")
+
     /// Shows `url` in the player, with the rest of its folder as the playlist. The one call for the CLI
     /// (`polycarp-spaces play`), Finder's Open With and, later, the launcher. Main thread; never waits on the disk.
     static func open(_ url: URL) { PlayerController.shared.open(url) }
@@ -510,6 +513,7 @@ final class PlayerController: NSObject, NSWindowDelegate {
             NSApp.presentationOptions = savedOptions.union([.autoHideDock, .autoHideMenuBar])
             w.setFrame(screen.frame, display: true)
         }
+        NotificationCenter.default.post(name: Player.fillDidChange, object: nil)
         pokeChrome()
     }
 

@@ -173,6 +173,18 @@ public enum DockSpaces {
         let displays = unsafeBitCast(copy, to: CopySpaces.self)(connection)?.takeRetainedValue() as? [[String: Any]] ?? []
         return parse(displays: displays, isAnimating: animating.map { call in { call(connection, $0 as CFString) } })
     }
+
+    /// Which displays are currently showing a non-desktop Space (full screen or Split View, type != 0).
+    /// Unlike `current()`, a missing SkyLight call returns empty so callers fall back to window geometry rather than
+    /// hiding the bar permanently.
+    public static func fullScreenDisplays() -> BarFullScreen.SpacesState {
+        guard let skyLight, let c = dlsym(skyLight, "SLSMainConnectionID"), let copy = dlsym(skyLight, "SLSCopyManagedDisplaySpaces") else {
+            return BarFullScreen.SpacesState()
+        }
+        let connection = unsafeBitCast(c, to: Connection.self)()
+        let displays = unsafeBitCast(copy, to: CopySpaces.self)(connection)?.takeRetainedValue() as? [[String: Any]] ?? []
+        return BarFullScreen.parseSpaces(displays)
+    }
 }
 
 /// How the next launch learns that this quit is only an install swapping the app. Nothing is restored then, so the Dock isn't

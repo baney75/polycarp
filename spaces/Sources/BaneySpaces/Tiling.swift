@@ -258,11 +258,11 @@ final class Tiling {
         w.level.rawValue == Int(CGWindowLevelForKey(.normalWindow)) + BarLayout.levelBelowWindows
     }
 
-    /// How far Polycarp's bar reaches into a display, from its top. It is read off the bar's own windows, which alone
-    /// are at their level, so a bar of any shape is kept clear of.
+    /// How far Polycarp's bar reaches into a display, from its top. Uses `TopBar.reservedFrames` so a bar temporarily
+    /// hidden for a full-screen app still keeps its place reserved for tiled windows behind it (`spec/bar.md`).
     static func reach(into display: DisplayKey) -> CGFloat {
         guard let screen = NSScreen.screens.first(where: { Windows.key(of: $0) == display }) else { return 0 }
-        return TilingRead.reach(of: NSApp.windows.filter { $0.isVisible && isBar($0) }.map(\.frame), into: screen.frame)
+        return TilingRead.reach(of: TopBar.reservedFrames, into: screen.frame)
     }
 
     private func bundle(of pid: pid_t) -> String {
