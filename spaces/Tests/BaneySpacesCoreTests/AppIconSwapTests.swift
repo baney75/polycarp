@@ -79,7 +79,17 @@ final class AppIconSwapTests: XCTestCase {
             try fm.createDirectory(at: app.appendingPathComponent(d), withIntermediateDirectories: true)
         }
         let exec = app.appendingPathComponent("Contents/MacOS/Running")
-        try fm.copyItem(atPath: "/bin/sleep", toPath: exec.path)
+        // Compile a native host-arch helper (copying /bin/sleep carries arm64e/x86_64 slices that can fail or stall under
+        // ad-hoc re-signing on CI runners) and signal readiness on stdout before calling replace.
+        let cc = Process(), src = Pipe()
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
+        cc.arguments = ["-x", "c", "-", "-o", exec.path]
+        cc.standardInput = src
+        try cc.run()
+        src.fileHandleForWriting.write(Data("#include <unistd.h>\nint main(void){char c='1';(void)write(1,&c,1);for(;;)pause();}\n".utf8))
+        src.fileHandleForWriting.closeFile()
+        cc.waitUntilExit()
+        XCTAssertEqual(cc.terminationStatus, 0, "clang failed to build test helper")
         let info: NSDictionary = ["CFBundleExecutable": "Running", "CFBundleIdentifier": "com.baney.polycarp.icon-running-test",
                                   "CFBundleIconFile": "Running", "CFBundlePackageType": "APPL"]
         try info.write(to: app.appendingPathComponent("Contents/Info.plist"))
@@ -91,9 +101,9 @@ final class AppIconSwapTests: XCTestCase {
         let before = AppIconSwap.cdhash(app)
         let icns = try XCTUnwrap(ThemeIcon.icns(ThemeIcon.brand))
 
-        let running = Process()
+        let running = Process(), ready = Pipe()
         running.executableURL = exec
-        running.arguments = ["60"]
+        running.standardOutput = ready
         try running.run()
         defer {
             if running.isRunning {
@@ -101,6 +111,9 @@ final class AppIconSwapTests: XCTestCase {
                 running.waitUntilExit()
             }
         }
+        let byte = ready.fileHandleForReading.readData(ofLength: 1)
+        XCTAssertEqual(byte, Data("1".utf8), "helper exited early (running=\(running.isRunning))")
+        XCTAssertTrue(running.isRunning)
 
         XCTAssertEqual(AppIconSwap.replace(app: app, icns: icns, signer: adHoc), .refused("the app is running"))
         XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Running.icns")), oldIcon)
