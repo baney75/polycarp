@@ -72,4 +72,48 @@ final class AppIconSwapTests: XCTestCase {
                        .refused("its signature has no requirement of its own"))
         XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Test.icns")), Data("old icon".utf8))
     }
+
+    func testARunningAppBundleIsNeverReplaced() throws {
+        let fm = FileManager.default, app = folder.appendingPathComponent("Running.app")
+        for d in ["Contents/MacOS", "Contents/Resources"] {
+            try fm.createDirectory(at: app.appendingPathComponent(d), withIntermediateDirectories: true)
+        }
+        let exec = app.appendingPathComponent("Contents/MacOS/Running")
+        try fm.copyItem(atPath: "/bin/sleep", toPath: exec.path)
+        let info: NSDictionary = ["CFBundleExecutable": "Running", "CFBundleIdentifier": "com.baney.polycarp.icon-running-test",
+                                  "CFBundleIconFile": "Running", "CFBundlePackageType": "APPL"]
+        try info.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let oldIcon = Data("old icon".utf8)
+        try oldIcon.write(to: app.appendingPathComponent("Contents/Resources/Running.icns"))
+        let signed = AppIconSwap.run(["--force", "--sign", "-", "--identifier", "com.baney.polycarp.icon-running-test",
+                                      "-r=designated => identifier \"com.baney.polycarp.icon-running-test\"", app.path])
+        XCTAssertEqual(signed.status, 0, signed.text)
+        let before = AppIconSwap.cdhash(app)
+        let icns = try XCTUnwrap(ThemeIcon.icns(ThemeIcon.brand))
+
+        let running = Process()
+        running.executableURL = exec
+        running.arguments = ["60"]
+        try running.run()
+        defer {
+            if running.isRunning {
+                running.terminate()
+                running.waitUntilExit()
+            }
+        }
+
+        XCTAssertEqual(AppIconSwap.replace(app: app, icns: icns, signer: adHoc), .refused("the app is running"))
+        XCTAssertEqual(try Data(contentsOf: app.appendingPathComponent("Contents/Resources/Running.icns")), oldIcon)
+        XCTAssertEqual(AppIconSwap.cdhash(app), before)
+
+        running.terminate()
+        running.waitUntilExit()
+        XCTAssertEqual(AppIconSwap.replace(app: app, icns: icns, signer: adHoc), .changed)
+    }
+
+    func testAppIconKeeperNeverReplacesTheRunningAppBundle() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/AppIconKeeper.swift")
+        XCTAssertFalse(code.contains("AppIconSwap.replace"), "replacing the running bundle unlinks its executable and breaks TCC event taps")
+        XCTAssertTrue(code.contains("applicationIconImage"), "Dock icon still updates live")
+    }
 }
