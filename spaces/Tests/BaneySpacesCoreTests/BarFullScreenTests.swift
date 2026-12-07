@@ -16,8 +16,8 @@ final class BarFullScreenTests: XCTestCase {
     }
 
     private func win(_ frame: CGRect, layer: Int = 0, pid: Int32 = 100, owner: String = "Game",
-                     alpha: Double = 1, ignoresEvents: Bool = false, id: UInt32 = 10) -> BarFullScreen.Window {
-        BarFullScreen.Window(id: id, pid: pid, owner: owner, frame: frame,
+                     bundleID: String? = nil, alpha: Double = 1, ignoresEvents: Bool = false, id: UInt32 = 10) -> BarFullScreen.Window {
+        BarFullScreen.Window(id: id, pid: pid, owner: owner, bundleID: bundleID, frame: frame,
                              layer: layer, alpha: alpha, ignoresEvents: ignoresEvents)
     }
 
@@ -120,6 +120,41 @@ final class BarFullScreenTests: XCTestCase {
         XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [player, editor], selfPID: selfPID))
     }
 
+    func testNotificationCenterAndControlCenterDoNotHideBar() {
+        // macOS reports spaced kCGWindowOwnerName values ("Notification Center", "Control Center")
+        // for full-display overlay windows that appear during notification banners.
+        let bannerBackdrop = win(laptop, layer: 21, owner: "Notification Center")
+        let controlCenter = win(laptop, layer: 101, owner: "Control Center")
+        let editor = win(CGRect(x: 8, y: 40, width: 1496, height: 934), layer: 0, owner: "T3 Code (Nightly)")
+
+        XCTAssertFalse(BarFullScreen.fullScreenOn(
+            display: laptop,
+            windows: [bannerBackdrop, editor],
+            selfPID: selfPID
+        ))
+        XCTAssertFalse(BarFullScreen.fullScreenOn(
+            display: laptop,
+            windows: [controlCenter, editor],
+            selfPID: selfPID
+        ))
+
+        // Localized owner names still match via system bundle ID and neither hide the bar on desktop
+        // nor cancel a real full-screen video underneath.
+        let localizedBanner = win(laptop, layer: 21, owner: "Mitteilungszentrale",
+                                  bundleID: "com.apple.notificationcenterui")
+        let video = win(laptop, layer: 0, owner: "mpv")
+        XCTAssertFalse(BarFullScreen.fullScreenOn(
+            display: laptop,
+            windows: [localizedBanner, editor],
+            selfPID: selfPID
+        ))
+        XCTAssertTrue(BarFullScreen.fullScreenOn(
+            display: laptop,
+            windows: [localizedBanner, video],
+            selfPID: selfPID
+        ))
+    }
+
     func testWindowOnAdjacentDisplayTouchingEdgeDoesNotCancelFullScreen() {
         let onExternal = win(CGRect(x: 1512, y: 0, width: 600, height: 500), owner: "Finder")
         let gameOnLaptop = win(laptop, owner: "Game")
@@ -132,6 +167,7 @@ final class BarFullScreenTests: XCTestCase {
         XCTAssertTrue(topBar.contains("self.syncFullScreen()"))
         XCTAssertTrue(topBar.contains("BarFullScreen.hiddenDisplays"))
         XCTAssertTrue(topBar.contains("DockSpaces.fullScreenDisplays()"))
+        XCTAssertTrue(topBar.contains("candidate.bundleID ="))
 
         let tiling = try Repo.text("Sources/BaneySpaces/Tiling.swift")
         XCTAssertTrue(tiling.contains("TilingRead.reach(of: TopBar.reservedFrames, into: screen.frame)"),

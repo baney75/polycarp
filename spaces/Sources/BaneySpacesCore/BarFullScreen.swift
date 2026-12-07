@@ -45,17 +45,19 @@ public enum BarFullScreen {
         public var id: UInt32
         public var pid: Int32
         public var owner: String
+        public var bundleID: String?
         public var frame: CGRect
         public var layer: Int
         public var alpha: Double
         /// True for click-through overlays (screen recorders, HUDs) that must not hide the bar or cancel full screen.
         public var ignoresEvents: Bool
 
-        public init(id: UInt32 = 0, pid: Int32 = 1, owner: String = "", frame: CGRect,
+        public init(id: UInt32 = 0, pid: Int32 = 1, owner: String = "", bundleID: String? = nil, frame: CGRect,
                     layer: Int = 0, alpha: Double = 1, ignoresEvents: Bool = false) {
             self.id = id
             self.pid = pid
             self.owner = owner
+            self.bundleID = bundleID
             self.frame = frame
             self.layer = layer
             self.alpha = alpha
@@ -63,20 +65,51 @@ public enum BarFullScreen {
         }
     }
 
-    /// macOS shell and system UI processes whose overlays (menu bar, Dock, backdrops, screen capture) never count as a
-    /// full-screen app and never cancel one.
+    /// macOS shell and system UI processes whose overlays (menu bar, Dock, backdrops, notifications, screen capture)
+    /// never count as a full-screen app and never cancel one. Includes both spaced (`kCGWindowOwnerName`) and unspaced
+    /// names.
     public static let systemOwners: Set<String> = [
         "Window Server",
         "WindowManager",
         "Dock",
         "MenuBarAgent",
+        "Control Center",
         "ControlCenter",
+        "Notification Center",
         "NotificationCenter",
         "SystemUIServer",
         "Spotlight",
         "ScreenCapture",
         "screencaptureui",
         "CoreServicesUIAgent",
+        "AccessibilityVisualsAgent",
+        "TextInputSwitcher",
+        "loginwindow",
+        "SecurityAgent",
+        "Siri",
+        "UniversalControl",
+        "OSDUIHelper",
+    ]
+
+    /// Bundle identifiers for macOS shell and system UI overlays, so localized `kCGWindowOwnerName` strings are
+    /// recognized too.
+    public static let systemBundleIDs: Set<String> = [
+        "com.apple.WindowManager",
+        "com.apple.dock",
+        "com.apple.MenuBarAgent",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.systemuiserver",
+        "com.apple.Spotlight",
+        "com.apple.screencaptureui",
+        "com.apple.CoreServicesUIAgent",
+        "com.apple.AccessibilityVisualsAgent",
+        "com.apple.TextInputSwitcher",
+        "com.apple.loginwindow",
+        "com.apple.SecurityAgent",
+        "com.apple.campo",
+        "com.apple.universalcontrol",
+        "com.apple.OSDUIHelper",
     ]
 
     /// Parses `SLSCopyManagedDisplaySpaces` into per-display full-screen Space state. Space type 0 is an ordinary
@@ -104,6 +137,7 @@ public enum BarFullScreen {
         guard w.alpha > 0, w.layer >= 0, !w.ignoresEvents, !ignoredIDs.contains(w.id),
               !(w.pid == selfPID && w.layer != 0),
               !systemOwners.contains(w.owner),
+              w.bundleID.map({ !systemBundleIDs.contains($0) }) ?? true,
               w.frame.width > 0, w.frame.height > 0 else { return false }
         return true
     }

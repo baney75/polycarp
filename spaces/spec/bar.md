@@ -52,7 +52,9 @@ On Windows the current workspace's number is drawn in `foreground` with a 2 px `
   and its place stays kept for tiling (`BarFullScreen`, `TopBar.reservedFrames`). A display has one when macOS puts it
   on a full-screen Space (`SLSCopyManagedDisplaySpaces`, Space type != 0, including a video placed below a MacBook
   notch) or when the frontmost window reaching onto it (visible, not below normal windows, not click-through, not a
-  macOS system overlay or Polycarp's own panels) covers the display's whole rect (`BarFullScreen.fullScreenOn`). A
+  macOS system overlay matched by owner name or bundle ID, such as `Notification Center` / `com.apple.notificationcenterui`
+  or `Control Center` / `com.apple.controlcenter`, and not Polycarp's own panels) covers the display's whole rect
+  (`BarFullScreen.fullScreenOn`). A
   floating window (`layer > 0`) that does not cover the display, such as a picture-in-picture video or a pinned note,
   is passed over without bringing the bar back; any normal window in front of it does. Only the full-screen display's
   bar hides; other displays keep theirs. Any open bar popover or module drag on that display closes when it hides.
