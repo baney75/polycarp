@@ -362,6 +362,7 @@ final class TopBar {
         let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var windows: [BarFullScreen.Window] = []
         windows.reserveCapacity(raw.count)
+        var bundlesByPID: [Int32: String?] = [:]
         for info in raw {
             guard let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
@@ -374,6 +375,16 @@ final class TopBar {
                                                  layer: layer, alpha: alpha, ignoresEvents: false)
             guard BarFullScreen.isCandidate(candidate, selfPID: selfPID, ignoredIDs: ignoredIDs) else { continue }
             if layer == 0 || displays.contains(where: { BarFullScreen.covers(frame, display: $0.frame) }) {
+                let bundleID: String?
+                if let cached = bundlesByPID[pid] {
+                    bundleID = cached
+                } else {
+                    let resolved = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                    bundlesByPID[pid] = resolved
+                    bundleID = resolved
+                }
+                candidate.bundleID = bundleID
+                guard BarFullScreen.isCandidate(candidate, selfPID: selfPID, ignoredIDs: ignoredIDs) else { continue }
                 if !PressTarget.takesPress(alpha: alpha, tags: TopDragWatcher.tags(of: wid)) {
                     candidate.ignoresEvents = true
                 }
