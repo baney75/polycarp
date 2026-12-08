@@ -231,6 +231,23 @@ struct WelcomeView: View {
                 model.allow(s.kind)
             } accessory: {
                 if !done, isCurrent {
+                    if s.kind == .accessibility,
+                       let dragURL = PermissionHelper.dragURL(bundleURL: Bundle.main.bundleURL) {
+                        let os = ProcessInfo.processInfo.operatingSystemVersion
+                        if PermissionHelper.accessibilityDragSupported(major: os.majorVersion, minor: os.minorVersion) {
+                            HStack(spacing: 10) {
+                                AppTile(url: dragURL, compact: true)
+                                    .frame(width: 176, height: 34)
+                                    .accessibilityLabel("Polycarp app")
+                                    .accessibilityHint("Drag it into the Accessibility list in System Settings")
+                                Text("Drag straight into System Settings.")
+                                    .font(Chrome.font(11))
+                                    .foregroundStyle(Chrome.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
                     if model.asked.contains(s.kind) {
                         Text(s.after).font(Chrome.font(11)).foregroundStyle(Chrome.muted)
                     }

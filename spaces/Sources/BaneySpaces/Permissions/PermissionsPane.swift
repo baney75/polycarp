@@ -86,6 +86,23 @@ struct PermissionsPane: View {
             PermissionsModel.shared.perform(row.id)
         } accessory: {
             if row.id == .automation { AutomationTargetsList(model: model) }
+            if row.id == .accessibility, row.state != .granted,
+               let dragURL = PermissionHelper.dragURL(bundleURL: Bundle.main.bundleURL) {
+                let os = ProcessInfo.processInfo.operatingSystemVersion
+                if PermissionHelper.accessibilityDragSupported(major: os.majorVersion, minor: os.minorVersion) {
+                    HStack(spacing: 10) {
+                        AppTile(url: dragURL, compact: true)
+                            .frame(width: 176, height: 34)
+                            .accessibilityLabel("Polycarp app")
+                            .accessibilityHint("Drag it into the Accessibility list in System Settings")
+                        Text("Drag straight into System Settings.")
+                            .font(Chrome.font(11))
+                            .foregroundStyle(Chrome.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+                }
+            }
             if row.id == .accessibility, row.state != .granted, let fix, fix.shown {
                 HStack(spacing: 10) {
                     Text("Already on and still waiting? macOS can keep an old permission from an earlier copy. This clears it and asks again.")

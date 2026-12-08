@@ -234,6 +234,41 @@ final class PermissionsTests: XCTestCase {
         XCTAssertEqual(PermissionHelper.instruction, "Drag Polycarp into the list, then switch it on")
     }
 
+    func testWindowAnalysisDetectsTouchIDAndModalSheets() {
+        let main = CGRect(x: 200, y: 100, width: 715, height: 600)
+        let settingsWin = PermissionHelper.ServerWindow(pid: 7, layer: 0, alpha: 1, bounds: main, ownerName: "System Settings")
+        let clean = PermissionHelper.analyzeWindows([settingsWin], settingsPIDs: [7], selfPID: 99)
+        XCTAssertEqual(clean.settingsFrame, main)
+        XCTAssertFalse(clean.hasBlockingSheetOrPrompt)
+
+        let touchID = PermissionHelper.ServerWindow(
+            pid: 55, layer: 8, alpha: 1, bounds: CGRect(x: 400, y: 260, width: 320, height: 180),
+            ownerName: "LocalAuthenticationUIAgent"
+        )
+        let blocked = PermissionHelper.analyzeWindows([touchID, settingsWin], settingsPIDs: [7], selfPID: 99)
+        XCTAssertEqual(blocked.settingsFrame, main)
+        XCTAssertTrue(blocked.hasBlockingSheetOrPrompt)
+
+        let dock = PermissionHelper.ServerWindow(pid: 12, layer: 20, alpha: 1, bounds: CGRect(x: 0, y: 900, width: 1512, height: 80), ownerName: "Dock")
+        let withDock = PermissionHelper.analyzeWindows([dock, settingsWin], settingsPIDs: [7], selfPID: 99)
+        XCTAssertFalse(withDock.hasBlockingSheetOrPrompt)
+    }
+
+    func testMacOSVersionListNamesAndProtectedModePlacement() {
+        XCTAssertEqual(PermissionHelper.accessibilityListName(major: 15, minor: 4), "Accessibility")
+        XCTAssertTrue(PermissionHelper.accessibilityDragSupported(major: 15, minor: 4))
+        XCTAssertEqual(PermissionHelper.accessibilityListName(major: 27, minor: 1), "Device Control and Data Access")
+        XCTAssertTrue(PermissionHelper.accessibilityDragSupported(major: 27, minor: 1))
+        XCTAssertEqual(PermissionHelper.accessibilityListName(major: 27, minor: 3), "System & App Protection Override")
+        XCTAssertFalse(PermissionHelper.accessibilityDragSupported(major: 27, minor: 3))
+
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 945)
+        let mid = CGRect(x: 300, y: 120, width: 715, height: 640)
+        let above = PermissionHelper.frame(beside: mid, screens: [screen], protectedMode: true)
+        XCTAssertEqual(above.minY, mid.maxY + PermissionHelper.gap)
+        XCTAssertTrue(screen.contains(above))
+    }
+
     // MARK: The words
 
     func testTheWordsArePlainWithNoDashesOrScareWords() throws {

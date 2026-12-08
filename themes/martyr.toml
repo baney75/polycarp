@@ -1,0 +1,60 @@
+# The Martyr theme: deep crimson oxblood surfaces with martyr gold tint.
+name = "martyr"
+title = "Martyr"
+description = "Deep crimson oxblood and warm parchment with martyr gold accents."
+
+[light]
+background = "#F6F1EA"
+surface = "#FFFDF9"
+sunken = "#ECE3DA"
+foreground = "#2B1A1E"
+strong = "#1B0F12"
+muted = "#684E53"
+border = "#D8C6C3"
+accent = "#7A5812"
+on_accent = "#FFFDF9"
+selection = "#EFE3C6"
+urgent = "#9B1C2C"
+working = "#8A6216"
+done = "#2E6F5E"
+
+[dark]
+background = "#1B1114"
+surface = "#26171C"
+sunken = "#130B0E"
+foreground = "#F7EFEA"
+strong = "#FFFFFF"
+muted = "#C4AEB2"
+border = "#4A2E35"
+accent = "#D5B66F"
+on_accent = "#1B1114"
+selection = "#4B3A26"
+urgent = "#EB6A75"
+working = "#E4C883"
+done = "#82C89C"
+
+[shape]
+radius_small = 6
+radius = 10
+radius_large = 16
+border_width = 1
+blur = 0
+shadow = 0.14
+density = "regular"
+indicator = "number-block"
+
+[type]
+display = 'Newsreader, "Iowan Old Style", Georgia, serif'
+ui = 'system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif'
+mono = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace'
+size = 16
+weight = 400
+line_height = 1.5
+
+[motion]
+fast = 120
+normal = 200
+slow = 320
+easing = "cubic-bezier(0.2, 0, 0, 1)"
+scale_from = 0.98
+reduced = false

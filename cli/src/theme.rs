@@ -74,7 +74,7 @@ Every command takes --json and then prints the envelope {ok, data} or {ok:false,
 Exit codes: 0 ok, 1 refused or invalid, 2 usage. Agents: `polycarp mcp` serves the same
 commands as MCP tools, and `polycarp theme schema` lists every field.
 
-Built-in themes: polycarp (default), still-water, evening, parchment, blocks, calm.
+Built-in themes: polycarp (default), martyr, still-water, evening, parchment, blocks, calm.
 Your own themes live in <config>/themes/<name>.toml. The config folder is
 $POLYCARP_CONFIG_DIR if set (an absolute path), else the folder `theme folder --pin` recorded,
 else $XDG_CONFIG_HOME/polycarp (default ~/.config/polycarp), or %APPDATA%\\Polycarp on Windows.
@@ -86,6 +86,7 @@ Until then only the files change.
 
 const BUILTINS: &[(&str, &str)] = &[
     ("polycarp", include_str!("../../themes/polycarp.toml")),
+    ("martyr", include_str!("../../themes/martyr.toml")),
     ("still-water", include_str!("../../themes/still-water.toml")),
     ("evening", include_str!("../../themes/evening.toml")),
     ("parchment", include_str!("../../themes/parchment.toml")),

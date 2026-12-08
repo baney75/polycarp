@@ -155,10 +155,22 @@ final class PermissionsModel: ObservableObject {
         case .ask: request(id)
         case .openSettings(let requestFirst, let helper):
             if requestFirst { request(id) }
-            if let url = URL(string: entry.settingsURL) { NSWorkspace.shared.open(url) }
+            if let url = URL(string: entry.settingsURL) { Self.openSettingsPane(url) }
             if helper { DragHelper.shared.begin(for: id) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.wake(force: true) }
+    }
+
+    /// Opens System Settings at `url`, retrying briefly after a cold launch so macOS lands on the exact Privacy pane.
+    private static func openSettingsPane(_ url: URL) {
+        let cold = NSRunningApplication.runningApplications(withBundleIdentifier: PermissionHelper.settingsBundleID).isEmpty
+        NSWorkspace.shared.open(url)
+        guard cold else { return }
+        for delay in [0.45, 1.25] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                NSWorkspace.shared.open(url)
+            }
+        }
     }
 
     /// macOS's own request for each. For a list, it also puts Polycarp in the list, switched off.

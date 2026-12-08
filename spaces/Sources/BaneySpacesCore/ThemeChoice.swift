@@ -6,6 +6,7 @@ public enum ThemeChoice {
     public struct Theme: Equatable, Sendable { public let name: String; public let title: String }
     public static let builtIn: [Theme] = [
         Theme(name: "polycarp", title: "Polycarp"),
+        Theme(name: "martyr", title: "Martyr"),
         Theme(name: "still-water", title: "Still Water"),
         Theme(name: "evening", title: "Evening"),
         Theme(name: "parchment", title: "Parchment"),
