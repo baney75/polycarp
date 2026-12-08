@@ -272,35 +272,12 @@ struct HelperView: View {
     }
 }
 
-/// The app's tile as a drag source: looks like a System Settings list row and carries this running copy of Polycarp.
-struct AppTile: NSViewRepresentable {
+/// The app's tile as a drag source: looks like a System Settings list row styled from the active theme (`Chrome`)
+/// and carries this running copy of Polycarp when dragged into a Privacy list.
+struct AppTile: View {
+    @ObservedObject private var appearance = Appearance.shared
     let url: URL
     var compact: Bool = false
-    func makeNSView(context: Context) -> AppTileView { AppTileView(url: url, compact: compact) }
-    func updateNSView(_ view: AppTileView, context: Context) {
-        view.url = url
-        view.compact = compact
-    }
-}
-
-final class AppTileView: NSView, NSDraggingSource {
-    var url: URL { didSet { needsDisplay = true } }
-    var compact: Bool { didSet { needsDisplay = true } }
-    private var mouseDownEvent: NSEvent?
-    private var dragging = false
-
-    init(url: URL, compact: Bool = false) {
-        self.url = url
-        self.compact = compact
-        super.init(frame: .zero)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        setAccessibilityLabel("Polycarp app")
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    private var icon: NSImage { NSWorkspace.shared.icon(forFile: url.path) }
 
     private var appName: String {
         var name = FileManager.default.displayName(atPath: url.path)
@@ -310,47 +287,53 @@ final class AppTileView: NSView, NSDraggingSource {
         return name.isEmpty ? "Polycarp" : name
     }
 
-    private var isDark: Bool {
-        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
+    var body: some View {
+        ZStack {
+            HStack(spacing: compact ? 8 : 10) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                    .resizable()
+                    .frame(width: compact ? 22 : 30, height: compact ? 22 : 30)
+                Text(appName)
+                    .font(Chrome.font(compact ? 12 : 13, .semibold))
+                    .foregroundStyle(Chrome.wash())
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("Drag")
+                    .font(Chrome.font(11, .medium))
+                    .foregroundStyle(Chrome.muted)
+            }
+            .padding(.horizontal, compact ? 9 : 11)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Chrome.shape(.settingsCell).fill(Chrome.cell(0.12)))
+            .overlay(Chrome.shape(.settingsCell).strokeBorder(Chrome.edge(0.22), lineWidth: Chrome.width(.settingsCell)))
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let dark = isDark
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let radius: CGFloat = compact ? 7 : 9
-        let pill = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        NSColor(white: dark ? 0.20 : 0.92, alpha: 1).setFill()
-        pill.fill()
-        NSColor(white: dark ? 1.0 : 0.0, alpha: dark ? 0.14 : 0.12).setStroke()
-        pill.lineWidth = 1
-        pill.stroke()
-
-        let iconSize: CGFloat = compact ? 22 : 30
-        let iconY = floor((bounds.height - iconSize) / 2)
-        icon.draw(in: NSRect(x: compact ? 8 : 10, y: iconY, width: iconSize, height: iconSize))
-
-        let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: compact ? 12 : 13, weight: .semibold),
-            .foregroundColor: NSColor(white: dark ? 0.95 : 0.12, alpha: 1),
-        ]
-        let nameStr = appName as NSString
-        let nameSize = nameStr.size(withAttributes: titleAttrs)
-        let textX: CGFloat = compact ? 36 : 48
-        let textY = floor((bounds.height - nameSize.height) / 2)
-        nameStr.draw(at: NSPoint(x: textX, y: textY), withAttributes: titleAttrs)
-
-        let hintAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor(white: dark ? 0.68 : 0.42, alpha: 1),
-        ]
-        let hint = "Drag" as NSString
-        let hintSize = hint.size(withAttributes: hintAttrs)
-        let hintX = bounds.width - hintSize.width - (compact ? 10 : 12)
-        if hintX > textX + nameSize.width + 8 {
-            hint.draw(at: NSPoint(x: hintX, y: floor((bounds.height - hintSize.height) / 2)), withAttributes: hintAttrs)
+            AppTileDragOverlay(url: url)
         }
     }
+}
+
+private struct AppTileDragOverlay: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> AppTileView { AppTileView(url: url) }
+    func updateNSView(_ view: AppTileView, context: Context) { view.url = url }
+}
+
+final class AppTileView: NSView, NSDraggingSource {
+    var url: URL
+    private var mouseDownEvent: NSEvent?
+    private var dragging = false
+
+    init(url: URL) {
+        self.url = url
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Polycarp app")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var icon: NSImage { NSWorkspace.shared.icon(forFile: url.path) }
 
     // A click in the panel goes to the tile without bringing Polycarp forward first.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -378,9 +361,12 @@ final class AppTileView: NSView, NSDraggingSource {
     }
 
     private func renderedSnapshot() -> NSImage? {
-        guard let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
-        cacheDisplay(in: bounds, to: rep)
-        let img = NSImage(size: bounds.size)
+        guard let target = superview ?? Optional(self) else { return nil }
+        let rect = target.bounds
+        guard rect.width > 0, rect.height > 0,
+              let rep = target.bitmapImageRepForCachingDisplay(in: rect) else { return nil }
+        target.cacheDisplay(in: rect, to: rep)
+        let img = NSImage(size: rect.size)
         img.addRepresentation(rep)
         return img
     }

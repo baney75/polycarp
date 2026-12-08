@@ -4,7 +4,7 @@ One theme file drives every Polycarp product and the website. This folder holds 
 Each one is a TOML file named after its theme. They are built into the `polycarp` command, so they
 work with no files on disk.
 
-Built-in themes: `polycarp` (the default), `still-water`, `evening`, `parchment`, `blocks`, `calm`.
+Built-in themes: `polycarp` (the default), `martyr`, `still-water`, `evening`, `parchment`, `blocks`, `calm`.
 
 Every theme in this folder must validate. Run `polycarp theme validate themes/<name>.toml` after any edit.
 

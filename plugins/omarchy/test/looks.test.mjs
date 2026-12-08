@@ -203,9 +203,9 @@ test('the looks offered: built-ins first, the user\'s own that are whole, never 
       polycarp: { title: 'Not this', extends: 'evening', dark: { accent: '#dddddd' } }, 'omarchy-nord': { extends: 'polycarp', dark: { accent: '#eeeeee' } },
       hasOwnProperty: { extends: 'gone' }
     }, { 'polycarp-evening': true })
-    eq(all.map((x) => x.name), ['polycarp', 'still-water', 'evening', 'parchment', 'mine'], 'blocks and calm are the default in other shapes')
+    eq(all.map((x) => x.name), ['polycarp', 'still-water', 'evening', 'parchment', 'martyr', 'mine'], 'blocks and calm are the default in other shapes')
     assert.equal(all[0].title, 'Polycarp')
-    eq(all.map((x) => x.own), [false, false, false, false, true])
+    eq(all.map((x) => x.own), [false, false, false, false, false, true])
     eq(all[2].taken, { dark: true, light: false })
   }
   check(L)

@@ -150,5 +150,39 @@ var themes = {
   "title": "Calm",
   "description": "Nothing moves. Extra room and no shadows.",
   "extends": "polycarp"
+ },
+ "martyr": {
+  "title": "Martyr",
+  "description": "Deep crimson oxblood and warm parchment with martyr gold accents.",
+  "light": {
+   "background": "#F6F1EA",
+   "surface": "#FFFDF9",
+   "sunken": "#ECE3DA",
+   "foreground": "#2B1A1E",
+   "strong": "#1B0F12",
+   "muted": "#684E53",
+   "border": "#D8C6C3",
+   "accent": "#7A5812",
+   "on_accent": "#FFFDF9",
+   "selection": "#EFE3C6",
+   "urgent": "#9B1C2C",
+   "working": "#8A6216",
+   "done": "#2E6F5E"
+  },
+  "dark": {
+   "background": "#1B1114",
+   "surface": "#26171C",
+   "sunken": "#130B0E",
+   "foreground": "#F7EFEA",
+   "strong": "#FFFFFF",
+   "muted": "#C4AEB2",
+   "border": "#4A2E35",
+   "accent": "#D5B66F",
+   "on_accent": "#1B1114",
+   "selection": "#4B3A26",
+   "urgent": "#EB6A75",
+   "working": "#E4C883",
+   "done": "#82C89C"
+  }
  }
 }

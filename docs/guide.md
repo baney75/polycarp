@@ -110,6 +110,7 @@ tile to Finder to save its file, or drop a picture to take its colors. See
 | `parchment` | Warm paper with small corners and serif text everywhere |
 | `blocks` | Square and flat, with monospace interface text. Workspaces show as numbered blocks |
 | `calm` | Nothing moves. Extra room and no shadows |
+| `martyr` | Deep crimson oxblood with gold tint. Workspaces show as numbered blocks |
 
 Look at any of them on realistic screens before you choose:
 
