@@ -6,8 +6,8 @@ import Foundation
 /// System Settings is read from the window server's list (owner and bounds only), never scripted or clicked.
 public enum PermissionHelper {
     public static let settingsBundleID = "com.apple.systempreferences"
-    /// The helper's size: an app tile and one line.
-    public static let size = CGSize(width: 260, height: 92)
+    /// The helper's size: a draggable app row pill, one instruction line, and a close control.
+    public static let size = CGSize(width: 286, height: 112)
     public static let gap: CGFloat = 12
     /// System Settings' sidebar, the one part of its window the helper may cover when no screen has room beside it.
     public static let settingsSidebarWidth: CGFloat = 215
@@ -18,6 +18,25 @@ public enum PermissionHelper {
     /// How long the "done" state stays.
     public static let successFor: TimeInterval = 1.2
 
+    /// System prompt processes (Touch ID, password auth, TCC sheets, file pickers) that the floating guide must never cover.
+    public static let systemPromptOwners: Set<String> = [
+        "SecurityAgent",
+        "CoreServicesUIAgent",
+        "LocalAuthenticationUIAgent",
+        "UniversalAccessAuthWarn",
+        "Open and Save Panel Service",
+        "UserNotificationCenter",
+    ]
+
+    /// System chrome layers that do not block the floating guide.
+    public static let ignoredChromeOwners: Set<String> = [
+        "Window Server",
+        "Dock",
+        "Control Center",
+        "SystemUIServer",
+        "Notification Center",
+    ]
+
     /// One window from `CGWindowListCopyWindowInfo`: its owner, layer, alpha and bounds (window server coordinates, the
     /// top left of the main display at 0,0 and y growing down).
     public struct ServerWindow: Equatable, Sendable {
@@ -25,8 +44,20 @@ public enum PermissionHelper {
         public let layer: Int
         public let alpha: Double
         public let bounds: CGRect
-        public init(pid: Int32, layer: Int, alpha: Double, bounds: CGRect) {
-            self.pid = pid; self.layer = layer; self.alpha = alpha; self.bounds = bounds
+        public let ownerName: String
+        public init(pid: Int32, layer: Int, alpha: Double, bounds: CGRect, ownerName: String = "") {
+            self.pid = pid; self.layer = layer; self.alpha = alpha; self.bounds = bounds; self.ownerName = ownerName
+        }
+    }
+
+    /// Result of inspecting the front-to-back window list: System Settings' main frame and whether any sheet or
+    /// authentication dialog is currently covering it.
+    public struct WindowAnalysis: Equatable, Sendable {
+        public let settingsFrame: CGRect?
+        public let hasBlockingSheetOrPrompt: Bool
+        public init(settingsFrame: CGRect?, hasBlockingSheetOrPrompt: Bool) {
+            self.settingsFrame = settingsFrame
+            self.hasBlockingSheetOrPrompt = hasBlockingSheetOrPrompt
         }
     }
 
@@ -37,6 +68,65 @@ public enum PermissionHelper {
             .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }?.bounds
     }
 
+    /// Inspects a front-to-back window list to find System Settings and detect any modal sheet, Touch ID prompt, or
+    /// system authorization dialog so the floating guide hides out of the way.
+    public static func analyzeWindows(
+        _ windows: [ServerWindow],
+        settingsPIDs: Set<Int32>,
+        selfPID: Int32 = 0,
+        modalLayer: Int = 8
+    ) -> WindowAnalysis {
+        var settingsIndex: Int?
+        var bestFrame: CGRect?
+        var bestArea: CGFloat = 0
+        for (i, w) in windows.enumerated() {
+            let isSettings = settingsPIDs.contains(w.pid) || w.ownerName == "System Settings" || w.ownerName == "System Preferences"
+            guard isSettings, w.layer == 0, w.alpha > 0.01, w.bounds.width >= 300, w.bounds.height >= 200 else { continue }
+            let area = w.bounds.width * w.bounds.height
+            if bestFrame == nil || area > bestArea {
+                bestFrame = w.bounds
+                bestArea = area
+                settingsIndex = i
+            }
+        }
+        var blocking = false
+        var settingsVisibleCount = 0
+        for (i, w) in windows.enumerated() {
+            guard w.alpha > 0.01, w.bounds.width >= 100, w.bounds.height >= 60 else { continue }
+            let isSettings = settingsPIDs.contains(w.pid) || w.ownerName == "System Settings" || w.ownerName == "System Preferences"
+            if isSettings {
+                if w.layer >= 0 && w.layer < 24 {
+                    settingsVisibleCount += 1
+                    if w.layer > 0 { blocking = true }
+                }
+                continue
+            }
+            if systemPromptOwners.contains(w.ownerName) && w.layer >= 0 {
+                blocking = true
+                continue
+            }
+            guard let frame = bestFrame, let sIdx = settingsIndex else { continue }
+            if ignoredChromeOwners.contains(w.ownerName) || (selfPID > 0 && w.pid == selfPID) { continue }
+            if w.bounds.intersects(frame), (w.layer == modalLayer || (w.layer == 0 && i < sIdx)) {
+                blocking = true
+            }
+        }
+        if settingsVisibleCount > 1 { blocking = true }
+        return WindowAnalysis(settingsFrame: bestFrame, hasBlockingSheetOrPrompt: blocking)
+    }
+
+    /// The Privacy & Security list name for Accessibility on this macOS version.
+    public static func accessibilityListName(major: Int, minor: Int) -> String {
+        if major > 27 || (major == 27 && minor >= 3) { return "System & App Protection Override" }
+        if major >= 27 { return "Device Control and Data Access" }
+        return "Accessibility"
+    }
+
+    /// Whether System Settings accepts a dragged app tile directly into the Accessibility list.
+    public static func accessibilityDragSupported(major: Int, minor: Int) -> Bool {
+        !(major > 27 || (major == 27 && minor >= 3))
+    }
+
     /// Window server bounds to AppKit's (origin at the bottom left of the main display, y up).
     public static func appKitRect(_ server: CGRect, mainDisplayHeight: CGFloat) -> CGRect {
         CGRect(x: server.minX, y: mainDisplayHeight - server.maxY, width: server.width, height: server.height)
@@ -44,9 +134,25 @@ public enum PermissionHelper {
 
     /// Where the helper goes, in AppKit coordinates: beside System Settings on the right, else on the left, else under or
     /// over it, top-aligned with its content and kept on its screen. Never over the list on the right of its window: with no
-    /// room anywhere outside, it sits at the bottom of the sidebar.
-    public static func frame(beside settings: CGRect, screens: [CGRect], size: CGSize = size, gap: CGFloat = gap) -> CGRect {
+    /// room anywhere outside, it sits at the bottom of the sidebar. In `protectedMode` (macOS 27.3+), prefers above
+    /// Settings so bottom confirmation buttons stay clear.
+    public static func frame(
+        beside settings: CGRect,
+        screens: [CGRect],
+        size: CGSize = size,
+        gap: CGFloat = gap,
+        protectedMode: Bool = false
+    ) -> CGRect {
         let screen = screens.max { overlap($0, settings) < overlap($1, settings) } ?? settings
+        if protectedMode {
+            let x = clamp(settings.midX - size.width / 2, screen.minX + gap, screen.maxX - size.width - gap)
+            let above = CGRect(x: x, y: settings.maxY + gap, width: size.width, height: size.height)
+            if screen.contains(above) { return above }
+            let below = CGRect(x: x, y: settings.minY - gap - size.height, width: size.width, height: size.height)
+            if screen.contains(below) { return below }
+            let topY = clamp(screen.maxY - size.height - gap, screen.minY + gap, screen.maxY - size.height - gap)
+            return CGRect(x: x, y: topY, width: size.width, height: size.height)
+        }
         // Level with the top of the list, under System Settings' toolbar.
         let topY = min(settings.maxY - 52, screen.maxY) - size.height
         let y = clamp(topY, screen.minY, screen.maxY - size.height)

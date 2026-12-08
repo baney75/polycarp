@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-const BUILTINS: [&str; 6] = [
+const BUILTINS: [&str; 7] = [
     "polycarp",
+    "martyr",
     "still-water",
     "evening",
     "parchment",

@@ -1061,6 +1061,7 @@ private struct BarInset: ViewModifier {
 /// `bar .island` sets.
 /// Its corners and line width are the overview chip's, the theme's pill: square in Omarchy, rounded in BaneySpaces.
 private struct IslandFace: View {
+    @ObservedObject private var appearance = Appearance.shared
     let style: ComputedStyle
     /// The sheet's `bar { background }`: a sheet written for one strip (the `omarchy` preset) chose its text colors
     /// for that fill, so an island it leaves unset wears it.
@@ -1086,6 +1087,7 @@ private struct IslandFace: View {
 }
 
 private struct IslandShadow: ViewModifier {
+    @ObservedObject private var appearance = Appearance.shared
     let shadow: StyleShadow?
     func body(content: Content) -> some View {
         if shadow != nil {
