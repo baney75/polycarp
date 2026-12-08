@@ -1,7 +1,7 @@
-# The Martyr theme: deep crimson red, warm oxblood, and martyr gold.
+# The Martyr theme: deep crimson oxblood surfaces with martyr gold tint.
 name = "martyr"
 title = "Martyr"
-description = "Deep crimson red, warm oxblood, and martyr gold."
+description = "Deep crimson oxblood and warm parchment with martyr gold accents."
 
 [light]
 background = "#F6F1EA"
@@ -11,11 +11,11 @@ foreground = "#2B1A1E"
 strong = "#1B0F12"
 muted = "#684E53"
 border = "#D8C6C3"
-accent = "#9B1C2C"
+accent = "#7A5812"
 on_accent = "#FFFDF9"
-selection = "#EED4D7"
-urgent = "#B91C1C"
-working = "#7A5812"
+selection = "#EFE3C6"
+urgent = "#9B1C2C"
+working = "#8A6216"
 done = "#2E6F5E"
 
 [dark]
@@ -26,11 +26,11 @@ foreground = "#F7EFEA"
 strong = "#FFFFFF"
 muted = "#C4AEB2"
 border = "#4A2E35"
-accent = "#EB6A75"
-on_accent = "#16090C"
-selection = "#52202A"
-urgent = "#F27983"
-working = "#D5B66F"
+accent = "#D5B66F"
+on_accent = "#1B1114"
+selection = "#4B3A26"
+urgent = "#EB6A75"
+working = "#E4C883"
 done = "#82C89C"
 
 [shape]
