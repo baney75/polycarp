@@ -132,7 +132,7 @@ final class Tiling {
         saveSoon()
         onChange()
         drawStrips()
-        let (later, go) = (moves.filter { silent[$0.id].map { $0 > now } ?? false }, moves.filter { silent[$0.id].map { $0 <= now } ?? true })
+        let (later, go) = (moves.filter { silent[$0.id].map { $0 > now } ?? false }, moves.filter { silent[$0.id].map { $0.timeIntervalSince(now) <= 0 } ?? true })
         for m in later { engine.touched(m.id) }
         causes.looked(shown: Set(view.shown.keys), wrote: go.map { TileCauses.Wrote(pid: $0.pid, workspace: at[$0.id] ?? 0, new: false) })
         traceSkips(facts, Set(view.shown.keys), wrote: Set(go.map(\.id)), waiting: late, now: now)

@@ -68,7 +68,7 @@ public struct UnplacedWindows: Equatable {
                 continue
             }
             e.known = e.known || isKnown
-            guard e.next <= now else { entries[id] = e; continue }
+            guard e.next.timeIntervalSince(now) <= 0 else { entries[id] = e; continue }
             e.misses += 1
             let steps = e.known ? Self.backoff : Self.backoffUnknown
             e.next = now.addingTimeInterval(steps[min(e.misses, steps.count - 1)])
@@ -85,7 +85,7 @@ public struct UnplacedWindows: Equatable {
     /// Whether any of `unplaced` is due another scan: one no scan has looked at yet, or one whose
     /// wait is over.
     public func due(_ unplaced: Set<WindowID>, now: Date) -> Bool {
-        unplaced.contains { id in entries[id].map { $0.next <= now } ?? true }
+        unplaced.contains { id in entries[id].map { $0.next.timeIntervalSince(now) <= 0 } ?? true }
     }
 
     /// When the next one is due, for the background timer.

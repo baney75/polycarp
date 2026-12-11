@@ -38,7 +38,10 @@ public struct CrashLoopGuard: Equatable {
 
     /// The crashes that still count: within the window, and none dated after `now` (a clock set back).
     public func recent(_ crashes: [Date], now: Date) -> [Date] {
-        crashes.filter { $0 <= now && now.timeIntervalSince($0) < window }
+        crashes.filter {
+            let age = now.timeIntervalSince($0)
+            return age >= 0 && age < window
+        }
     }
 
     public func decide(_ crashes: [Date], now: Date) -> Decision {

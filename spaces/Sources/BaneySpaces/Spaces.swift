@@ -918,7 +918,7 @@ final class Spaces {
         // already set for later (a hung app's) gives way to the sooner one.
         let delay = Windows.retryDelay()
         let due = Date().addingTimeInterval(delay)
-        if let r = retry, r.due <= due.addingTimeInterval(0.05) { return }
+        if let r = retry, r.due.timeIntervalSince(due.addingTimeInterval(0.05)) <= 0 { return }
         retry?.work.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }

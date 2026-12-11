@@ -27,7 +27,7 @@ public enum BrowserShare {
             (self.peer, self.tab, until) = (peer, id, now.addingTimeInterval(wait))
         }
         public func takes(_ text: BrowserText, from peer: BrowserPeer, at now: Date = Date()) -> Bool {
-            peer == self.peer && text.tab == tab && now <= until
+            peer == self.peer && text.tab == tab && now.timeIntervalSince(until) <= 0
         }
     }
 

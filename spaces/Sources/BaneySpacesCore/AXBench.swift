@@ -46,7 +46,7 @@ public struct AXBench: Equatable, Sendable {
     /// Whether to leave the app alone now.
     public mutating func isBenched(_ pid: Int32, now: Date) -> Bool {
         guard let t = until[pid] else { return false }
-        if t <= now { until[pid] = nil; return false }
+        if t.timeIntervalSince(now) <= 0 { until[pid] = nil; return false }
         return true
     }
 

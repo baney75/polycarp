@@ -62,7 +62,7 @@ public enum LegacyHandover {
         quit()
         let deadline = now().addingTimeInterval(timeout)
         while isRunning() {
-            if now() >= deadline { return .exit(message: names.map(didNotQuit) ?? didNotQuit) }
+            if now().timeIntervalSince(deadline) >= 0 { return .exit(message: names.map(didNotQuit) ?? didNotQuit) }
             sleep(0.25)
         }
         return .carryOn

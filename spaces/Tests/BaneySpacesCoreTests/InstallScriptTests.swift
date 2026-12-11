@@ -53,6 +53,19 @@ final class InstallScriptTests: XCTestCase {
         XCTAssertTrue(install.contains("BANEYSPACES_FROM_SOURCE"))
     }
 
+    /// On macOS 27.2 (26B5091g), AXBench crashed at the exact end of its wait.
+    /// Check this test bundle's core even on systems where the weak imports resolve.
+    func testNeitherCoreNorThePackagedBinariesCanUseMissingDateComparisons() throws {
+        let check = Process()
+        check.executableURL = root.appendingPathComponent("scripts/check-date-imports.sh")
+        check.arguments = [try XCTUnwrap(Bundle(for: InstallScriptTests.self).executablePath)]
+        try check.run()
+        check.waitUntilExit()
+        XCTAssertEqual(check.terminationStatus, 0)
+        let bundle = try read("scripts/bundle.sh")
+        XCTAssertTrue(bundle.contains(#"scripts/check-date-imports.sh "$BIN" "$(dirname "$BIN")/baneyspaces-cli""#))
+    }
+
     func testBundleShShipsAndCallsTheInstallStep() throws {
         let bundle = try read("scripts/bundle.sh")
         XCTAssertTrue(bundle.contains(#"cp scripts/install-app.sh "$APP/Contents/Resources/install-app.sh""#))

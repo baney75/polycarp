@@ -13,8 +13,9 @@ public enum BrowserUpdate {
     /// A run that failed is not tried again before the next day: a build takes a minute of work.
     public static func due(last: Date?, now: Date, automatic: Bool) -> Bool {
         guard automatic else { return false }
-        guard let last, last <= now else { return true }
-        return now.timeIntervalSince(last) >= 23 * 3600
+        guard let last else { return true }
+        let elapsed = now.timeIntervalSince(last)
+        return elapsed < 0 || elapsed >= 23 * 3600
     }
 
     /// When the theme's icon asks for one more build (spec/themes.md, "The icons", rule 9). One run at a time. An ask made
