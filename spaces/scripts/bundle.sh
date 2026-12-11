@@ -29,6 +29,7 @@ ARCHS=(--arch arm64)
 if xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 && [ "${BANEYSPACES_ARM64_ONLY:-}" != 1 ]; then ARCHS+=(--arch x86_64); fi
 swift build -c release "${ARCHS[@]}"
 BIN=$(swift build -c release "${ARCHS[@]}" --show-bin-path)/BaneySpaces
+scripts/check-date-imports.sh "$BIN" "$(dirname "$BIN")/baneyspaces-cli"
 cp "$BIN" "$APP/Contents/MacOS/$EXECUTABLE"
 # The session engine's command, polycarp-spaces (baneyspaces and ghostdeck are links to it, made at install).
 # It lives in Resources, not MacOS, so it is never mistaken for the app's own executable.

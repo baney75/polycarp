@@ -35,7 +35,7 @@ public enum BrowserRelay {
         }
         defer { if app >= 0 { close(app) } }
         while true {
-            if app < 0, Date() >= nextTry {
+            if app < 0, nextTry.timeIntervalSinceNow <= 0 {
                 app = connect(path)
                 nextTry = Date().addingTimeInterval(retry)
                 // A browser that starts before the app hears so once, as it does when the app goes.

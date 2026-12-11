@@ -139,7 +139,7 @@ public enum MoveToApplications {
     public static func wait(until isGone: () -> Bool, limit: TimeInterval = waitForQuit, now: () -> Date = Date.init, pause: () -> Void) -> Bool {
         let deadline = now().addingTimeInterval(limit)
         while !isGone() {
-            if now() >= deadline { return false }
+            if now().timeIntervalSince(deadline) >= 0 { return false }
             pause()
         }
         return true
