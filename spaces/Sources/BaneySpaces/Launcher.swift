@@ -315,7 +315,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
         p.alphaValue = 1
         if takeKeys { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless(); watchClicksElsewhere() }
         p.displayIfNeeded()
-        if let field = model.field { p.makeFirstResponder(field) }
+        if takeKeys { p.focusSearch() }
     }
 
     private func place(_ p: LauncherPanel, on screen: NSScreen?) {
@@ -360,6 +360,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.delegate = self
+        p.setAccessibilityLabel("Polycarp Launcher")
         p.contentView = NSHostingView(rootView: LauncherView(model: model).environment(\.colorScheme, .dark))
         p.onKeys = { [weak self] in self?.model.toggleKeys() }
         return p
@@ -369,6 +370,25 @@ final class LauncherController: NSObject, NSWindowDelegate {
 /// Takes the keyboard without bringing BaneySpaces forward, so the app you were in stays in front.
 final class LauncherPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// A link may show the panel without giving it the keyboard. Never take it from another app.
+    func focusSearch() {
+        guard isKeyWindow, isVisible, let field = initialFirstResponder as? LauncherSearchField,
+              field.window === self, field.currentEditor() == nil else { return }
+        makeFirstResponder(field)
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        focusSearch()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // SwiftUI can replace the field after the panel opened. Repair focus before AppKit
+        // dispatches the original key, retaining dead keys, marked text and shortcuts.
+        if event.type == .keyDown { focusSearch() }
+        super.sendEvent(event)
+    }
+
     /// ⌘K: every shortcut, and ⌘K again goes back.
     var onKeys: (() -> Void)?
 
@@ -392,7 +412,7 @@ struct LauncherItem: Identifiable {
         case image(NSImage)
         case remote(URL?)
     }
-    enum State: Equatable { case idle, working, failed }
+    typealias State = LauncherTarget.State
 
     let id: String
     var section: String
@@ -410,6 +430,10 @@ struct LauncherItem: Identifiable {
     /// ⌘↩ does this instead, when set (a person's second action), named in the footer.
     var alternate: (() -> Void)?
     var alternateTitle = ""
+
+    var target: LauncherTarget {
+        LauncherTarget(id: id, section: section, title: title, subtitle: subtitle, badge: badge, workspaces: workspaces, state: state)
+    }
 }
 
 final class LauncherModel: ObservableObject {
@@ -694,8 +718,9 @@ final class LauncherModel: ObservableObject {
     }
 
     func run(_ item: LauncherItem) {
-        if let i = items.firstIndex(where: { $0.id == item.id }) { selected = i }
-        item.run()
+        guard let i = item.target.resolve(in: items.lazy.map(\.target)) else { return }
+        selected = i
+        items[i].run()
     }
 
     /// Tab: into the selected menu, or complete "Install …" from the search.
@@ -2184,6 +2209,9 @@ struct LauncherView: View {
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .background(Capsule().fill(Chrome.accent.opacity(0.85)))
                 .onTapGesture { model.back() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { model.back() }
                 .accessibilityLabel("\(model.scope.title) menu. Press Delete to go back.")
             }
             SearchField(model: model, placeholder: model.scope.placeholder, style: field)
@@ -2255,7 +2283,9 @@ struct LauncherView: View {
         .modifier(D.part(c.box))
         .contentShape(Rectangle())
         .onTapGesture { model.run(item) }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.target.label)
+        .accessibilityAction { model.run(item) }
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -2322,6 +2352,15 @@ struct LauncherView: View {
     }
 }
 
+private final class LauncherSearchField: NSTextField {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let panel = window as? LauncherPanel else { return }
+        panel.initialFirstResponder = self
+        panel.focusSearch()
+    }
+}
+
 /// The search box: an AppKit field, so arrow keys, Return, Tab and Esc steer the list.
 private struct SearchField: NSViewRepresentable {
     @ObservedObject var model: LauncherModel
@@ -2334,12 +2373,13 @@ private struct SearchField: NSViewRepresentable {
     private var faint: NSColor { style.color.map { $0.nsColor.withAlphaComponent(CGFloat($0.alpha) * 0.35) } ?? Chrome.nsWash(0.35) }
 
     func makeNSView(context: Context) -> NSTextField {
-        let f = NSTextField()
+        let f = LauncherSearchField()
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
         f.font = font
         f.textColor = ink
+        f.setAccessibilityIdentifier("launcher.search")
         f.delegate = context.coordinator
         f.cell?.lineBreakMode = .byTruncatingTail
         model.field = f
@@ -2347,6 +2387,7 @@ private struct SearchField: NSViewRepresentable {
     }
 
     func updateNSView(_ f: NSTextField, context: Context) {
+        f.setAccessibilityLabel(model.scope == .root ? "Search Polycarp" : "Search: \(model.scope.title)")
         f.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
             .foregroundColor: faint, .font: font,
         ])
