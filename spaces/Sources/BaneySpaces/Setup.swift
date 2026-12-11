@@ -20,11 +20,15 @@ final class SetupModel: ObservableObject {
     var onPauseKeys: ((Bool) -> Void)?
     @Published var cmdTab = MissionControlKeys.cmdTabMode
     var onCmdTabChange: ((CmdTabMode) -> Void)?
-    /// Whether Claude Code and Grok report to BaneySpaces; the launcher's agent rows need it.
-    enum HookState { case on, off, noClaudeCode, unreadable }
-    var hooksInstalled: () -> HookState = { .on }
+    var recentReports: () -> [String] = { [] }
+    @Published var reportingAgents: [String] = []
+    enum HookState { case configured, missing, unreadable }
+    var hooksInstalled: () -> HookState = { .missing }
     var onInstallHooks: (() -> Void)?
-    @Published var hooks: HookState = .on
+    @Published var hooks: HookState = .missing
+    @Published var showHookSetup = false {
+        didSet { if showHookSetup { hooks = hooksInstalled() } }
+    }
     @Published var tab: SettingsTab = .general {
         // The app list changes while the window is open; it's read when you look at it.
         didSet {
@@ -32,6 +36,7 @@ final class SetupModel: ObservableObject {
             // is shut: `show` picks the pane before it opens, and the offscreen harness has no window.
             let clock = windowVisible() && tab != oldValue ? OpenClock("settings-" + tab.slug) : nil
             defer { clock?.shown() }
+            if tab == .agents { reloadReports() }
             if tab == .automation { reloadParked() }
         }
     }
@@ -242,7 +247,7 @@ final class SetupModel: ObservableObject {
         put(\.desktops, Desktops.count)
         put(\.viewerKeysFailed, trusted && viewerKeys && !viewerKeysActive())
         put(\.missionControlFailed, trusted && viewerKeys ? missionControlProblem() : nil)
-        put(\.hooks, hooksInstalled())
+        if tab == .agents { reloadReports() }
         put(\.update, updateInfo())
         put(\.finished, finishedRows())
         put(\.started, isStarted())
@@ -347,6 +352,11 @@ final class SetupModel: ObservableObject {
     func setCmdTab(_ mode: CmdTabMode) {
         cmdTab = mode
         onCmdTabChange?(mode)
+    }
+
+    private func reloadReports() {
+        put(\.reportingAgents, recentReports())
+        if showHookSetup { put(\.hooks, hooksInstalled()) }
     }
 
     func installHooks() {
@@ -641,20 +651,27 @@ struct SetupView: View {
                 Toggle("Let agents see my tabs", isOn: binding({ UserDefaults.standard.bool(forKey: BrowserAgents.key) }, { UserDefaults.standard.set($0, forKey: BrowserAgents.key); model.objectWillChange.send() })).labelsHidden()
             }
         }
-        SettingsGroup("Agent hooks") {
-            switch model.hooks {
-            case .noClaudeCode:
-                SettingsRow("Claude Code isn't set up on this Mac", help: "Once it is, install the hooks here.") {
-                    Button("Install Hooks", action: model.installHooks)
+        SettingsGroup("Agent activity") {
+            SettingsRow(model.reportingAgents.isEmpty ? "No recent reports" : model.reportingAgents.joined(separator: ", "),
+                        help: "Open sessions that sent an update in the last \(Int(AgentSessions.stale / 60)) minutes.") {
+                EmptyView()
+            }
+            SettingsBlock {
+                DisclosureGroup("Optional hook setup", isExpanded: $model.showHookSetup) {
+                    switch model.hooks {
+                    case .configured:
+                        Text("Polycarp found hooks in Claude Code settings.").frame(maxWidth: .infinity, alignment: .leading)
+                    case .unreadable:
+                        Text("Polycarp couldn’t read the Claude Code settings. No changes were made.")
+                    case .missing:
+                        HStack {
+                            Text("Add hooks to Claude Code and to Grok if Grok is installed.")
+                            Spacer()
+                            Button("Install Hooks", action: model.installHooks)
+                        }
+                    }
                 }
-            case .unreadable:
-                SettingsNote("~/.claude/settings.json isn't valid JSON, so Polycarp leaves it alone. Fix it, then come back here.", tone: .urgent)
-            case .on:
-                SettingsRow("Claude Code and Grok report to Polycarp") { SettingsStatusLabel(text: "On") }
-            case .off:
-                SettingsRow("Let Claude Code and Grok report to Polycarp", help: "They say when they start, finish, ask or hit an error.") {
-                    Button("Install Hooks", action: model.installHooks)
-                }
+                .font(Chrome.font(12))
             }
         }
     }

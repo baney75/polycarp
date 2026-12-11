@@ -154,6 +154,24 @@ public struct AgentSessions: Equatable, Sendable {
         lastShared[key] = nil; prompted[key] = nil; promptUsed[key] = nil
     }
 
+    /// Recent reports from open sessions. A sender can supply arbitrary text in --agent,
+    /// so display known names only. Shell notifications are not agent reports.
+    public func reportingAgents(now: Double) -> [String] {
+        var names = Set<String>()
+        for event in sessions.values where (0..<Self.stale).contains(now - event.at) {
+            switch event.agent.lowercased() {
+            case "notify": continue
+            case "codex": names.insert("Codex")
+            case "grok": names.insert("Grok")
+            case "claude": names.insert("Claude Code")
+            case "gemini": names.insert("Gemini")
+            case "localstudio", "local-studio", "local studio": names.insert("Local Studio")
+            default: names.insert("Other agent")
+            }
+        }
+        return names.sorted()
+    }
+
     /// Forgets sessions silent for longer than `maxAge` seconds (an agent killed without SessionEnd).
     /// Whether it forgot any.
     @discardableResult
