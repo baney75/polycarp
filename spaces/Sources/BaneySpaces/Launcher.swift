@@ -412,7 +412,7 @@ struct LauncherItem: Identifiable {
         case image(NSImage)
         case remote(URL?)
     }
-    enum State: Equatable { case idle, working, failed }
+    typealias State = LauncherTarget.State
 
     let id: String
     var section: String
@@ -432,7 +432,7 @@ struct LauncherItem: Identifiable {
     var alternateTitle = ""
 
     var target: LauncherTarget {
-        LauncherTarget(id: id, section: section, title: title, subtitle: subtitle, badge: badge, workspaces: workspaces)
+        LauncherTarget(id: id, section: section, title: title, subtitle: subtitle, badge: badge, workspaces: workspaces, state: state)
     }
 }
 

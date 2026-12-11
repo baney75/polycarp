@@ -1,6 +1,8 @@
 /// Match the result the person saw, even if a refresh reordered the list.
 /// IDs can contain paths and URLs. Keep them out of the spoken label.
 public struct LauncherTarget: Equatable {
+    public enum State { case idle, working, failed }
+    public let state: State
     public let id: String
     public let section: String
     public let title: String
@@ -8,7 +10,8 @@ public struct LauncherTarget: Equatable {
     public let badge: String
     public let workspaces: [Int]
 
-    public init(id: String, section: String, title: String, subtitle: String, badge: String, workspaces: [Int]) {
+    public init(id: String, section: String, title: String, subtitle: String, badge: String, workspaces: [Int], state: State = .idle) {
+        self.state = state
         self.id = id
         self.section = section
         self.title = title
@@ -25,7 +28,7 @@ public struct LauncherTarget: Equatable {
 
     /// Never run a captured closure after its row disappeared or changed meaning.
     public func resolve<C: Collection>(in rows: C) -> C.Index? where C.Element == LauncherTarget {
-        guard let i = rows.firstIndex(where: { $0.id == id }), rows[i] == self,
+        guard let i = rows.firstIndex(where: { $0.id == id }), rows[i].id.utf8.elementsEqual(id.utf8), rows[i] == self,
               !rows[rows.index(after: i)...].contains(where: { $0.id == id }) else { return nil }
         return i
     }

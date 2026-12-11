@@ -30,7 +30,7 @@ func attach() -> NSTextField {
 let first = attach()
 precondition(first.currentEditor() == nil, "a background open took the keyboard")
 panel.keyForTest = true
-panel.focusSearch()
+panel.becomeKey()
 precondition(first.currentEditor() != nil, "the first search field never received focus")
 first.removeFromSuperview()
 let second = attach()

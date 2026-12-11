@@ -35,6 +35,13 @@ extension LauncherAccessTests {
         XCTAssertNil(a.resolve(in: [target("a", "Preview", [3])]))
         XCTAssertNil(a.resolve(in: [target("a", "Changed", [1])]))
         XCTAssertNil(a.resolve(in: [a, b, a]))
+        for state in [LauncherTarget.State.working, .failed] {
+            let changed = LauncherTarget(id: "a", section: "Apps", title: "Preview", subtitle: "",
+                                         badge: "⇥", workspaces: [1], state: state)
+            XCTAssertNil(a.resolve(in: [changed]))
+        }
+        let url = target("url:café", "Site", [])
+        XCTAssertNil(url.resolve(in: [target("url:cafe\u{0301}", "Site", [])]))
     }
 }
 
