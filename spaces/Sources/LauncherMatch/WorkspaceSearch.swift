@@ -3,7 +3,7 @@ import Foundation
 /// Search the last window scan, with one result per workspace. Match each app with
 /// its own title so a word from a different window cannot complete the query.
 public struct WorkspaceSearch {
-    public struct Window {
+    public struct Window: Equatable {
         let app: String
         let title: String
 
@@ -19,10 +19,12 @@ public struct WorkspaceSearch {
     }
 
     private struct Workspace {
+        let windows: [Window]
         let summary: Result
         let names: [(key: Match.Name, subtitle: String)]
 
         init(number: Int, windows: [Window]) {
+            self.windows = windows
             var apps = [String](), grouped = [String: [Window]]()
             for window in windows {
                 if grouped[window.app] == nil { apps.append(window.app) }
@@ -56,10 +58,25 @@ public struct WorkspaceSearch {
         }
     }
 
-    private let workspaces: [Workspace]
+    private var workspaces: [Workspace]
 
-    public init(range: ClosedRange<Int>, windowsOn: (Int) -> [Window]) {
+    public init(range: ClosedRange<Int>, windowsOn: (Int) -> [Window] = { _ in [] }) {
         workspaces = range.map { Workspace(number: $0, windows: windowsOn($0)) }
+    }
+
+    /// A scan can replace only a title. Prepare keys again only for workspaces whose contents changed.
+    @discardableResult
+    public mutating func update(windowsOn: (Int) -> [Window]) -> Bool {
+        var changed = false
+        for i in workspaces.indices {
+            let number = workspaces[i].summary.number
+            let windows = windowsOn(number)
+            if workspaces[i].windows != windows {
+                workspaces[i] = Workspace(number: number, windows: windows)
+                changed = true
+            }
+        }
+        return changed
     }
 
     /// Only a separate "ws " at the start narrows the main launcher.

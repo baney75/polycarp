@@ -299,6 +299,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     func rowsChanged() { if isShown { model.rowsChanged() } }
+    func workspacesChanged() { if isShown { model.rowsChanged(workspacesOnly: true) } }
 
     /// `takeKeys: false` (opened by a link) shows it without taking the keyboard, so typing meant
     /// for another app never lands in it; a click on it takes the keyboard.
@@ -500,8 +501,8 @@ final class LauncherModel: ObservableObject {
     /// Every app, with its search key folded once, so a keystroke scores names without folding them again.
     private var apps: [AppEntry] = []
     private var running: [String: [Int]] = [:]
-    /// Only built for a workspace search. A fresh scan can change titles without moving any app.
-    private var workspaceSearch: WorkspaceSearch?
+    /// Prepared on open and on window changes, never by a keystroke.
+    private var workspaceSearch = WorkspaceSearch(range: Workspaces.range)
     /// Running apps by bundle path, so rows don't walk them on every keystroke: the last read's when the launcher opens, and
     /// a new read's a moment later (`catchUp`).
     private var runningPids: [String: pid_t] = [:]
@@ -578,7 +579,7 @@ final class LauncherModel: ObservableObject {
 
     func prepare(scope: Scope) {
         actions.willShow()
-        workspaceSearch = nil
+        workspaceSearch.update(windowsOn: actions.workspaceWindows)
         self.scope = scope
         query = ""
         field?.stringValue = ""
@@ -625,8 +626,8 @@ final class LauncherModel: ObservableObject {
     /// Takes where the running apps are now; whether that changed.
     private func catchUp() -> Bool {
         let on = actions.workspacesByApp(), pids = RunningApps.byPath
-        guard on != running || pids != runningPids || workspaceSearch != nil else { return false }
-        workspaceSearch = nil
+        let changed = workspaceSearch.update(windowsOn: actions.workspaceWindows)
+        guard changed || on != running || pids != runningPids else { return false }
         running = on
         runningPids = pids
         return true
@@ -798,8 +799,11 @@ final class LauncherModel: ObservableObject {
         if selected >= items.count { selected = max(0, items.count - 1) }
     }
 
-    /// The session rows changed while the launcher is open.
-    func rowsChanged() { rebuildKeepingSelection() }
+    /// Title changes arrive through Spaces even after the launcher's open callbacks finish.
+    func rowsChanged(workspacesOnly: Bool = false) {
+        let changed = workspaceSearch.update(windowsOn: actions.workspaceWindows)
+        if !workspacesOnly || changed { rebuildKeepingSelection() }
+    }
 
     // MARK: Providers
 
@@ -1260,9 +1264,7 @@ final class LauncherModel: ObservableObject {
 
     /// An explicit workspace query never opens an app, file or web result by mistake.
     private func workspaceMatches(_ words: String) -> [LauncherItem] {
-        let index = workspaceSearch ?? WorkspaceSearch(range: Workspaces.range, windowsOn: actions.workspaceWindows)
-        workspaceSearch = index
-        return index.search(words).map { workspaceItem($0.number, subtitle: $0.subtitle) }
+        workspaceSearch.search(words).map { workspaceItem($0.number, subtitle: $0.subtitle) }
     }
 
     /// Keep ordinary root searches narrow. Only explicit workspace searches match window titles.

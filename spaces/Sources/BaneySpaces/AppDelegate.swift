@@ -582,6 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.updateIcon()
             self.topBar.workspacesChanged()
+            if self.launcherBuilt { self.launcher.workspacesChanged() }
             self.switcher.titlesChanged()
             self.tiling.drawStrips()
             self.tiling.lookSoon(0.02)

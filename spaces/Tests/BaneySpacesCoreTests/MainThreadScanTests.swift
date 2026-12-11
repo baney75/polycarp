@@ -54,6 +54,34 @@ final class MainThreadScanTests: XCTestCase {
                                                                  "func backgroundApps()", "func rememberFocus()"])
     }
 
+    func testLauncherRefreshesWorkspaceResultsWhenOnlyTheWindowTitleChanges() throws {
+        let delegate = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
+        let change = try XCTUnwrap(SourceText.block(after: "spaces.onChange =", in: delegate))
+        XCTAssertTrue(change.contains("launcher.workspacesChanged()"))
+        let launcher = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
+        let refresh = try XCTUnwrap(SourceText.block(after: "func workspacesChanged()", in: launcher))
+        XCTAssertTrue(refresh.contains("isShown") && refresh.contains("model.rowsChanged(workspacesOnly: true)"))
+        let rows = try XCTUnwrap(SourceText.block(after: "func rowsChanged(workspacesOnly:", in: launcher))
+        XCTAssertTrue(rows.contains("workspaceSearch.update") && rows.contains("rebuildKeepingSelection()"))
+        let open = try XCTUnwrap(SourceText.block(after: "func prepare(scope: Scope)", in: launcher))
+        XCTAssertTrue(open.contains("workspaceSearch.update"))
+        let match = try XCTUnwrap(SourceText.block(after: "private func workspaceMatches(", in: launcher))
+        XCTAssertFalse(match.contains("actions.workspaceWindows"), "Preparing titles on a keystroke blocks its results")
+    }
+
+    func testExplicitWorkspaceSearchBypassesWebAndSpotlightAndSwitchesOnReturn() throws {
+        let launcher = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
+        let rebuild = try XCTUnwrap(SourceText.block(after: "private func rebuild()", in: launcher))
+        XCTAssertTrue(rebuild.contains("if workspaceWords == nil, scope == .root || scope == .web, let web = webItems(q)"))
+        let explicit = try XCTUnwrap(SourceText.block(after: "else if let workspaceWords", in: rebuild))
+        XCTAssertEqual(explicit.filter { !$0.isWhitespace }, "{out=workspaceMatches(workspaceWords)}")
+        XCTAssertTrue(rebuild.contains("case .workspaces: out = workspaceMatches(WorkspaceSearch.shortcut(q) ?? q)"))
+        let files = try XCTUnwrap(SourceText.block(after: "private func searchFiles()", in: launcher))
+        XCTAssertTrue(files.contains("scope == .root && WorkspaceSearch.shortcut(query) == nil"))
+        let row = try XCTUnwrap(SourceText.block(after: "private func workspaceItem(", in: launcher))
+        XCTAssertTrue(row.contains("actions.switchTo(n)"))
+    }
+
     func testTheLauncherAndItsSearchAskNoAppOnMain() throws {
         try assertAsksNoApp("Sources/BaneySpaces/Launcher.swift", [
             "func prepare(scope: Scope)", "private func rebuild()", "private func appItems(", "private func appItem(",
