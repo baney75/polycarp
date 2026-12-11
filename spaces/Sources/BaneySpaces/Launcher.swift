@@ -1,6 +1,7 @@
 import AppKit
 import BaneySpacesCore
 import Carbon.HIToolbox
+import LauncherMatch
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -212,6 +213,7 @@ struct LauncherActions {
     var canOpenWindow: (pid_t, @escaping (Bool) -> Void) -> Void = { _, done in done(false) }
     var current: () -> Int = { 1 }
     var switchTo: (Int) -> Void = { _ in }
+    var workspaceWindows: (Int) -> [WorkspaceSearch.Window] = { _ in [] }
     var appsOn: (Int) -> [String] = { _ in [] }
     /// Workspaces each running app (by bundle path) has windows on, as Polycarp last knew them: it reads nothing.
     var workspacesByApp: () -> [String: [Int]] = { [:] }
@@ -297,6 +299,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     func rowsChanged() { if isShown { model.rowsChanged() } }
+    func workspacesChanged() { if isShown { model.rowsChanged(workspacesOnly: true) } }
 
     /// `takeKeys: false` (opened by a link) shows it without taking the keyboard, so typing meant
     /// for another app never lands in it; a click on it takes the keyboard.
@@ -451,7 +454,7 @@ final class LauncherModel: ObservableObject {
             case .remove: "Uninstall apps Homebrew installed"
             case .update: "Homebrew apps, macOS and Polycarp"
             case .system: "Lock, sleep, restart, dark mode and more"
-            case .workspaces: "Go to any of the nine"
+            case .workspaces: "Type ws and an app, window title or number"
             case .keys: "Every Polycarp shortcut and where it works (⌘K)"
             }
         }
@@ -461,6 +464,7 @@ final class LauncherModel: ObservableObject {
             case .files: "Search files and folders by name"
             case .web: "Search the web, or !bang, or ? to ask"
             case .install: "Search for an app to install"
+            case .workspaces: "Search by app, window title or number"
             case .keys: "Search shortcuts: workspace, terminal, ⌘1"
             default: "Search \(title.lowercased())"
             }
@@ -497,6 +501,8 @@ final class LauncherModel: ObservableObject {
     /// Every app, with its search key folded once, so a keystroke scores names without folding them again.
     private var apps: [AppEntry] = []
     private var running: [String: [Int]] = [:]
+    /// Prepared on open and on window changes, never by a keystroke.
+    private var workspaceSearch = WorkspaceSearch(range: Workspaces.range)
     /// Running apps by bundle path, so rows don't walk them on every keystroke: the last read's when the launcher opens, and
     /// a new read's a moment later (`catchUp`).
     private var runningPids: [String: pid_t] = [:]
@@ -573,6 +579,7 @@ final class LauncherModel: ObservableObject {
 
     func prepare(scope: Scope) {
         actions.willShow()
+        workspaceSearch.update(windowsOn: actions.workspaceWindows)
         self.scope = scope
         query = ""
         field?.stringValue = ""
@@ -619,7 +626,8 @@ final class LauncherModel: ObservableObject {
     /// Takes where the running apps are now; whether that changed.
     private func catchUp() -> Bool {
         let on = actions.workspacesByApp(), pids = RunningApps.byPath
-        guard on != running || pids != runningPids else { return false }
+        let changed = workspaceSearch.update(windowsOn: actions.workspaceWindows)
+        guard changed || on != running || pids != runningPids else { return false }
         running = on
         runningPids = pids
         return true
@@ -704,8 +712,9 @@ final class LauncherModel: ObservableObject {
         let q = query
         var out: [LauncherItem] = []
         restingListed = []
-        // A bang or a question takes over the list, wherever you are: it's clearly for the web.
-        if scope == .root || scope == .web, let web = webItems(q) {
+        // A window title can itself contain a bang. Keep a workspace search local.
+        let workspaceWords = scope == .root ? WorkspaceSearch.shortcut(q) : nil
+        if workspaceWords == nil, scope == .root || scope == .web, let web = webItems(q) {
             items = web
             if selected >= items.count { selected = max(0, items.count - 1) }
             return
@@ -718,6 +727,8 @@ final class LauncherModel: ObservableObject {
                 out += recentApps()
                 out += restingItems("")
                 out += menuItems()
+            } else if let workspaceWords {
+                out = workspaceMatches(workspaceWords)
             } else if RoomsProvider.shared.filter(q) != nil {
                 // "room:know tax": the room, then the files in it, and nothing else, since the filter says it's files.
                 out += RoomsProvider.shared.results(for: q).map(providedItem)
@@ -781,15 +792,18 @@ final class LauncherModel: ObservableObject {
         case .remove: out = removeItems(q)
         case .update: out = updateItems().filter { q.isEmpty || Fuzzy.score(q, $0.title) != nil }
         case .system: out = commandItems(q)
-        case .workspaces: out = workspaceItems(q, all: true)
+        case .workspaces: out = workspaceMatches(WorkspaceSearch.shortcut(q) ?? q)
         case .keys: out = keyItems(q)
         }
         items = out
         if selected >= items.count { selected = max(0, items.count - 1) }
     }
 
-    /// The session rows changed while the launcher is open.
-    func rowsChanged() { rebuildKeepingSelection() }
+    /// Title changes arrive through Spaces even after the launcher's open callbacks finish.
+    func rowsChanged(workspacesOnly: Bool = false) {
+        let changed = workspaceSearch.update(windowsOn: actions.workspaceWindows)
+        if !workspacesOnly || changed { rebuildKeepingSelection() }
+    }
 
     // MARK: Providers
 
@@ -1248,21 +1262,24 @@ final class LauncherModel: ObservableObject {
         }
     }
 
-    private func workspaceItems(_ q: String, all: Bool = false) -> [LauncherItem] {
+    /// An explicit workspace query never opens an app, file or web result by mistake.
+    private func workspaceMatches(_ words: String) -> [LauncherItem] {
+        workspaceSearch.search(words).map { workspaceItem($0.number, subtitle: $0.subtitle) }
+    }
+
+    /// Keep ordinary root searches narrow. Only explicit workspace searches match window titles.
+    private func workspaceItems(_ q: String) -> [LauncherItem] {
         Workspaces.range.compactMap { n in
             let apps = actions.appsOn(n)
-            let title = "Workspace \(n)"
-            let text = "\(title) \(apps.joined(separator: " "))"
-            if !q.isEmpty {
-                // "3" or "ws 3" goes straight there; names find the workspace an app is on.
-                let digitMatch = q.trimmingCharacters(in: .whitespaces) == String(n)
-                if !digitMatch && Fuzzy.score(q, title) == nil && !apps.contains(where: { Fuzzy.score(q, $0).map { $0 >= 500 } ?? false }) { return nil }
-            } else if !all { return nil }
-            _ = text
-            return LauncherItem(id: "ws:\(n)", section: "Workspaces", title: title,
-                                subtitle: apps.isEmpty ? "Empty" : apps.joined(separator: ", "), icon: .symbol("\(n).square"),
-                                run: { [weak self] in self?.close(); self?.actions.switchTo(n) })
+            guard Fuzzy.score(q, "Workspace \(n)") != nil || apps.contains(where: { (Fuzzy.score(q, $0) ?? 0) >= 500 }) else { return nil }
+            return workspaceItem(n, subtitle: apps.isEmpty ? "Empty" : apps.joined(separator: ", "))
         }
+    }
+
+    private func workspaceItem(_ n: Int, subtitle: String) -> LauncherItem {
+        LauncherItem(id: "ws:\(n)", section: "Workspaces", title: "Workspace \(n)",
+                     subtitle: subtitle, icon: .symbol("\(n).square"),
+                     run: { [weak self] in self?.close(); self?.actions.switchTo(n) })
     }
 
     /// Every shortcut from the keymap, grouped as the sheet groups them, the keys at the right in the modifier the
@@ -1596,7 +1613,8 @@ final class LauncherModel: ObservableObject {
         fileWork?.cancel()
         fileSearches += 1
         let q = query.trimmingCharacters(in: .whitespaces)
-        let forFiles = scope == .files || scope == .root && !q.hasPrefix("!") && !q.hasPrefix("?") && Bangs.parse(q) == nil
+        let forFiles = scope == .files || scope == .root && WorkspaceSearch.shortcut(query) == nil
+            && !q.hasPrefix("!") && !q.hasPrefix("?") && Bangs.parse(q) == nil
         // "room:know tax" looks for "tax" in 3 Know only, and shows more than the main search's five.
         let filter = RoomsProvider.shared.filter(q)
         let words = filter?.words ?? q

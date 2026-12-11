@@ -186,6 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         a.current = { [weak self] in self?.spaces.model.current ?? 1 }
         a.switchTo = { [weak self] n in self?.run { $0.switchTo(n) } }
+        a.workspaceWindows = { [weak self] n in
+            guard let self, self.started else { return [] }
+            return self.spaces.entries(on: n).map { .init(app: $0.app, title: WindowTitle.clean($0.title, app: $0.app)) }
+        }
         a.appsOn = { [weak self] n in self?.spaces.apps(on: n) ?? [] }
         a.workspacesByApp = { [weak self] in
             guard let self, self.started else { return [:] }
@@ -578,6 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.updateIcon()
             self.topBar.workspacesChanged()
+            if self.launcherBuilt { self.launcher.workspacesChanged() }
             self.switcher.titlesChanged()
             self.tiling.drawStrips()
             self.tiling.lookSoon(0.02)

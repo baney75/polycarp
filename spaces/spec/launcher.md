@@ -111,3 +111,16 @@ worked out) whenever the list changes, never per keystroke. The budget for scori
 Each keystroke logs `launcher key->paint=<ms> results=<n>` to `timing.log`: from the key event to the
 end of the frame that draws its list, and the number of rows. The query text, titles and names are
 never logged.
+
+### R-L15 Find a workspace by its contents
+In the main launcher, a leading `ws` followed by whitespace searches only workspaces. The
+Workspaces menu uses the same search without needing the prefix. An empty search lists every
+workspace in number order. A workspace number alone or after "Workspace" picks just that
+workspace, even if another app or window has the same number in its name.
+
+Match the remaining words against each workspace's name, each app on it, each window title
+and each app paired with its own window title, using R-L1 through R-L6. Show each matching
+workspace once, best score first with ties by workspace number. If a window title wins,
+show its app and title. An app match shows one of its titles and a count of other windows
+when available. Otherwise list the distinct apps or "Empty". Use the last window scan
+without asking apps for titles as the person types. Return switches to the workspace.
