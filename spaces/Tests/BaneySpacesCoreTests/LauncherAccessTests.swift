@@ -20,7 +20,7 @@ final class LauncherAccessTests: XCTestCase {
 
 extension LauncherAccessTests {
     private func target(_ id: String, _ title: String, _ places: [Int]) -> LauncherTarget {
-        LauncherTarget(id: id, section: "Apps", title: title, subtitle: "", badge: "⇥", workspaces: places)
+        LauncherTarget(id: id, section: "Apps", title: title, subtitle: "", badge: "⇥", workspaces: places, state: .idle)
     }
 
     func testSpokenLabelKeepsWorkspaceNumbersAndOmitsInternalIDs() {
@@ -39,6 +39,7 @@ extension LauncherAccessTests {
             let changed = LauncherTarget(id: "a", section: "Apps", title: "Preview", subtitle: "",
                                          badge: "⇥", workspaces: [1], state: state)
             XCTAssertNil(a.resolve(in: [changed]))
+            XCTAssertTrue(changed.label.contains(state == .working ? "In progress" : "Failed"))
         }
         let url = target("url:café", "Site", [])
         XCTAssertNil(url.resolve(in: [target("url:cafe\u{0301}", "Site", [])]))

@@ -10,7 +10,7 @@ public struct LauncherTarget: Equatable {
     public let badge: String
     public let workspaces: [Int]
 
-    public init(id: String, section: String, title: String, subtitle: String, badge: String, workspaces: [Int], state: State = .idle) {
+    public init(id: String, section: String, title: String, subtitle: String, badge: String, workspaces: [Int], state: State) {
         self.state = state
         self.id = id
         self.section = section
@@ -22,7 +22,13 @@ public struct LauncherTarget: Equatable {
 
     public var label: String {
         let places = workspaces.map { "Workspace \($0)" }
-        return ([title, subtitle, section] + places + [badge == "⇥" ? "" : badge])
+        let status = switch state {
+        case .idle: ""
+        case .working: "In progress"
+        case .failed: "Failed"
+        }
+        let detail = badge == "⇥" ? "" : badge
+        return ([title, subtitle, section] + places + [detail, detail == status ? "" : status])
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
