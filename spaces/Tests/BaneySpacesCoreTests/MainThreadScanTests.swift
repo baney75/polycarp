@@ -60,6 +60,9 @@ final class MainThreadScanTests: XCTestCase {
             "private func opensHere(", "private func open(_ a: AppEntry)",
         ])
         let d = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
+        let windows = try XCTUnwrap(SourceText.block(after: "a.workspaceWindows =", in: d))
+        XCTAssertTrue(windows.contains("spaces.entries(on: n)"))
+        for call in asksAnApp { XCTAssertFalse(windows.contains(call), "workspaceWindows calls \(call)") }
         let byApp = try XCTUnwrap(SourceText.block(after: "a.workspacesByApp =", in: d))
         for call in asksAnApp { XCTAssertFalse(byApp.contains(call), "workspacesByApp calls \(call)") }
         let open = try XCTUnwrap(SourceText.block(after: "a.openWindowHere =", in: d))

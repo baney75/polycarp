@@ -191,6 +191,9 @@ Spotlight. Turning that off gives ⌘Space back to Spotlight, and so does quitti
 
 - **Type** to search apps, files, commands and workspaces at once. An app that's already open
   takes you to the workspace it's on.
+- **Find a workspace.** Press **⌃⌘K** and type `ws invoice` to see which workspace has that
+  document open. Add an app name to narrow it down, as in `ws Preview invoice`. Return switches
+  to the workspace. Type `ws ` with a space to see all nine, or `ws 3` to go straight to the third.
 - **Running, no window.** With nothing typed, apps that are running with no window on any
   workspace (hidden, only minimized windows, or none at all) are listed after the recent apps.
   Return brings one forward on the workspace you're on; **⌘Return** quits it. Typing narrows them

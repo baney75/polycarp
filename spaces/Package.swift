@@ -43,7 +43,7 @@ let package = Package(
         // The menu bar app: hotkeys, Accessibility and moving real windows.
         .executableTarget(
             name: "BaneySpaces",
-            dependencies: ["BaneySpacesCore"] + (terminal ? ["CGhostty"] : []),
+            dependencies: ["BaneySpacesCore", "LauncherMatch"] + (terminal ? ["CGhostty"] : []),
             swiftSettings: terminal ? [.define("POLYCARP_TERMINAL")] : [],
             linkerSettings: terminal
                 ? [.unsafeFlags(["-L\(ghosttyLib)", "-lghostty", "-lc++"])]
