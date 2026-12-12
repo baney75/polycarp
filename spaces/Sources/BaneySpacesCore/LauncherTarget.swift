@@ -39,3 +39,44 @@ public struct LauncherTarget: Equatable {
         return i
     }
 }
+
+/// A cold search may acquire an app before its provisional web or file result.
+/// Match the original row or the newly indexed app, never a different fallback.
+public struct LauncherReturn {
+    public final class Ticket {
+        fileprivate let target: LauncherTarget?
+        fileprivate var reveal: Bool
+        fileprivate init(_ target: LauncherTarget?, reveal: Bool) {
+            self.target = target
+            self.reveal = reveal
+        }
+    }
+
+    private var pending: Ticket?
+    public init() {}
+
+    /// Repeated presses keep the first deadline and the latest modifier.
+    public mutating func schedule(_ target: LauncherTarget?, reveal: Bool) -> Ticket? {
+        if let pending {
+            pending.reveal = reveal
+            return nil
+        }
+        let ticket = Ticket(target, reveal: reveal)
+        pending = ticket
+        return ticket
+    }
+
+    public mutating func cancel() { pending = nil }
+
+    /// The scan and its timeout race for a single action. Old timeouts cannot
+    /// cancel a new ticket, even when the user types the same query again.
+    public mutating func take<C: Collection>(from rows: C, timeout: Ticket? = nil) -> Bool?
+        where C.Element == LauncherTarget {
+        guard let ticket = pending, timeout == nil || ticket === timeout else { return nil }
+        pending = nil
+        guard let first = rows.first else { return nil }
+        let appArrived = first.id.hasPrefix("app:") && ticket.target?.id.hasPrefix("app:") != true
+        let wanted = appArrived ? first : ticket.target
+        return wanted?.resolve(in: rows) == rows.startIndex ? ticket.reveal : nil
+    }
+}

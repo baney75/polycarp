@@ -251,13 +251,18 @@ final class MainThreadScanTests: XCTestCase {
         XCTAssertTrue(launch.contains("DispatchQueue.main.async { [weak self] in _ = self?.launcher }"), "the launcher waits for its first open")
         let s = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
         let run = try XCTUnwrap(SourceText.block(after: "func runSelected(reveal", in: s))
-        let wait = try XCTUnwrap(SourceText.block(after: "guard appsLanded else", in: run), "Return runs before the apps are in")
-        XCTAssertTrue(wait.contains("pendingReturn = reveal"))
-        XCTAssertTrue(wait.contains("asyncAfter(deadline: .now() + 1)"), "Return can wait forever")
+        XCTAssertTrue(run.contains("!appsLanded, selected == 0"))
+        XCTAssertTrue(run.contains("scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil)"))
+        XCTAssertTrue(run.contains("pendingReturn.schedule(items.first?.target, reveal: reveal)"))
+        XCTAssertTrue(run.contains("asyncAfter(deadline: .now() + 1)"), "Return can wait forever")
+        XCTAssertTrue(run.contains("finishReturn(timeout: ticket)"))
+        XCTAssertFalse(run.contains("appsLanded = true"))
         let took = try XCTUnwrap(SourceText.block(after: "private func took(", in: s))
         XCTAssertTrue(took.contains("appsLanded = true"))
-        XCTAssertTrue(took.contains("runSelected(reveal: reveal)"))
-        XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "    func hide()", in: s)).contains("model.pendingReturn = nil"))
+        XCTAssertTrue(took.contains("finishReturn()"))
+        for marker in ["func hide()", "var query =", "func prepare(scope:", "func enter(_ s:", "func move(_ by:", "func run(_ item:"] {
+            XCTAssertTrue(try XCTUnwrap(SourceText.block(after: marker, in: s)).contains("pendingReturn.cancel()"), marker)
+        }
     }
 
     /// first-F3: titles change with every tab, so the ⌘Tab switcher and the app in front read them again, off main.
