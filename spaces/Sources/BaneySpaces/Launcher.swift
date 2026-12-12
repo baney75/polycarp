@@ -1393,7 +1393,8 @@ final class LauncherModel: ObservableObject {
             out.append(LauncherItem(id: "upd:brew", section: "Update", title: "Update Homebrew Apps",
                                     subtitle: "Runs brew update and brew upgrade in Terminal, where you can watch it",
                                     icon: .symbol("shippingbox"),
-                                    run: { [weak self] in self?.close(); Brew.openInTerminal(["brew", "update"], ["brew", "upgrade"]) }))
+                                    run: { [weak self] in self?.close(); Brew.openInTerminal(["brew", "update"], ["brew", "upgrade"]) },
+                                    returnHint: "Run Update"))
         }
         out.append(LauncherItem(id: "upd:macos", section: "Update", title: "Update macOS and App Store Apps",
                                 subtitle: "Opens Software Update", icon: .symbol("apple.logo"),
@@ -1403,7 +1404,8 @@ final class LauncherModel: ObservableObject {
                                 }))
         out.append(LauncherItem(id: "upd:self", section: "Update", title: "Check for Polycarp Updates",
                                 subtitle: "Stable or Nightly, as set in Settings > Updates", icon: .symbol("square.grid.3x3.fill"),
-                                run: { [weak self] in self?.close(); self?.actions.checkForUpdates() }))
+                                run: { [weak self] in self?.close(); self?.actions.checkForUpdates() },
+                                returnHint: "Check for Updates"))
         return out
     }
 

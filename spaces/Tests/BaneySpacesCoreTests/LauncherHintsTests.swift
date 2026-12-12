@@ -30,15 +30,26 @@ final class LauncherHintsTests: XCTestCase {
         for scope in LauncherScope.menu(empty: true) {
             let id = "scope:" + scope.rawValue
             XCTAssertEqual(LauncherHints.tab(for: id), .menu(scope))
+            XCTAssertEqual(hints(id).primary?.keys, ["↩", "⇥"])
             XCTAssertEqual(hints(id).primary?.accessibilityLabel, "Return or Tab, Open menu")
             XCTAssertNil(hints(id).alternate)
         }
+        XCTAssertEqual(hints("bang-pick:yt").primary?.keys, ["↩", "⇥"])
         XCTAssertEqual(hints("bang-pick:yt").primary?.accessibilityLabel, "Return or Tab, Complete")
+        XCTAssertEqual(hints("find-install").primary?.keys, ["↩", "⇥"])
         XCTAssertEqual(hints("find-install").primary?.accessibilityLabel, "Return or Tab, Search Install")
         for id in ["app:one", "scope:missing", "keys-entry", "bang:yt:Bang"] {
             XCTAssertNil(LauncherHints.tab(for: id))
             XCTAssertEqual(hints(id).primary?.keys, ["↩"])
         }
+    }
+
+    func testUpdateHintsDistinguishRunningFromChecking() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
+        let body = try XCTUnwrap(SourceText.block(after: "private func updateItems()", in: code))
+        let rows = body.components(separatedBy: "out.append(")
+        XCTAssertTrue(rows.contains { $0.contains("upd:brew") && $0.contains(#"returnHint: "Run Update""#) })
+        XCTAssertTrue(rows.contains { $0.contains("upd:self") && $0.contains(#"returnHint: "Check for Updates""#) })
     }
 
     func testCommandReturnMatchesTheActualDestinationAndPriority() {
