@@ -156,7 +156,10 @@ final class FullScreenFillTests: XCTestCase {
     func testFromANativeFullScreenSpaceEveryWindowIsStillParked() throws {
         // The window server lists only that Space then. Reading "not listed" as "hidden by its app" would leave windows out.
         let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
-        XCTAssertTrue(code.contains("let inSight: Set<WindowID>? = DockSpaces.current().unsafe ? nil : Windows.onScreenIDs()"))
-        XCTAssertTrue(code.contains("(inSight?.contains(w.id) ?? true)"))
+        let park = try XCTUnwrap(SourceText.block(after: "private func park(", in: code))
+        XCTAssertTrue(park.contains("lazy var inSight: Set<WindowID>? = DockSpaces.current().unsafe ? nil : Windows.onScreenIDs()"))
+        XCTAssertTrue(park.contains("saved.frames[w.id] != nil || saved.hiddenApps.contains(w.pid) || (inSight?.contains(w.id) ?? true)"))
+        XCTAssertEqual(park.components(separatedBy: "inSight").count - 1, 2, "Only the filter should force the sample")
+        XCTAssertTrue(park.contains("guard !todo.isEmpty || !hiddenByUs.isEmpty else"), "An empty move list must still let hidden apps recover")
     }
 }
