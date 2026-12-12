@@ -172,13 +172,32 @@ public enum BarFullScreen {
 
     /// Display IDs whose top bar should be hidden right now: any display on a native full-screen Space, or with a
     /// full-screen window in front on its desktop Space.
-    public static func hiddenDisplays(_ displays: [Display], spaces: SpacesState, windows: [Window],
-                                      selfPID: Int32, ignoredIDs: Set<UInt32> = []) -> Set<UInt32> {
+    /// Read front to back. A normal window can settle one display while a different display
+    /// still needs a window behind it. Resolve identity and click-through only for contenders.
+    public static func hiddenDisplays<S: Sequence>(_ displays: [Display], spaces: SpacesState, windows: S,
+                                                   selfPID: Int32, ignoredIDs: Set<UInt32> = [],
+                                                   accepts: (Window) -> Bool = { _ in true }) -> Set<UInt32>
+        where S.Element == Window {
         var hidden = Set<UInt32>()
-        for d in displays {
-            if spaces.has(d.key) || fullScreenOn(display: d.frame, windows: windows, selfPID: selfPID, ignoredIDs: ignoredIDs) {
-                hidden.insert(d.id)
+        var pending = displays.filter { d in
+            guard spaces.has(d.key) else { return true }
+            hidden.insert(d.id)
+            return false
+        }
+        guard !pending.isEmpty else { return hidden }
+        for w in windows where isCandidate(w, selfPID: selfPID, ignoredIDs: ignoredIDs) {
+            var accepted: Bool?
+            for i in pending.indices.reversed() {
+                let d = pending[i]
+                guard reaches(w.frame, onto: d.frame) else { continue }
+                let coversDisplay = covers(w.frame, display: d.frame)
+                guard w.layer == 0 || coversDisplay else { continue }
+                if accepted == nil { accepted = accepts(w) }
+                guard accepted == true else { break }
+                if coversDisplay { hidden.insert(d.id) }
+                pending.remove(at: i)
             }
+            if pending.isEmpty { break }
         }
         return hidden
     }
