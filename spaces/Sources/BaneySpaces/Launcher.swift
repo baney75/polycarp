@@ -775,7 +775,7 @@ final class LauncherModel: ObservableObject {
                 let sessions = found.map { item in behind[String(item.id.dropFirst("session:".count))].map { asTab(item, $0) } ?? item }
                 let pages = browserItems(hits, listed: listed)
                 // Apps that answer better than the best page shown go above the pages; the rest go below.
-                let above = BrowserListing.above(hits, listed: listed, apps: ranked.map(\.score))
+                let above = BrowserListing.above(hits, listed: listed, apps: ranked.map { Int($0.score) })
                 let apps = appItems(ranked.prefix(above).map(\.app), q, limit: 8)
                 let jobs = roleItems(q, beside: ranked.map(\.app))
                 // "browser" is the job; "mail" is the app of that name first.
@@ -1118,12 +1118,12 @@ final class LauncherModel: ObservableObject {
     }
 
     /// The apps that answer what is typed, best first.
-    private func rankedApps(_ q: String) -> [(app: AppEntry, score: Int)] {
+    private func rankedApps(_ q: String) -> [(app: AppEntry, score: Double)] {
         let folded = Fuzzy.fold(q)
         let query = Match.Query(q)
-        return apps.compactMap { a -> (app: AppEntry, score: Int)? in
+        return apps.compactMap { a -> (app: AppEntry, score: Double)? in
             guard let s = query.appScore(a.matchName, direct: Fuzzy.score(folded: folded, key: a.key)) else { return nil }
-            return (a, s + recents.boost(a.path) + (running[a.path] != nil ? 15 : 0))
+            return (a, s + Double(recents.boost(a.path)) + (running[a.path] != nil ? 15 : 0))
         }
         .sorted { $0.score != $1.score ? $0.score > $1.score : $0.app.name < $1.app.name }
     }
