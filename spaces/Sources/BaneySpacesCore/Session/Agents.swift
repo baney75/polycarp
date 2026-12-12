@@ -113,6 +113,9 @@ public struct AgentSessions: Equatable, Sendable {
     public private(set) var candidates: [String: Set<String>] = [:]
     /// The question each session last showed on an app's window while you were looking at it.
     private var answered: [String: Double] = [:]
+    /// A delayed or future-dated update must not displace a recent report in Settings.
+    /// Session activity and bindings still consume events in arrival order.
+    private var lastReport: [String: Double] = [:]
     private var narrowedBy: [String: Double] = [:]
     /// The shared window each unbound session last showed on. A session stays on it until a prompt
     /// is submitted; only then does the focused window take it.
@@ -144,6 +147,9 @@ public struct AgentSessions: Equatable, Sendable {
             forget(key)
         } else {
             sessions[key] = e
+            if e.at.isFinite, e.at <= (receivedAt ?? e.at), e.at > (lastReport[key] ?? 0) {
+                lastReport[key] = e.at
+            }
             // Only work can start from a prompt; a decoded or remote report saying otherwise is ignored.
             if e.started && e.state == .working { prompted[key] = receivedAt ?? e.at }
         }
@@ -151,7 +157,27 @@ public struct AgentSessions: Equatable, Sendable {
 
     private mutating func forget(_ key: String) {
         sessions[key] = nil; binding[key] = nil; candidates[key] = nil; narrowedBy[key] = nil; answered[key] = nil
+        lastReport[key] = nil
         lastShared[key] = nil; prompted[key] = nil; promptUsed[key] = nil
+    }
+
+    /// Recent reports from open sessions. A sender can supply arbitrary text in --agent,
+    /// so display known names only. Shell notifications are not agent reports.
+    public func reportingAgents(now: Double) -> [String] {
+        var names = Set<String>()
+        for (key, at) in lastReport where (0..<Self.stale).contains(now - at) {
+            guard let event = sessions[key] else { continue }
+            switch event.agent.lowercased() {
+            case "notify": continue
+            case "codex": names.insert("Codex")
+            case "grok": names.insert("Grok")
+            case "claude": names.insert("Claude Code")
+            case "gemini": names.insert("Gemini")
+            case "localstudio", "local-studio", "local studio": names.insert("Local Studio")
+            default: names.insert("Other agent")
+            }
+        }
+        return names.sorted()
     }
 
     /// Forgets sessions silent for longer than `maxAge` seconds (an agent killed without SessionEnd).

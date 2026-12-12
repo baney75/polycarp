@@ -340,11 +340,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.syncMissionControl()
         }
         c.model.onTopDragChange = { [weak self] on in self?.setTopDrag(on) }
-        // Every event, not just any: an older install lacks StopFailure, which the red badge needs.
+        c.model.recentReports = { [weak self] in
+            self?.session.engine.sessions.reportingAgents(now: Date().timeIntervalSince1970) ?? []
+        }
+        // Optional setup checks configuration only. Activity comes from session events above.
         c.model.hooksInstalled = {
-            guard let d = FileManager.default.contents(atPath: NSHomeDirectory() + "/.claude/settings.json") else { return .noClaudeCode }
+            let path = NSHomeDirectory() + "/.claude/settings.json"
+            guard FileManager.default.fileExists(atPath: path) else { return .missing }
+            guard let d = FileManager.default.contents(atPath: path) else { return .unreadable }
             guard let settings = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return .unreadable }
-            return HookSettings.installed(settings).count == HookSettings.events.count ? .on : .off
+            return HookSettings.installed(settings).count == HookSettings.events.count ? .configured : .missing
         }
         c.model.onInstallHooks = { [weak self] in self?.session.installHooks() }
         c.model.onLauncherChange = { [weak self] on in self?.setLauncherOnCmdSpace(on) }
