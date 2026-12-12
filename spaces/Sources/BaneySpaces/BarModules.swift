@@ -240,13 +240,15 @@ struct StatusRow: View {
     }
 
     private func item(_ i: Int) -> some View {
+        let press = model.statusTargets.button(i)
         let item = model.status.indices.contains(i) ? model.status[i] : BarStatus.Item(owner: "")
         // The battery is wider than the slot: it keeps a symbol's room either side, so the gaps stay even. With its
         // digits it takes what they need.
         let wide = shows(item), digits = wide && model.bar.batteryPercent
         return BarButton(width: digits ? 0 : CGFloat(wide ? BarGeometry.battery : BarGeometry.slot),
                          inset: digits ? CGFloat(BarGeometry.glyphSide) : 0,
-                         label: item.name, help: item.name, action: { model.onStatus(i) }) { glyph(item) }
+                         label: item.name, help: item.name, action: { model.onStatus(press) }) { glyph(item) }
+            .id(press)
     }
 
     /// Whether this item draws as the battery glyph: macOS's own battery, with a charge to show.

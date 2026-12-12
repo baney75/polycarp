@@ -214,6 +214,38 @@ public enum BarMenus {
     }
 }
 
+/// A status row may refresh between mouse-down and the button action. Never let an
+/// old control press the new occupant of its slot, even if they have the same name.
+public struct BarTargets<Element: Equatable> {
+    public struct Press: Hashable {
+        fileprivate let index: Int
+        fileprivate let revision: UInt64
+    }
+
+    private var elements: [Element] = []
+    private var revision: UInt64 = 0
+
+    public init() {}
+
+    /// Keep equal controls alive across the periodic refresh, using the newest handles.
+    public mutating func replace(_ next: [Element]) -> Bool {
+        let changed = elements != next
+        elements = next
+        if changed { revision &+= 1 }
+        return changed
+    }
+
+    public func button(_ index: Int) -> Press { Press(index: index, revision: revision) }
+
+    public func perform(_ press: Press, enabled: Bool, dismiss: () -> Void, send: (Element) -> Void) {
+        guard enabled, press.revision == revision, elements.indices.contains(press.index) else { return }
+        let target = elements[press.index]
+        guard !elements.indices.contains(where: { $0 != press.index && elements[$0] == target }) else { return }
+        dismiss()
+        send(target)
+    }
+}
+
 /// What the `status` module draws: every app's status items as Accessibility reads them (`AXExtrasMenuBar`), the
 /// macOS ones as symbols and an app's own as that app's icon. No pixels are copied, so it needs no Screen Recording.
 public enum BarStatus {
