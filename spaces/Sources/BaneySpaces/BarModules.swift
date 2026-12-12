@@ -195,10 +195,10 @@ struct StatusRow: View {
         if model.bar.tray == .drawer, BarTray.folds(parts.apps.count) {
             HStack(spacing: gap) {
                 drawer(parts.apps)
-                FitRow(spacing: gap, fromEnd: true, fills: !boxed) { ForEach(parts.system, id: \.self) { item($0) } }
+                FitRow(spacing: gap, fromEnd: true, fills: !boxed) { items(parts.system) }
             }
         } else {
-            FitRow(spacing: gap, fromEnd: true, fills: !boxed) { ForEach(model.status.indices, id: \.self) { item($0) } }
+            FitRow(spacing: gap, fromEnd: true, fills: !boxed) { items(model.status.indices) }
         }
     }
 
@@ -208,7 +208,7 @@ struct StatusRow: View {
         let n = BarTray.open(apps.count, room: room - Double(model.status.count - apps.count + 1) * BarGeometry.slot - battery)
         let out = open || model.trayHeld
         return HStack(spacing: 0) {
-            HStack(spacing: 0) { ForEach(apps.suffix(n), id: \.self) { item($0) } }
+            HStack(spacing: 0) { items(apps.suffix(n)) }
                 .fixedSize(horizontal: true, vertical: false)
                 .opacity(out ? 1 : 0)
                 .frame(width: out ? CGFloat(Double(n) * BarGeometry.slot) : 0, alignment: .trailing)
@@ -239,14 +239,19 @@ struct StatusRow: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + BarTray.linger) { if !over { open = false } }
     }
 
-    private func item(_ i: Int) -> some View {
+    private func items<Indices: Sequence>(_ indices: Indices) -> some View where Indices.Element == Int {
+        let rows = indices.map { (index: $0, press: model.statusTargets.button($0)) }
+        return ForEach(rows, id: \.press) { item($0.index, press: $0.press) }
+    }
+
+    private func item(_ i: Int, press: BarTargets<AXUIElement>.Press) -> some View {
         let item = model.status.indices.contains(i) ? model.status[i] : BarStatus.Item(owner: "")
         // The battery is wider than the slot: it keeps a symbol's room either side, so the gaps stay even. With its
         // digits it takes what they need.
         let wide = shows(item), digits = wide && model.bar.batteryPercent
         return BarButton(width: digits ? 0 : CGFloat(wide ? BarGeometry.battery : BarGeometry.slot),
                          inset: digits ? CGFloat(BarGeometry.glyphSide) : 0,
-                         label: item.name, help: item.name, action: { model.onStatus(i) }) { glyph(item) }
+                         label: item.name, help: item.name, action: { model.onStatus(press) }) { glyph(item) }
     }
 
     /// Whether this item draws as the battery glyph: macOS's own battery, with a charge to show.

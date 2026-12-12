@@ -214,6 +214,45 @@ public enum BarMenus {
     }
 }
 
+/// A status row may refresh between mouse-down and the button action. Never let an
+/// old control press the new occupant of its slot, even if they have the same name.
+public struct BarTargets<Element: Equatable> {
+    public enum Press: Hashable {
+        case target(UUID)
+        case unavailable(Int)
+    }
+
+    private var elements: [Element] = []
+    private var buttons: [Press] = []
+
+    public init() {}
+
+    /// Keep the identity of each continuously present, unambiguous item. A disappearance
+    /// or duplicate retires it, even if the next read returns the same handle.
+    public mutating func replace(_ next: [Element]) -> Bool {
+        defer { elements = next }
+        guard elements != next else { return false }
+        let fresh: [Press] = next.enumerated().map { i, element in
+            guard next.firstIndex(of: element) == next.lastIndex(of: element) else { return .unavailable(i) }
+            if let old = elements.firstIndex(of: element), case .target = buttons[old] { return buttons[old] }
+            return .target(UUID())
+        }
+        buttons = fresh
+        return true
+    }
+
+    public func button(_ index: Int) -> Press {
+        buttons.indices.contains(index) ? buttons[index] : .unavailable(index)
+    }
+
+    public func perform(_ press: Press, enabled: Bool, dismiss: () -> Void, send: (Element) -> Void) {
+        guard enabled, case .target = press, let index = buttons.firstIndex(of: press) else { return }
+        let target = elements[index]
+        dismiss()
+        send(target)
+    }
+}
+
 /// What the `status` module draws: every app's status items as Accessibility reads them (`AXExtrasMenuBar`), the
 /// macOS ones as symbols and an app's own as that app's icon. No pixels are copied, so it needs no Screen Recording.
 public enum BarStatus {

@@ -34,7 +34,6 @@ final class TopBar {
     private var menuPress: (Int) -> Void = { _ in }
     /// The app whose menus are being read or shown.
     private var menuPid: pid_t = 0
-    private var statusElements: [AXUIElement] = []
     private var statusTimer: Timer?
     private var readingStatus = false
     /// An app started or quit during a read: read again when it lands.
@@ -67,9 +66,10 @@ final class TopBar {
         }
         model.onMenu = { [weak self] i in self?.menuPress(i) }
         model.onMark = { [weak self] in self?.ownMenu()?.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) }
-        model.onStatus = { [weak self] i in
-            guard let self, self.statusElements.indices.contains(i) else { return }
-            BarReader.press(self.statusElements[i])
+        model.onStatus = { [weak self] press in
+            guard let self else { return }
+            self.model.statusTargets.perform(press, enabled: self.wants(.status),
+                                             dismiss: self.hidePanels, send: BarReader.press)
         }
         model.onNotices = { [weak self] screen, x in
             guard let self, let bar = screen.displayID.flatMap({ self.panels[$0] }) else { return }
@@ -334,9 +334,7 @@ final class TopBar {
 
     private func dismissOverlaysOnHiddenDisplays(_ hidden: Set<CGDirectDisplayID>) {
         if let open = model.open, hidden.contains(open.display) {
-            noticePanel.hide()
-            calendarPanel.hide()
-            agentsPanel.hide()
+            hidePanels()
         }
         if let drag = model.drag, hidden.contains(drag.display) {
             dragger.cancel()
@@ -398,14 +396,11 @@ final class TopBar {
     /// No bar is drawn: let go of every app's elements and stop the status timer.
     private func forgetReads() {
         statusTimer?.invalidate(); statusTimer = nil
-        statusElements = []
-        if !model.status.isEmpty { model.status = [] }
+        model.setStatus([], targets: [])
         menuPid = 0
         show(BarReader.Menus())
         if !model.pages.isEmpty { model.pages = [:] }
-        noticePanel.hide()
-        calendarPanel.hide()
-        agentsPanel.hide()
+        hidePanels()
         notices.set(on: false)
     }
 
@@ -467,6 +462,12 @@ final class TopBar {
         return true
     }
 
+    private func hidePanels() {
+        noticePanel.hide()
+        calendarPanel.hide()
+        agentsPanel.hide()
+    }
+
     private func wants(_ m: Surfaces.BarModule) -> Bool {
         let bar = model.bar
         return bar.enabled && !panels.isEmpty && (bar.left + bar.center + bar.right).contains(m)
@@ -507,8 +508,7 @@ final class TopBar {
     private func readStatus() {
         guard wants(.status) else {
             statusTimer?.invalidate(); statusTimer = nil
-            if !model.status.isEmpty { model.status = [] }
-            statusElements = []
+            model.setStatus([], targets: [])
             return
         }
         if statusTimer == nil {
@@ -534,14 +534,13 @@ final class TopBar {
                 let main = NSScreen.screens.first?.frame.maxY ?? 0
                 let tops = NSScreen.screens.map { Double(main - $0.frame.maxY) }
                 let kept = BarStatus.shown(read, \.item, modules: bar.left + bar.center + bar.right, barTops: tops.isEmpty ? [0] : tops)
-                self.statusElements = kept.map(\.element)
                 let items = kept.map(\.item)
                 // Icons only for owners not seen yet; an app without a bundle id draws the plain dot.
                 for item in items where !item.isSystem && !item.owner.isEmpty && self.model.icons[item.owner] == nil {
                     let app = NSRunningApplication.runningApplications(withBundleIdentifier: item.owner).first
                     if let icon = app?.icon { self.model.icons[item.owner] = icon }
                 }
-                if self.model.status != items { self.model.status = items }
+                self.model.setStatus(items, targets: kept.map(\.element))
             }
         }
     }
@@ -610,6 +609,10 @@ final class TopBarModel: ObservableObject {
     @Published var verse: Verse?
     @Published var menus: [BarMenus.Item] = []
     @Published var status: [BarStatus.Item] = []
+    private(set) var statusTargets = BarTargets<AXUIElement>()
+    func setStatus(_ items: [BarStatus.Item], targets: [AXUIElement]) {
+        if statusTargets.replace(targets) || status != items { status = items }
+    }
     /// An app's icon by bundle id, drawn for its status items.
     @Published var icons: [String: NSImage] = [:]
     /// The battery's charge for the macOS battery item in `status`.
@@ -653,8 +656,8 @@ final class TopBarModel: ObservableObject {
     var onMenu: (Int) -> Void = { _ in }
     /// Opens Polycarp's own menu, the one its status item holds.
     var onMark: () -> Void = {}
-    /// Presses the status item at an index of `status`.
-    var onStatus: (Int) -> Void = { _ in }
+    /// Press the status item only while its button still names that target.
+    var onStatus: (BarTargets<AXUIElement>.Press) -> Void = { _ in }
     /// Opens the list of notifications near a place across the screen, or closes it.
     var onNotices: (NSScreen, CGFloat) -> Void = { _, _ in }
     /// Opens the list of agents there, or closes it.
