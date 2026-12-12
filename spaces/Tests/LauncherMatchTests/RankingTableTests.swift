@@ -122,7 +122,7 @@ final class RankingTableTests: XCTestCase {
                              initials.appScore(Match.Name("Font Book"), direct: 271) ?? 0)
         // Even a long correction must stay below a direct substring match.
         let long = Match.Name("SomethingWithAnExtremelyLongName")
-        XCTAssertLessThanOrEqual(Match.Query("SomethingWithAnExtremelyLongNmae").appScore(long, direct: nil) ?? Int.max, 300)
+        XCTAssertLessThanOrEqual(Match.Query("SomethingWithAnExtremelyLongNmae").appScore(long, direct: nil) ?? .infinity, 300)
     }
 
     func testLongReorderedNamesKeepTheirRankingBelowDirectHits() throws {
@@ -131,6 +131,10 @@ final class RankingTableTests: XCTestCase {
         let shorter = try XCTUnwrap(query.appScore(name, direct: nil))
         let longer = try XCTUnwrap(query.appScore(Match.Name("Advanced System Settings"), direct: nil))
         XCTAssertGreaterThan(shorter, longer)
+        // A single raw point should still decide the order before the alphabetical tiebreak.
+        let plus = try XCTUnwrap(query.appScore(Match.Name("System Settings Plus"), direct: nil))
+        let beta = try XCTUnwrap(query.appScore(Match.Name("System Settings Beta 2"), direct: nil))
+        XCTAssertGreaterThan(plus, beta)
         XCTAssertEqual(query.appScore(name, direct: 300), shorter)
         XCTAssertEqual(query.appScore(name, direct: 301), 301)
         let substring = try XCTUnwrap(query.appScore(Match.Name("My Settings System"), direct: 401))
