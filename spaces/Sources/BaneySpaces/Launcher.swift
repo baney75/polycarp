@@ -405,7 +405,7 @@ final class LauncherPanel: NSPanel {
 
 // MARK: Model
 
-struct LauncherItem: Identifiable {
+struct LauncherItem: Identifiable, LauncherHintRow {
     enum Icon {
         case file(String)
         case symbol(String)
@@ -432,6 +432,8 @@ struct LauncherItem: Identifiable {
     var alternateTitle = ""
     /// Nil for information-only rows.
     var returnHint: String? = "Open"
+    var pendingQuit: BackgroundApps.LauncherRow?
+    var alternateHint: String? { alternate == nil ? nil : alternateTitle }
 
     var target: LauncherTarget {
         LauncherTarget(id: id, section: section, title: title, subtitle: subtitle, badge: badge, workspaces: workspaces, state: state)
@@ -1300,15 +1302,16 @@ final class LauncherModel: ObservableObject {
         BackgroundApps.launcherRows(resting, listed: restingListed, matches: { q.isEmpty || Fuzzy.score(q, $0) != nil }).map { e, row in
             let pid = e.pid
             let icon: LauncherItem.Icon = NSRunningApplication(processIdentifier: pid)?.bundleURL.map { .file($0.path) } ?? .symbol("app.dashed")
+            let pending = quitting.contains(pid) ? row : nil
             if row == .quit {
                 return LauncherItem(id: "quit:\(pid)", section: Self.restingSection, title: "Quit \(e.name)",
-                                    subtitle: quitting.contains(pid) ? "Quitting…" : "Running with no window", icon: icon,
-                                    run: { [weak self] in self?.quit(resting: pid) }, returnHint: "Quit")
+                                    subtitle: pending != nil ? "Quitting…" : "Running with no window", icon: icon,
+                                    run: { [weak self] in self?.quit(resting: pid) }, returnHint: "Quit", pendingQuit: pending)
             }
             return LauncherItem(id: "resting:\(pid)", section: Self.restingSection, title: e.name,
-                                subtitle: quitting.contains(pid) ? "Quitting…" : Self.restingSubtitle(e.state) + ", ⌘Return quits", icon: icon,
+                                subtitle: pending != nil ? "Quitting…" : Self.restingSubtitle(e.state) + ", ⌘Return quits", icon: icon,
                                 run: { [weak self] in self?.close(); self?.actions.showResting(pid) },
-                                alternate: { [weak self] in self?.quit(resting: pid) }, alternateTitle: "Quit")
+                                alternate: { [weak self] in self?.quit(resting: pid) }, alternateTitle: "Quit", pendingQuit: pending)
         }
     }
 
@@ -2295,10 +2298,7 @@ struct LauncherView: View {
     }
 
     private func footer<D: Dress>(_ d: D.Type, _ c: ComputedStyle) -> some View {
-        let item = model.items.indices.contains(model.selected) ? model.items[model.selected] : nil
-        let hints = LauncherHints(scope: model.scope, empty: model.query.isEmpty, id: item?.id,
-                                  action: item?.state == .working ? nil : item?.returnHint,
-                                  alternate: item?.alternate == nil ? nil : item?.alternateTitle, reveal: item?.reveal)
+        let hints = LauncherHints(scope: model.scope, empty: model.query.isEmpty, items: model.items, selected: model.selected)
         return HStack(spacing: 16) {
             if let primary = hints.primary { hint(primary, c) }
             if let alternate = hints.alternate { hint(alternate, c) }

@@ -17,6 +17,12 @@ final class LauncherHintsTests: XCTestCase {
             let after = daily.prefix(3).indices.map { $0 + prefix }
             XCTAssertEqual(before, [prefix + 1, prefix + 2, prefix + 7])
             XCTAssertEqual(after, [prefix, prefix + 1, prefix + 2])
+            // The menu is read top to bottom. Up can wrap to the bottom of the full list.
+            let count = prefix + daily.count
+            let shortest: (Int) -> Int = { min($0, count - $0) }
+            XCTAssertEqual(before.map(shortest), [prefix + 1, prefix + 2, 2])
+            XCTAssertEqual(after.map(shortest), [prefix, prefix + 1, prefix + 2])
+            XCTAssertTrue(zip(after, before).allSatisfy { $0 < $1 }, "Down presses from the first result")
         }
     }
 
@@ -39,12 +45,69 @@ final class LauncherHintsTests: XCTestCase {
         let file = URL(fileURLWithPath: "/fixture")
         XCTAssertEqual(hints("file:a", file).alternate?.accessibilityLabel, "Command Return, Show in Finder")
         XCTAssertEqual(hints("cask:a", URL(string: "https://example.invalid")).alternate?.action, "Open website")
+        XCTAssertEqual(hints("cask:a", URL(string: "HTTP://example.invalid")).alternate?.action, "Open website")
+        for link in ["myapp://settings", "ftp://example.invalid", "//example.invalid", "https:///settings"] {
+            XCTAssertNil(hints("cask:a", URL(string: link)).alternate, link)
+        }
         XCTAssertEqual(hints("role:a", file, "New Window").alternate?.action, "New Window")
         XCTAssertNil(hints("app:a", file, "").alternate)
         XCTAssertNil(hints("rm:a", URL(string: "")).alternate)
         XCTAssertNil(hints(nil, file).alternate)
         XCTAssertNil(hints(nil).primary)
         XCTAssertNil(LauncherHints(scope: .keys, empty: true, id: "key:test", action: nil).primary)
+    }
+
+    private struct Row: LauncherHintRow {
+        let id: String
+        var state = LauncherTarget.State.idle
+        var returnHint: String? = "Open"
+        var alternateHint: String?
+        var reveal: URL?
+        var pendingQuit: BackgroundApps.LauncherRow?
+    }
+
+    func testSelectionMapsOnlyTheCurrentRowsAvailableActions() {
+        let rows = [
+            Row(id: "file:first", reveal: URL(fileURLWithPath: "/fixture")),
+            Row(id: "cask:second", returnHint: "Install…", reveal: URL(string: "https://example.invalid")),
+            Row(id: "cask:busy", state: .working, returnHint: "Install…", reveal: URL(string: "https://example.invalid")),
+            Row(id: "app:other", alternateHint: "New Window", reveal: URL(fileURLWithPath: "/other"))
+        ]
+        func selected(_ index: Int) -> LauncherHints {
+            LauncherHints(scope: .root, empty: false, items: rows, selected: index)
+        }
+        XCTAssertEqual(selected(0).primary?.action, "Open")
+        XCTAssertEqual(selected(0).alternate?.action, "Show in Finder")
+        XCTAssertEqual(selected(1).primary?.action, "Install…")
+        XCTAssertEqual(selected(1).alternate?.action, "Open website")
+        XCTAssertNil(selected(2).primary)
+        XCTAssertEqual(selected(2).alternate?.action, "Open website")
+        XCTAssertEqual(selected(3).alternate?.action, "New Window")
+        for index in [-1, rows.count] {
+            XCTAssertNil(selected(index).primary)
+            XCTAssertNil(selected(index).alternate)
+            XCTAssertEqual(selected(index).escape.action, "Clear")
+        }
+    }
+
+    func testBothQuitActionsDisappearWhilePendingAndReturnAfterFailure() {
+        var rows = [Row(id: "quit:1", returnHint: "Quit"), Row(id: "resting:2", alternateHint: "Quit")]
+        func selected(_ index: Int) -> LauncherHints {
+            LauncherHints(scope: .root, empty: true, items: rows, selected: index)
+        }
+        XCTAssertEqual(selected(0).primary?.accessibilityLabel, "Return, Quit")
+        XCTAssertEqual(selected(1).alternate?.accessibilityLabel, "Command Return, Quit")
+        rows[0].pendingQuit = .quit
+        XCTAssertNil(selected(0).primary)
+        XCTAssertEqual(selected(1).alternate?.action, "Quit")
+        rows[1].pendingQuit = .app
+        XCTAssertEqual(selected(1).primary?.action, "Open")
+        XCTAssertNil(selected(1).alternate)
+        rows[1].pendingQuit = nil
+        XCTAssertEqual(selected(1).alternate?.action, "Quit")
+        XCTAssertNil(selected(0).primary)
+        rows[0].pendingQuit = nil
+        XCTAssertEqual(selected(0).primary?.action, "Quit")
     }
 
     func testEscapeClearsBeforeLeavingAndDeleteOnlyNavigatesAnEmptyMenu() {
@@ -71,8 +134,11 @@ final class LauncherHintsTests: XCTestCase {
         let tab = try XCTUnwrap(SourceText.block(after: "func tab()", in: code))
         XCTAssertTrue(tab.contains("LauncherHints.tab(for: items[selected].id)"))
         let footer = try XCTUnwrap(SourceText.block(after: "private func footer<D: Dress>", in: code))
-        XCTAssertTrue(footer.contains("model.items.indices.contains(model.selected)"))
+        XCTAssertTrue(footer.contains("items: model.items, selected: model.selected"))
         XCTAssertTrue(footer.contains("LauncherHints(") && footer.contains("model.query.isEmpty"))
+        let resting = try XCTUnwrap(SourceText.block(after: "private func restingItems(", in: code))
+        XCTAssertTrue(resting.contains("let pending = quitting.contains(pid) ? row : nil"))
+        XCTAssertEqual(resting.components(separatedBy: "pendingQuit: pending").count, 3)
         XCTAssertTrue(code.contains(".accessibilityLabel(hint.accessibilityLabel)"))
         XCTAssertFalse(code.contains("Press Delete to go back."))
     }

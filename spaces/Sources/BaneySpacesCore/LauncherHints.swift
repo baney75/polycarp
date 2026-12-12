@@ -71,6 +71,16 @@ public enum LauncherScope: String, CaseIterable {
     }
 }
 
+/// The footer reads one row's metadata without touching its icon or invoking its actions.
+public protocol LauncherHintRow {
+    var id: String { get }
+    var state: LauncherTarget.State { get }
+    var returnHint: String? { get }
+    var alternateHint: String? { get }
+    var reveal: URL? { get }
+    var pendingQuit: BackgroundApps.LauncherRow? { get }
+}
+
 /// Key equivalents for the current selection. Help never changes which result will run.
 public struct LauncherHints {
     public enum Tab: Equatable { case menu(LauncherScope), install, completion }
@@ -100,6 +110,14 @@ public struct LauncherHints {
     public let alternate: Hint?
     public let escape: Hint
 
+    public init<Row: LauncherHintRow>(scope: LauncherScope, empty: Bool, items: [Row], selected: Int) {
+        let item = items.indices.contains(selected) ? items[selected] : nil
+        let action = item?.state == .working || item?.pendingQuit == .quit ? nil : item?.returnHint
+        // A pending alternate still owns Command Return. It cannot fall through to a reveal.
+        let alternate = item?.pendingQuit == .app ? "" : item?.alternateHint
+        self.init(scope: scope, empty: empty, id: item?.id, action: action, alternate: alternate, reveal: item?.reveal)
+    }
+
     public init(scope: LauncherScope, empty: Bool, id: String?, action: String? = "Open",
                 alternate title: String? = nil, reveal: URL? = nil) {
         if !empty { escape = Hint(["esc"], "Escape", "Clear") }
@@ -117,7 +135,9 @@ public struct LauncherHints {
         // An alternate command takes precedence even when it has no name.
         if let title { alternate = title.isEmpty ? nil : Hint(["⌘↩"], "Command Return", title) }
         else if let reveal, reveal.isFileURL { alternate = Hint(["⌘↩"], "Command Return", "Show in Finder") }
-        else if let reveal, reveal.host != nil { alternate = Hint(["⌘↩"], "Command Return", "Open website") }
-        else { alternate = nil }
+        else if let reveal, let scheme = reveal.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                let host = reveal.host, !host.isEmpty {
+            alternate = Hint(["⌘↩"], "Command Return", "Open website")
+        } else { alternate = nil }
     }
 }
