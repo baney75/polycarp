@@ -21,6 +21,7 @@ struct TilingRulesGroup: View {
             }
             SettingsRow("Only titles with", help: "Leave it empty for every window of the app.") {
                 TextField("Only titles with", text: $words).labelsHidden().textFieldStyle(.roundedBorder)
+                    .frame(width: 220)
             }
             SettingsRow("Add a rule", help: "A new window of the app floats, tiles, is pinned on every workspace or goes to a workspace.") {
                 Menu("Running Apps") {
@@ -31,9 +32,9 @@ struct TilingRulesGroup: View {
                     }
                 }
             }
-            SettingsRow("Built in", help: "They float unless a rule tiles them.") {
-                Text(TileRules.builtIn.map(WindowsPane.name(of:)).sorted().joined(separator: ", "))
-            }
+            // A row's trailing control takes its ideal width. Let the names wrap as a note instead.
+            let builtIn = TileRules.builtIn.map(WindowsPane.name(of:)).sorted().joined(separator: ", ")
+            SettingsNote("These apps float unless a rule tiles them.\n\(builtIn)")
             LearnMore("The first float or tile rule that matches a window wins, and the first pin or workspace rule says where a new one goes. A rule never moves a window to or from the agent workspace, nor a window that waits on you. Titles stay on this Mac and are never written to a log.")
         }
     }

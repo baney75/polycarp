@@ -96,21 +96,26 @@ struct WindowsPane: View {
 
     var body: some View {
         SettingsGroup("Tiling") {
-            SettingsRow("Tile every workspace", help: "Windows go side by side and never overlap. \(toggleKey)one workspace at a time.") {
+            SettingsRow("Tile every workspace", help: toggleHelp) {
                 Toggle("Tile every workspace", isOn: value({ t.enabled }) { v in settings.set("enabled", .bool(v)) { $0.enabled = v } }).labelsHidden()
             }
-            SettingsRow("Workspaces", help: t.enabled ? "The ones that tile." : "The ones that tile while the switch above is off.") { workspaces }
+            SettingsRow("Workspaces", help: t.enabled ? "Deselect any that should float." : "Choose which ones to tile.") { workspaces }
             if let failed = settings.failed { SettingsNote("That wasn't saved: \(failed)", tone: .urgent) }
             LearnMore("Nothing is read or moved on a workspace that doesn't tile. Turning it off puts every window back where it was. A window that can't be resized, dialogs, full-screen windows and everything on the agent workspace are never tiled. Drag a tiled window onto another to trade places or to an edge to split it; hold the float key while you let go to leave it there.")
         }
 
         SettingsGroup("Layout") {
             SettingsBlock { TilingPreview(tiling: t).frame(maxWidth: .infinity) }
-            SettingsRow("Style", help: styleHelp) {
-                Picker("Style", selection: value({ t.style }) { v in settings.set("style", .string(v)) { $0.style = v } }) {
-                    ForEach(TileStyle.allCases, id: \.rawValue) { Text($0.rawValue.capitalized).tag($0.rawValue) }
+            SettingsBlock {
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Style", selection: value({ t.style }) { v in settings.set("style", .string(v)) { $0.style = v } }) {
+                        ForEach(TileStyle.allCases, id: \.rawValue) { Text($0.rawValue.capitalized).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(styleHelp).font(Chrome.font(11.5)).foregroundStyle(Chrome.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .pickerStyle(.segmented).labelsHidden()
+                .accessibilityElement(children: .contain)
             }
             number("Space between windows", "gaps.inner", \.inner, 0...64)
             number("Space around them", "gaps.outer", \.outer, 0...64)
@@ -158,7 +163,9 @@ struct WindowsPane: View {
         TilingRulesGroup()
     }
 
-    private var toggleKey: String { t.keys["toggle"].map { "\($0.symbols) tiles " } ?? "Pick " }
+    private var toggleHelp: String {
+        t.keys["toggle"].map { "\($0.symbols) toggles tiling on the current workspace." } ?? "Tile windows side by side."
+    }
 
     private var workspaces: some View {
         let options = TilingOptions(t, agentWorkspace: Spaces.agentWorkspace)
