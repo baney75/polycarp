@@ -217,30 +217,37 @@ public enum BarMenus {
 /// A status row may refresh between mouse-down and the button action. Never let an
 /// old control press the new occupant of its slot, even if they have the same name.
 public struct BarTargets<Element: Equatable> {
-    public struct Press: Hashable {
-        fileprivate let index: Int
-        fileprivate let revision: UInt64
+    public enum Press: Hashable {
+        case target(UUID)
+        case unavailable(Int)
     }
 
     private var elements: [Element] = []
-    private var revision: UInt64 = 0
+    private var buttons: [Press] = []
 
     public init() {}
 
-    /// Keep equal controls alive across the periodic refresh, using the newest handles.
+    /// Keep the identity of each continuously present, unambiguous item. A disappearance
+    /// or duplicate retires it, even if the next read returns the same handle.
     public mutating func replace(_ next: [Element]) -> Bool {
-        let changed = elements != next
-        elements = next
-        if changed { revision &+= 1 }
-        return changed
+        defer { elements = next }
+        guard elements != next else { return false }
+        let fresh: [Press] = next.enumerated().map { i, element in
+            guard next.firstIndex(of: element) == next.lastIndex(of: element) else { return .unavailable(i) }
+            if let old = elements.firstIndex(of: element), case .target = buttons[old] { return buttons[old] }
+            return .target(UUID())
+        }
+        buttons = fresh
+        return true
     }
 
-    public func button(_ index: Int) -> Press { Press(index: index, revision: revision) }
+    public func button(_ index: Int) -> Press {
+        buttons.indices.contains(index) ? buttons[index] : .unavailable(index)
+    }
 
     public func perform(_ press: Press, enabled: Bool, dismiss: () -> Void, send: (Element) -> Void) {
-        guard enabled, press.revision == revision, elements.indices.contains(press.index) else { return }
-        let target = elements[press.index]
-        guard !elements.indices.contains(where: { $0 != press.index && elements[$0] == target }) else { return }
+        guard enabled, case .target = press, let index = buttons.firstIndex(of: press) else { return }
+        let target = elements[index]
         dismiss()
         send(target)
     }
