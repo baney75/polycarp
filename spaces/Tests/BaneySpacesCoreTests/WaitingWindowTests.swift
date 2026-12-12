@@ -83,6 +83,8 @@ final class WaitingWindowTests: XCTestCase {
         let spaces = try source("Spaces.swift"), windows = try source("Windows.swift")
         XCTAssertTrue(windows.contains("WaitingWindow.asks("), "the scan reports windows that wait on you")
         XCTAssertTrue(spaces.contains("WaitingWindow.claimKeeps(agentStartedProcess: c.newProcess"), "an agent's claim leaves a lent app's modal with its app")
-        XCTAssertTrue(windows.contains("if modal == true { asks.append("), "a standard window that is modal is reported too")
+        let standard = try XCTUnwrap(SourceText.block(after: "if subrole == kAXStandardWindowSubrole", in: windows))
+        let modal = try XCTUnwrap(SourceText.block(after: "if modal == true", in: standard))
+        XCTAssertTrue(modal.contains("asks.append("), "a standard window that is modal is reported too")
     }
 }

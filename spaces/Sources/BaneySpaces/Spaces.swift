@@ -491,7 +491,19 @@ final class Spaces {
         // Accessibility lists only the windows on the macOS desktop being shown. A window it
         // missed keeps the handle from an earlier listing; that handle still moves the window.
         var next = windows.filter { alive.contains($0.key) }
-        for w in list { next[w.id] = w }
+        // An incomplete answer must not turn a known dialog back into a tile.
+        // Keep the observation on the live handle so it expires with the window.
+        for var w in list {
+            if w.temporaryForTiling == nil, let old = next[w.id], old.pid == w.pid {
+                w.temporaryForTiling = old.temporaryForTiling
+            }
+            next[w.id] = w
+        }
+        for (pid, answer) in fresh {
+            for id in answer.notWindows where next[id]?.pid == pid {
+                next[id]?.temporaryForTiling = true
+            }
+        }
         windows = next
         placedBefore.formIntersection(snap.alive)
         let displays = Windows.displays()
