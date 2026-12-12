@@ -2603,7 +2603,7 @@ final class Spaces {
         let spot = Geometry.hidingSpot(screens: screens)
         // Apps with a window here parked theirs already (`parkAlongside`).
         // On a native full-screen Space the window server lists only that Space, so "not listed" says nothing about a window.
-        let inSight: Set<WindowID>? = DockSpaces.current().unsafe ? nil : Windows.onScreenIDs()
+        lazy var inSight: Set<WindowID>? = DockSpaces.current().unsafe ? nil : Windows.onScreenIDs()
         let there = how.park.compactMap { windows[$0] }.filter { !how.showApps.contains($0.pid) }.filter { w in
             // Hidden by its own app (a tool's reused window): nothing to park, and a record would say Polycarp put it away.
             saved.frames[w.id] != nil || saved.hiddenApps.contains(w.pid) || (inSight?.contains(w.id) ?? true)
@@ -2754,7 +2754,7 @@ final class Spaces {
         let targets = WindowMoves.targets(moves, screens: screens, bounds: server)
         guard !targets.isEmpty else { return then() }
         let moving = Set(targets.map(\.window.id))
-        let inSight = Windows.pidsInSight(screens: screens)
+        lazy var inSight = Windows.pidsInSight(screens: screens)
         let exposed = targets.filter { m in
             let w = m.window
             if NSRunningApplication(processIdentifier: w.pid)?.isHidden == true { return true }

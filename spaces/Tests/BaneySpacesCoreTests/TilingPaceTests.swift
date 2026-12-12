@@ -226,6 +226,17 @@ final class TilingPaceTests: XCTestCase {
                       "standardIDs must stop looping after a timeout")
     }
 
+    func testBringHomeSamplesVisibilityOnlyAfterTheFirstNonHiddenTarget() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let home = try XCTUnwrap(SourceText.block(after: "private func bringHome(", in: code))
+        XCTAssertTrue(home.contains("lazy var inSight = Windows.pidsInSight(screens: screens)"))
+        XCTAssertEqual(home.components(separatedBy: "inSight").count - 1, 2, "Only the filter should force the sample")
+        let filter = try XCTUnwrap(SourceText.block(after: "let exposed = targets.filter", in: home))
+        let hidden = try XCTUnwrap(filter.range(of: "if NSRunningApplication(processIdentifier: w.pid)?.isHidden == true { return true }"))
+        let visible = try XCTUnwrap(filter.range(of: "return !inSight.contains(w.pid) && !Windows.isCovered("))
+        XCTAssertLessThan(hidden.lowerBound, visible.lowerBound)
+    }
+
     func testSwitchUnblocksTilingBeforeParkAndGuardsDormantAndConceal() throws {
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let tilingView = try SourceText.code("Sources/BaneySpaces/TilingView.swift")
