@@ -29,7 +29,9 @@ public struct NoticeBanner: Equatable, Sendable {
 
     /// What makes two reads the same notification: who sent it and every word of it.
     var same: [String] { [bundle ?? app, title, subtitle, body] }
-    public func matches(_ other: NoticeBanner) -> Bool { same == other.same }
+    public func matches(_ other: NoticeBanner) -> Bool {
+        (bundle ?? app) == (other.bundle ?? other.app) && title == other.title && subtitle == other.subtitle && body == other.body
+    }
     /// Whether this is `old` a tick later, in its place ("in 10 minutes", "in 9 minutes"): one small number in its body went
     /// down, and nothing else changed but a plural. "Your code is 987654" is another notification.
     public func ticks(from old: NoticeBanner, moved: Bool = false) -> Bool {
@@ -241,20 +243,38 @@ public struct NoticeShelf: Equatable, Sendable {
             onScreen.merge(up) { max($0, $1) }
             return []
         }
-        var came: [Notice] = [], done: Set<[String]> = []
-        for b in r.banners.reversed() where done.insert(b.same).inserted {
-            if up[b.same, default: 0] <= onScreen[b.same, default: 0] {
-                guard let i = notices.firstIndex(where: { $0.banner.same == b.same }) else { continue }
-                notices[i].banner = b
-                notices[i].live = true
+        // Keep the last copy's path. Allocate IDs from the back as before, then prepend
+        // the whole batch once so an overflow never evicts a row mid-update.
+        var came: [Notice] = []
+        var refresh: [[String]: NoticeBanner] = [:], replace = Set<[String]>()
+        for b in r.banners.reversed() {
+            let key = b.same
+            if up[key, default: 0] <= onScreen[key, default: 0] {
+                if r.banners.count == 1 {
+                    if let i = notices.firstIndex(where: { $0.banner.matches(b) }) {
+                        notices[i].banner = b
+                        notices[i].live = true
+                    }
+                } else if refresh[key] == nil { refresh[key] = b }
                 continue
             }
-            notices.removeAll { $0.banner.same == b.same }
-            let n = Notice(id: next, banner: b, at: now, seen: quiet.contains(b.bundle ?? b.app), live: true)
+            if r.banners.count == 1 {
+                notices.removeAll { $0.banner.matches(b) }
+            } else if !replace.insert(key).inserted { continue }
+            came.append(Notice(id: next, banner: b, at: now, seen: quiet.contains(b.bundle ?? b.app), live: true))
             next += 1
-            notices.insert(n, at: 0)
-            came.append(n)
         }
+        if !replace.isEmpty { notices.removeAll { replace.contains($0.banner.same) } }
+        if !refresh.isEmpty {
+            for i in notices.indices {
+                if let b = refresh.removeValue(forKey: notices[i].banner.same) {
+                    notices[i].banner = b
+                    notices[i].live = true
+                    if refresh.isEmpty { break }
+                }
+            }
+        }
+        if !came.isEmpty { notices.insert(contentsOf: came.reversed(), at: 0) }
         onScreen = up
         if notices.count > Self.most { notices.removeLast(notices.count - Self.most) }
         return came
@@ -272,16 +292,28 @@ public struct NoticeShelf: Equatable, Sendable {
         notices.removeAll { $0.place.map { !held($0) } ?? false }
     }
 
-    public var unread: Int { notices.filter { !$0.seen }.count }
+    public var unread: Int { notices.reduce(into: 0) { if !$1.seen { $0 += 1 } } }
 
     /// What the bar's count reads: nothing for none.
-    public var count: String { unread == 0 ? "" : unread > 99 ? "99+" : String(unread) }
+    public var count: String {
+        let n = unread
+        return n == 0 ? "" : n > 99 ? "99+" : String(n)
+    }
 
     /// By app, the app with the newest first.
     public var groups: [Group] {
         var out: [Group] = []
+        var positions: [String: Int] = [:]
         for n in notices {
-            if let i = out.firstIndex(where: { $0.id == n.key }) { out[i].notices.append(n) } else { out.append(Group(id: n.key, app: n.banner.app, notices: [n])) }
+            let key = n.key
+            if out.last?.id == key {
+                out[out.count - 1].notices.append(n)
+            } else if let i = positions[key] {
+                out[i].notices.append(n)
+            } else {
+                positions[key] = out.count
+                out.append(Group(id: key, app: n.banner.app, notices: [n]))
+            }
         }
         return out
     }

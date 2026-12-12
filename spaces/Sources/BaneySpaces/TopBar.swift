@@ -1028,7 +1028,13 @@ struct TopBarView: View {
                       under: { model.onNotices(screen, $0) }) {
                 HStack(spacing: 4) {
                     BarSymbol(name: model.notices.isEmpty ? "bell" : "bell.fill")
-                    if !model.notices.isEmpty { words(model.notices, s, .semibold).monospacedDigit() }
+                    if !model.notices.isEmpty {
+                        // Reserve two digits in the current font. A quiet bell keeps its single slot.
+                        ZStack {
+                            words("99", s, .semibold).monospacedDigit().hidden()
+                            words(model.notices, s, .semibold).monospacedDigit()
+                        }
+                    }
                 }
                 .foregroundStyle(s.ink(Chrome.wash(0.88)))
             }
