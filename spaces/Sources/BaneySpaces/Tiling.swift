@@ -130,16 +130,18 @@ final class Tiling {
         let at = Dictionary(facts.map { ($0.id, $0.workspace) }, uniquingKeysWith: { a, _ in a })
         forget(facts)
         saveSoon()
-        onChange()
-        drawStrips()
         let (later, go) = (moves.filter { silent[$0.id].map { $0 > now } ?? false }, moves.filter { silent[$0.id].map { $0.timeIntervalSince(now) <= 0 } ?? true })
         for m in later { engine.touched(m.id) }
         causes.looked(shown: Set(view.shown.keys), wrote: go.map { TileCauses.Wrote(pid: $0.pid, workspace: at[$0.id] ?? 0, new: false) })
         traceSkips(facts, Set(view.shown.keys), wrote: Set(go.map(\.id)), waiting: late, now: now)
-        guard !go.isEmpty else { return }
-        let answered = causes.answer(now: looked, wrote: go.map { TileCauses.Wrote(pid: $0.pid, workspace: at[$0.id] ?? 0, new: !placed.contains($0.id)) })
-        placed.formUnion(go.map(\.id))
-        write(go, view.windows, clock, Timed(causes: answered, looked: looked), at)
+        // Let frame writes run in parallel with the main thread updating borders and tab strips.
+        if !go.isEmpty {
+            let answered = causes.answer(now: looked, wrote: go.map { TileCauses.Wrote(pid: $0.pid, workspace: at[$0.id] ?? 0, new: !placed.contains($0.id)) })
+            placed.formUnion(go.map(\.id))
+            write(go, view.windows, clock, Timed(causes: answered, looked: looked), at)
+        }
+        onChange()
+        drawStrips()
     }
 
     /// A cause a look will answer (spec/tiling-speed.md R-TS2).

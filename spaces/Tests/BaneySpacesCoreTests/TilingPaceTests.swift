@@ -259,4 +259,17 @@ final class TilingPaceTests: XCTestCase {
         let timer = try XCTUnwrap(settle.range(of: "Timer.scheduledTimer"))
         XCTAssertLessThan(immediate.lowerBound, timer.lowerBound, "settle must check immediately before starting a timer")
     }
+
+    func testThePlanStartsAnyFrameWriteBeforeUpdatingBordersAndStrips() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Tiling.swift")
+        let look = try XCTUnwrap(SourceText.block(after: "func look()", in: code))
+        let write = try XCTUnwrap(look.range(of: "write(go,"))
+        let publish = try XCTUnwrap(look.range(of: "onChange()"))
+        XCTAssertLessThan(write.lowerBound, publish.lowerBound)
+        let writable = try XCTUnwrap(SourceText.block(after: "if !go.isEmpty", in: look))
+        XCTAssertTrue(writable.contains("write(go,"))
+        XCTAssertFalse(writable.contains("onChange()") || writable.contains("drawStrips()"))
+        XCTAssertTrue(look.filter { !$0.isWhitespace }.hasSuffix("}onChange()drawStrips()}"),
+                      "Empty and all-silent plans still redraw once.")
+    }
 }
