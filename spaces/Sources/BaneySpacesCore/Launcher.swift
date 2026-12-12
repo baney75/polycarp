@@ -52,7 +52,7 @@ public enum KeyPressCheck {
 
 /// A name as `Fuzzy` matches it, folded and split once: the launcher keeps one per app, built off the main thread when
 /// the app list is read, so a key press only compares.
-public struct SearchKey: Equatable {
+public struct SearchKey: Equatable, Sendable {
     public let folded: String
     public let words: [String]
     public let initials: String
@@ -102,19 +102,102 @@ public struct Cask: Codable, Equatable, Sendable {
 
     /// The best matches for a query: by name or token first, then by description.
     public static func search(_ query: String, in casks: [Cask], limit: Int = 30) -> [Cask] {
-        guard !Fuzzy.fold(query).isEmpty else { return [] }
-        // About a thousand casks are fonts; they only crowd out apps unless fonts are wanted.
-        let fonts = Fuzzy.fold(query).contains("font")
-        let scored = casks.compactMap { c -> (Cask, Int)? in
-            if !fonts && c.token.hasPrefix("font-") { return nil }
-            let byName = max(Fuzzy.score(query, c.name) ?? -1, Fuzzy.score(query, c.token) ?? -1)
-            // Letters scattered through a long description match nearly anything; only a real
-            // substring there counts.
-            if byName >= 300 { return (c, byName) }
-            if Fuzzy.fold(c.desc).contains(Fuzzy.fold(query)) { return (c, 200) }
-            return byName > 0 ? (c, byName) : nil
+        CaskIndex.rank(query, limit: limit, using: CaskIndex(casks))
+    }
+}
+
+/// One catalog snapshot. Its search keys and the rows they describe always travel together.
+public struct CaskIndex: Sendable {
+    public let casks: [Cask]
+    private let keys: [Keys]
+
+    public init(_ casks: [Cask]) {
+        self.casks = casks
+        keys = casks.map(Keys.init)
+    }
+
+    private struct Keys: Sendable {
+        let name, token: SearchKey
+        let description: String
+        let nameMask, tokenMask, descriptionMask: UInt64
+        let font: Bool
+
+        init(_ cask: Cask) {
+            name = SearchKey(cask.name)
+            token = SearchKey(cask.token)
+            description = Fuzzy.fold(cask.desc)
+            nameMask = mask(name.folded) ?? .max
+            tokenMask = mask(token.folded) ?? .max
+            descriptionMask = mask(description) ?? .max
+            font = cask.token.hasPrefix("font-")
         }
-        return scored.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.token < $1.0.token }.prefix(limit).map(\.0)
+    }
+
+    /// An ASCII letter or digit absent from a field rules it out. Spaces can be skipped.
+    /// For non-ASCII queries or fields let the original matcher decide every time.
+    private static func mask(_ folded: String) -> UInt64? {
+        var bits: UInt64 = 0
+        for byte in folded.utf8 {
+            switch byte {
+            case 97...122: bits |= 1 << (byte - 97) // a...z
+            case 48...57: bits |= 1 << (byte - 48 + 26) // 0...9
+            case 128...255: return nil
+            default: break
+            }
+        }
+        return bits
+    }
+
+    public func search(_ query: String, limit: Int = 30) -> [Cask] {
+        Self.rank(query, limit: limit, using: self)
+    }
+
+    /// The one-off search also skips preparation when there is nothing to return.
+    fileprivate static func rank(_ query: String, limit: Int, using prepared: @autoclosure () -> CaskIndex) -> [Cask] {
+        guard limit > 0 else { return [] }
+        let q = Fuzzy.fold(query)
+        guard !q.isEmpty else { return [] }
+        let index = prepared()
+        let fonts = q.contains("font")
+        let required = mask(q) ?? 0
+        let scores = index.keys.indices.compactMap { i -> (Int, Int)? in
+            let key = index.keys[i]
+            if !fonts && key.font { return nil }
+            let name = required & ~key.nameMask == 0 ? Fuzzy.score(folded: q, key: key.name) : nil
+            let token = required & ~key.tokenMask == 0 ? Fuzzy.score(folded: q, key: key.token) : nil
+            let byName = max(name ?? -1, token ?? -1)
+            if byName >= 300 { return (i, byName) }
+            // A description only counts for a real substring.
+            if required & ~key.descriptionMask == 0 && key.description.contains(q) { return (i, 200) }
+            return byName > 0 ? (i, byName) : nil
+        }
+        return scores.sorted {
+            $0.1 != $1.1 ? $0.1 > $1.1 : index.casks[$0.0].token < index.casks[$1.0].token
+        }.prefix(limit).map { index.casks[$0.0] }
+    }
+
+    /// Only the active load can publish. Its cached copy may arrive before the final answer.
+    public struct Delivery {
+        public final class Request: Sendable { fileprivate init() {} }
+        private var active: Request?
+        public private(set) var index = CaskIndex([])
+
+        public init() {}
+
+        public mutating func begin() -> Request {
+            let request = Request()
+            active = request
+            return request
+        }
+
+        public mutating func reset() { self = Delivery() }
+
+        public mutating func publish(_ prepared: CaskIndex, for request: Request, cached: Bool = false) -> Bool {
+            guard active === request else { return false }
+            index = prepared
+            if !cached { active = nil }
+            return true
+        }
     }
 }
 

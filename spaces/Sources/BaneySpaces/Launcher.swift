@@ -1479,7 +1479,7 @@ final class LauncherModel: ObservableObject {
         let installed = Brew.installedCasks()
         let casks = q.isEmpty
             ? Self.popular.compactMap { t in catalog.casks.first { $0.token == t } }
-            : Cask.search(q, in: catalog.casks, limit: 25)
+            : catalog.index.search(q, limit: 25)
         if catalog.casks.isEmpty {
             switch catalogState {
             case .loading: out.append(LauncherItem(id: "brew:loading", section: "Homebrew", title: "Loading Homebrew’s app list…",
@@ -1838,19 +1838,26 @@ struct AppEntry: Equatable {
 /// Homebrew's list of installable apps, kept on disk and refreshed once a day.
 final class CaskCatalog {
     enum State: Equatable { case idle, loading, ready, failed(String) }
-    private(set) var casks: [Cask] = []
+    private var delivery = CaskIndex.Delivery()
+    var index: CaskIndex { delivery.index }
+    var casks: [Cask] { index.casks }
     private var state = State.idle
     private var waiting: [(State) -> Void] = []
     private static let url = URL(string: "https://formulae.brew.sh/api/cask.json")!
     private static let cache = Spaces.folder.appendingPathComponent("casks.json")
 
-    func reset() { state = .idle }
+    func reset() {
+        delivery.reset()
+        waiting.removeAll()
+        state = .idle
+    }
 
     func load(_ done: @escaping (State) -> Void) {
         if state == .ready || state == .loading {
             if state == .loading { waiting.append(done) }
             return done(state)
         }
+        let request = delivery.begin()
         state = .loading
         waiting = [done]
         done(.loading)
@@ -1859,7 +1866,7 @@ final class CaskCatalog {
                 .filter { Cask.isSafeToken($0.token) }
             let age = (try? FileManager.default.attributesOfItem(atPath: Self.cache.path)[.modificationDate] as? Date)
                 .map { Date().timeIntervalSince($0) } ?? .infinity
-            if !cached.isEmpty { self?.finish(cached, .ready) }
+            if !cached.isEmpty { self?.finish(cached, .ready, request: request, cached: true) }
             guard cached.isEmpty || age > 86_400 else { return }
             URLSession.shared.dataTask(with: Self.url) { data, response, error in
                 let ok = (response as? HTTPURLResponse)?.statusCode == 200
@@ -1867,17 +1874,18 @@ final class CaskCatalog {
                 if !fresh.isEmpty {
                     try? FileManager.default.createDirectory(at: Spaces.folder, withIntermediateDirectories: true)
                     try? JSONEncoder().encode(fresh).write(to: Self.cache, options: .atomic)
-                    self?.finish(fresh, .ready)
+                    self?.finish(fresh, .ready, request: request)
                 } else if cached.isEmpty {
-                    self?.finish([], .failed(error?.localizedDescription ?? "No answer from formulae.brew.sh"))
+                    self?.finish([], .failed(error?.localizedDescription ?? "No answer from formulae.brew.sh"), request: request)
                 }
             }.resume()
         }
     }
 
-    private func finish(_ list: [Cask], _ s: State) {
+    private func finish(_ list: [Cask], _ s: State, request: CaskIndex.Delivery.Request, cached: Bool = false) {
+        let prepared = CaskIndex(list)
         DispatchQueue.main.async {
-            self.casks = list
+            guard self.delivery.publish(prepared, for: request, cached: cached) else { return }
             self.state = s
             let w = self.waiting
             if s != .loading { self.waiting = [] }
