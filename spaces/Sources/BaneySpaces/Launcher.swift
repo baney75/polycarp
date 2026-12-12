@@ -405,7 +405,7 @@ final class LauncherPanel: NSPanel {
 
 // MARK: Model
 
-struct LauncherItem: Identifiable {
+struct LauncherItem: Identifiable, LauncherHintRow {
     enum Icon {
         case file(String)
         case symbol(String)
@@ -430,6 +430,10 @@ struct LauncherItem: Identifiable {
     /// ⌘↩ does this instead, when set (a person's second action), named in the footer.
     var alternate: (() -> Void)?
     var alternateTitle = ""
+    /// Nil for information-only rows.
+    var returnHint: String? = "Open"
+    var pendingQuit: BackgroundApps.LauncherRow?
+    var alternateHint: String? { alternate == nil ? nil : alternateTitle }
 
     var target: LauncherTarget {
         LauncherTarget(id: id, section: section, title: title, subtitle: subtitle, badge: badge, workspaces: workspaces, state: state)
@@ -437,63 +441,7 @@ struct LauncherItem: Identifiable {
 }
 
 final class LauncherModel: ObservableObject {
-    enum Scope: String, CaseIterable {
-        case root, web, apps, files, install, remove, update, system, workspaces, keys
-
-        var title: String {
-            switch self {
-            case .root: "Search"
-            case .web: "Search the Web"
-            case .apps: "Apps"
-            case .files: "Files"
-            case .install: "Install"
-            case .remove: "Remove"
-            case .update: "Update"
-            case .system: "System"
-            case .workspaces: "Workspaces"
-            case .keys: "Shortcuts"
-            }
-        }
-        var symbol: String {
-            switch self {
-            case .root: "magnifyingglass"
-            case .web: "globe"
-            case .apps: "square.grid.2x2"
-            case .files: "doc.text.magnifyingglass"
-            case .install: "arrow.down.circle"
-            case .remove: "trash"
-            case .update: "arrow.triangle.2.circlepath"
-            case .system: "gearshape"
-            case .workspaces: "rectangle.split.3x3"
-            case .keys: "keyboard"
-            }
-        }
-        var blurb: String {
-            switch self {
-            case .root: ""
-            case .web: "Bangs like !yt and !i, and AI agents like !claude"
-            case .apps: "Every app on this Mac"
-            case .files: "Any file or folder in your home folder and iCloud Drive, by name"
-            case .install: "Thousands of apps from Homebrew and the App Store"
-            case .remove: "Uninstall apps Homebrew installed"
-            case .update: "Homebrew apps, macOS and Polycarp"
-            case .system: "Lock, sleep, restart, dark mode and more"
-            case .workspaces: "Type ws and an app, window title or number"
-            case .keys: "Every Polycarp shortcut and where it works (⌘K)"
-            }
-        }
-        var placeholder: String {
-            switch self {
-            case .root: "Search apps, files and the web"
-            case .files: "Search files and folders by name"
-            case .web: "Search the web, or !bang, or ? to ask"
-            case .install: "Search for an app to install"
-            case .workspaces: "Search by app, window title or number"
-            case .keys: "Search shortcuts: workspace, terminal, ⌘1"
-            default: "Search \(title.lowercased())"
-            }
-        }
-    }
+    typealias Scope = LauncherScope
 
     enum Job: Equatable { case installing, removing, failed(String) }
 
@@ -731,9 +679,11 @@ final class LauncherModel: ObservableObject {
     /// Tab: into the selected menu, or complete "Install …" from the search.
     func tab() {
         guard items.indices.contains(selected) else { return }
-        let id = items[selected].id
-        if id.hasPrefix("scope:"), let s = Scope(rawValue: String(id.dropFirst("scope:".count))) { enter(s) }
-        else if id == "find-install" || id.hasPrefix("bang-pick:") { items[selected].run() }
+        switch LauncherHints.tab(for: items[selected].id) {
+        case .menu(let scope): enter(scope)
+        case .install, .completion: items[selected].run()
+        case nil: break
+        }
     }
 
     // MARK: Building the list
@@ -849,6 +799,12 @@ final class LauncherModel: ObservableObject {
         }
         var item = LauncherItem(id: "provider:\(r.id)", section: r.section, title: r.title, subtitle: r.subtitle, icon: icon,
                                 badge: r.badge, run: { [weak self] in self?.perform(r.action) })
+        switch r.action {
+        case .none: item.returnHint = nil
+        case .copy: item.returnHint = "Copy"
+        case .contact, .contactsAccess: item.returnHint = r.badge
+        default: break
+        }
         if let second = r.second {
             item.alternate = { [weak self] in self?.perform(second) }
             item.alternateTitle = r.secondTitle
@@ -1003,8 +959,8 @@ final class LauncherModel: ObservableObject {
     }
 
     private func menuItems() -> [LauncherItem] {
-        Scope.allCases.filter { $0 != .root }.map { s in
-            LauncherItem(id: "scope:\(s.rawValue)", section: "Menu", title: s.title, subtitle: s.blurb, icon: .symbol(s.symbol),
+        Scope.menu(empty: query.isEmpty).map { s in
+            LauncherItem(id: "scope:\(s.rawValue)", section: s.section(empty: self.query.isEmpty), title: s.title, subtitle: s.blurb, icon: .symbol(s.symbol),
                          badge: "⇥", run: { [weak self] in self?.enter(s) })
         }
     }
@@ -1310,7 +1266,7 @@ final class LauncherModel: ObservableObject {
     private func workspaceItem(_ n: Int, subtitle: String) -> LauncherItem {
         LauncherItem(id: "ws:\(n)", section: "Workspaces", title: "Workspace \(n)",
                      subtitle: subtitle, icon: .symbol("\(n).square"),
-                     run: { [weak self] in self?.close(); self?.actions.switchTo(n) })
+                     run: { [weak self] in self?.close(); self?.actions.switchTo(n) }, returnHint: "Switch")
     }
 
     /// Every shortcut from the keymap, grouped as the sheet groups them, the keys at the right in the modifier the
@@ -1327,7 +1283,7 @@ final class LauncherModel: ObservableObject {
             }
             let subtitle = b.note.map { "\(b.scope.title). \($0)" } ?? b.scope.title
             return LauncherItem(id: "key:\(b.id)", section: b.group.title, title: b.title, subtitle: subtitle,
-                                icon: .symbol("keyboard"), badge: keys, run: {})
+                                icon: .symbol("keyboard"), badge: keys, run: {}, returnHint: nil)
         }
     }
 
@@ -1351,15 +1307,16 @@ final class LauncherModel: ObservableObject {
         BackgroundApps.launcherRows(resting, listed: restingListed, matches: { q.isEmpty || Fuzzy.score(q, $0) != nil }).map { e, row in
             let pid = e.pid
             let icon: LauncherItem.Icon = NSRunningApplication(processIdentifier: pid)?.bundleURL.map { .file($0.path) } ?? .symbol("app.dashed")
+            let pending = quitting.contains(pid) ? row : nil
             if row == .quit {
                 return LauncherItem(id: "quit:\(pid)", section: Self.restingSection, title: "Quit \(e.name)",
-                                    subtitle: quitting.contains(pid) ? "Quitting…" : "Running with no window", icon: icon,
-                                    run: { [weak self] in self?.quit(resting: pid) })
+                                    subtitle: pending != nil ? "Quitting…" : "Running with no window", icon: icon,
+                                    run: { [weak self] in self?.quit(resting: pid) }, returnHint: "Quit", pendingQuit: pending)
             }
             return LauncherItem(id: "resting:\(pid)", section: Self.restingSection, title: e.name,
-                                subtitle: quitting.contains(pid) ? "Quitting…" : Self.restingSubtitle(e.state) + ", ⌘Return quits", icon: icon,
+                                subtitle: pending != nil ? "Quitting…" : Self.restingSubtitle(e.state) + ", ⌘Return quits", icon: icon,
                                 run: { [weak self] in self?.close(); self?.actions.showResting(pid) },
-                                alternate: { [weak self] in self?.quit(resting: pid) }, alternateTitle: "Quit")
+                                alternate: { [weak self] in self?.quit(resting: pid) }, alternateTitle: "Quit", pendingQuit: pending)
         }
     }
 
@@ -1431,7 +1388,7 @@ final class LauncherModel: ObservableObject {
             LauncherItem(id: "cmd:\(c.0)", section: "System", title: c.0, subtitle: c.2, icon: .symbol(c.1),
                          run: { [weak self] in self?.close(); DispatchQueue.main.async(execute: c.3) },
                          alternate: c.0 == Self.notesCommand ? { [weak self] in self?.close(); DispatchQueue.main.async { self?.addToNotes(choose: true) } } : nil,
-                         alternateTitle: c.0 == Self.notesCommand ? "Choose Another File" : "")
+                         alternateTitle: c.0 == Self.notesCommand ? "Choose Another File" : "", returnHint: "Run")
         }
     }
 
@@ -1441,7 +1398,8 @@ final class LauncherModel: ObservableObject {
             out.append(LauncherItem(id: "upd:brew", section: "Update", title: "Update Homebrew Apps",
                                     subtitle: "Runs brew update and brew upgrade in Terminal, where you can watch it",
                                     icon: .symbol("shippingbox"),
-                                    run: { [weak self] in self?.close(); Brew.openInTerminal(["brew", "update"], ["brew", "upgrade"]) }))
+                                    run: { [weak self] in self?.close(); Brew.openInTerminal(["brew", "update"], ["brew", "upgrade"]) },
+                                    returnHint: "Run Update"))
         }
         out.append(LauncherItem(id: "upd:macos", section: "Update", title: "Update macOS and App Store Apps",
                                 subtitle: "Opens Software Update", icon: .symbol("apple.logo"),
@@ -1451,7 +1409,8 @@ final class LauncherModel: ObservableObject {
                                 }))
         out.append(LauncherItem(id: "upd:self", section: "Update", title: "Check for Polycarp Updates",
                                 subtitle: "Stable or Nightly, as set in Settings > Updates", icon: .symbol("square.grid.3x3.fill"),
-                                run: { [weak self] in self?.close(); self?.actions.checkForUpdates() }))
+                                run: { [weak self] in self?.close(); self?.actions.checkForUpdates() },
+                                returnHint: "Check for Updates"))
         return out
     }
 
@@ -1486,7 +1445,7 @@ final class LauncherModel: ObservableObject {
                                                    icon: .symbol("hourglass"), state: .working, run: {}))
             case .failed(let why): out.append(LauncherItem(id: "brew:failed", section: "Homebrew", title: "Couldn’t load Homebrew’s app list",
                                                            subtitle: why + ". Press ↩ to try again.", icon: .symbol("wifi.exclamationmark"),
-                                                           run: { [weak self] in self?.catalog.reset(); self?.loadCatalog() }))
+                                                           run: { [weak self] in self?.catalog.reset(); self?.loadCatalog() }, returnHint: "Retry"))
             default: break
             }
         }
@@ -1511,6 +1470,8 @@ final class LauncherModel: ObservableObject {
                                 badge: installed ? "Installed" : "Install", run: {},
                                 reveal: URL(string: c.homepage))
         if let local = Brew.appPath(for: c, installedApps: apps) { item.icon = .file(local) }
+        if !installed { item.returnHint = "Install…" }
+        else if case .symbol = item.icon { item.returnHint = nil }
         switch job {
         case .installing: item.badge = "Installing…"; item.state = .working
         case .removing: item.badge = "Removing…"; item.state = .working
@@ -1518,6 +1479,7 @@ final class LauncherModel: ObservableObject {
             item.state = .failed
             item.subtitle = why + " Press ↩ to finish in Terminal."
             item.badge = "Failed"
+            item.returnHint = "Finish in Terminal"
             item.run = { [weak self] in self?.close(); Brew.openInTerminal(["brew", "install", "--cask", c.token]) }
             return item
         case nil: break
@@ -1583,19 +1545,19 @@ final class LauncherModel: ObservableObject {
         guard Brew.path != nil else {
             return [LauncherItem(id: "rm:none", section: "Remove", title: "Homebrew isn’t installed",
                                  subtitle: "Apps from elsewhere are removed by dragging them from Applications to the Trash.",
-                                 icon: .symbol("shippingbox"), run: {})]
+                                 icon: .symbol("shippingbox"), run: {}, returnHint: nil)]
         }
         let installed = Brew.installedCasks().sorted()
         let list = installed.map { t in catalog.casks.first { $0.token == t } ?? Cask(token: t, name: t, desc: "", homepage: "") }
             .filter { q.isEmpty || Fuzzy.score(q, $0.name) != nil || Fuzzy.score(q, $0.token) != nil }
         if list.isEmpty {
             return [LauncherItem(id: "rm:empty", section: "Remove", title: q.isEmpty ? "Homebrew hasn’t installed any apps" : "No Homebrew app matches",
-                                 icon: .symbol("tray"), run: {})]
+                                 icon: .symbol("tray"), run: {}, returnHint: nil)]
         }
         return list.map { c in
             var item = LauncherItem(id: "rm:\(c.token)", section: "Installed with Homebrew", title: c.name,
                                     subtitle: c.desc.isEmpty ? c.token : c.desc, icon: .symbol("shippingbox"), badge: "Remove",
-                                    run: { [weak self] in self?.remove(c) }, reveal: URL(string: c.homepage))
+                                    run: { [weak self] in self?.remove(c) }, reveal: URL(string: c.homepage), returnHint: "Remove…")
             if let local = Brew.appPath(for: c, installedApps: apps) { item.icon = .file(local) }
             if jobs[c.token] == .removing { item.badge = "Removing…"; item.state = .working; item.run = {} }
             return item
@@ -2228,7 +2190,7 @@ struct LauncherView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { model.back() }
-                .accessibilityLabel("\(model.scope.title) menu. Press Delete to go back.")
+                .accessibilityLabel("Back to search from \(model.scope.title)")
             }
             SearchField(model: model, placeholder: model.scope.placeholder, style: field)
                 .frame(height: line)
@@ -2277,11 +2239,19 @@ struct LauncherView: View {
     }
 
     private func row<D: Dress>(_ d: D.Type, _ item: LauncherItem, _ c: LauncherStyles.Row, selected: Bool) -> some View {
+        // Fit all nine opening menus in one screen. A custom sheet owns its row layout.
+        let menu = sheet.plain && model.query.isEmpty && item.id.hasPrefix("scope:")
         // A row as short as the sheet makes it still holds its icon.
-        let icon = c.box.height.map { min(30, CGFloat($0) - 4) } ?? 30
+        let icon = c.box.height.map { min(30, CGFloat($0) - 4) } ?? (menu ? 26 : 30)
         return HStack(spacing: c.box.gap.map { CGFloat($0) } ?? 12) {
             iconView(item.icon, c.icon).modifier(D.cut(c.icon)).frame(width: icon, height: icon).modifier(D.part(c.icon))
-            names(d, item, c, subtitle: true, selected: selected).modifier(D.fit(c.box) { AnyView(names(d, item, c, subtitle: false, selected: selected)) })
+            if menu {
+                Text(item.title).font(Chrome.font(14, .semibold)).foregroundStyle(Chrome.wash())
+                    .frame(width: 132, alignment: .leading).lineLimit(1)
+                Text(item.subtitle).font(Chrome.font(12)).foregroundStyle(Chrome.muted).lineLimit(1)
+            } else {
+                names(d, item, c, subtitle: true, selected: selected).modifier(D.fit(c.box) { AnyView(names(d, item, c, subtitle: false, selected: selected)) })
+            }
             Spacer(minLength: 8)
             if item.state == .working { ProgressView().controlSize(.small).scaleEffect(0.8) }
             // The Tab hint only where Tab would act; a status such as "Installing…" always shows.
@@ -2289,7 +2259,7 @@ struct LauncherView: View {
             HStack(spacing: 3) { ForEach(item.workspaces.prefix(5), id: \.self) { WorkspaceBadge(n: $0, size: 18) } }
         }
         .padding(c.box, else: EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
-        .frame(height: c.box.height.map { CGFloat($0) } ?? 46)
+        .frame(height: c.box.height.map { CGFloat($0) } ?? (menu ? 35 : 46))
         .background(D.back(c.box, .launcherRow).fill(selected ? Chrome.lit(Chrome.accent, 0.22) : .clear).marking(selected && !c.marked))
         .overlay(alignment: .leading) {
             if selected, !c.marked || (c.box.border == nil && c.box.borderBottom == nil) {
@@ -2343,28 +2313,31 @@ struct LauncherView: View {
     }
 
     private func footer<D: Dress>(_ d: D.Type, _ c: ComputedStyle) -> some View {
-        HStack(spacing: 16) {
-            hint("↩", "Open", c)
-            hint("⌘↩", model.items.indices.contains(model.selected) && !model.items[model.selected].alternateTitle.isEmpty
-                 ? model.items[model.selected].alternateTitle : "Show in Finder", c)
-            hint("⇥", "Open menu", c)
-            if model.scope != .root { hint("⌫", "Back", c) }
+        let hints = LauncherHints(scope: model.scope, empty: model.query.isEmpty, items: model.items, selected: model.selected)
+        return HStack(spacing: 16) {
+            if let primary = hints.primary { hint(primary, c) }
+            if let alternate = hints.alternate { hint(alternate, c) }
             Spacer()
-            hint("esc", "Close", c)
+            hint(hints.escape, c)
         }
         .padding(c, else: EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 18))
         .frame(minHeight: c.padding == nil ? 34 : nil, maxHeight: c.padding == nil && c.fontSize == nil ? 34 : nil)
         .modifier(D.plate(c))
     }
 
-    private func hint(_ key: String, _ what: String, _ c: ComputedStyle) -> some View {
+    private func hint(_ hint: LauncherHints.Hint, _ c: ComputedStyle) -> some View {
         HStack(spacing: 5) {
-            Text(key).spaced(c).font(Styled.font(c, .ui, 10.5, .semibold, rounded: true))
-                .padding(.horizontal, 5).padding(.vertical, 1.5)
-                .background(Chrome.shape(.launcherKey, continuous: false).fill(c.ink(Chrome.wash(0.1), dim: 0.1)))
-            Text(c.cased(what)).spaced(c).font(Styled.font(c, .ui, 11)).lineLimit(1)
+            ForEach(hint.keys.indices, id: \.self) { i in
+                if i > 0 { Text("or").font(Styled.font(c, .ui, 11)) }
+                Text(hint.keys[i]).spaced(c).font(Styled.font(c, .ui, 10.5, .semibold, rounded: true))
+                    .padding(.horizontal, 5).padding(.vertical, 1.5)
+                    .background(Chrome.shape(.launcherKey, continuous: false).fill(c.ink(Chrome.wash(0.1), dim: 0.1)))
+            }
+            Text(c.cased(hint.action)).spaced(c).font(Styled.font(c, .ui, 11)).lineLimit(1)
         }
         .foregroundStyle(c.ink(Chrome.muted))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hint.accessibilityLabel)
     }
 }
 
