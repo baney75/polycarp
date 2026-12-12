@@ -577,7 +577,7 @@ final class LauncherModel: ObservableObject {
     /// False until the first app list lands. Until then Return waits for it (at most a second), so it never runs a web
     /// search or a file row the app you typed would have topped.
     private var appsLanded = false
-    var pendingReturn = LauncherReturn()
+    let pendingReturn = LauncherReturn()
 
     /// A new app list from a scan off the main thread: rows rebuild only when it changed. The first list keeps the top
     /// row selected unless you moved off it.
@@ -696,22 +696,17 @@ final class LauncherModel: ObservableObject {
     }
 
     func runSelected(reveal: Bool = false) {
-        if !appsLanded, selected == 0,
-           scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil) {
-            if let ticket = pendingReturn.schedule(items.first?.target, reveal: reveal) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                    self?.finishReturn(timeout: ticket)
-                }
+        let wait = !appsLanded && selected == 0 &&
+            (scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil))
+        pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal, schedule: { ticket in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.finishReturn(timeout: ticket)
             }
-            return
-        }
-        performSelected(reveal: reveal)
+        }, perform: performSelected)
     }
 
     private func finishReturn(timeout: LauncherReturn.Ticket? = nil) {
-        if let reveal = pendingReturn.take(from: items.lazy.map(\.target), timeout: timeout), selected == 0 {
-            performSelected(reveal: reveal)
-        }
+        pendingReturn.finish(from: items.lazy.map(\.target), selected: selected, timeout: timeout, perform: performSelected)
     }
 
     private func performSelected(reveal: Bool) {

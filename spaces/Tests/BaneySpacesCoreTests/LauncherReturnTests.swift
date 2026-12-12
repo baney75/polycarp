@@ -6,40 +6,86 @@ final class LauncherReturnTests: XCTestCase {
         LauncherTarget(id: id, section: "Test", title: title, subtitle: "", badge: "", workspaces: [], state: .idle)
     }
 
-    func testEitherScanOrTimeoutCanWinOnce() throws {
-        for timedOut in [false, true] {
-            var state = LauncherReturn()
-            let first = try XCTUnwrap(state.schedule(row("web"), reveal: false))
-            XCTAssertNil(state.schedule(row("web"), reveal: true), "Keep the first deadline")
-            XCTAssertEqual(state.take(from: [row("app:Notes")], timeout: timedOut ? first : nil), true)
-            XCTAssertNil(state.take(from: [row("web")], timeout: timedOut ? nil : first))
+    private final class Search {
+        let state = LauncherReturn()
+        var timers: [LauncherReturn.Ticket] = []
+        var actions: [String] = []
+        var current = "initial"
+        var hasAlternate = true
+
+        func press(_ row: LauncherTarget?, reveal: Bool = false, wait: Bool = true) {
+            state.press(wait: wait, target: row, reveal: reveal, schedule: { timers.append($0) }, perform: run)
+        }
+
+        func finish(_ rows: [LauncherTarget], timer: Int? = nil, selected: Int = 0) {
+            state.finish(from: rows, selected: selected, timeout: timer.map { timers[$0] }, perform: run)
+        }
+
+        func run(_ reveal: Bool) {
+            actions.append(reveal && hasAlternate ? "show " + current : current)
         }
     }
 
-    func testClosingAndRetypingTheSameQueryRetiresTheOldTimer() throws {
-        var state = LauncherReturn()
-        let old = try XCTUnwrap(state.schedule(row("web"), reveal: true))
-        state.cancel()
-        XCTAssertNil(state.take(from: [row("app:Notes")]))
-        let current = try XCTUnwrap(state.schedule(row("web"), reveal: false))
-        XCTAssertNil(state.take(from: [row("web")], timeout: old))
-        XCTAssertEqual(state.take(from: [row("web")], timeout: current), false)
+    func testSecondPressChoosesTheNewTargetAndKeepsTheDeadline() {
+        let web = row("web"), file = row("file")
+        for timedOut in [false, true] {
+            for keepFile in [false, true] {
+                let search = Search()
+                search.press(web)
+                search.press(file, reveal: true)
+                XCTAssertEqual(search.timers.count, 1)
+                search.current = "refreshed"
+                search.finish([keepFile ? file : web], timer: timedOut ? 0 : nil)
+                search.finish([file], timer: timedOut ? nil : 0)
+                XCTAssertEqual(search.actions, keepFile ? ["show refreshed"] : [])
+            }
+        }
+    }
+
+    func testImmediateSelectionDoesNotScheduleOrLeaveAnOldPressBehind() {
+        let search = Search()
+        search.press(row("web"))
+        search.press(row("menu"), reveal: true, wait: false)
+        XCTAssertEqual(search.actions, ["show initial"])
+        XCTAssertEqual(search.timers.count, 1)
+        search.finish([row("app:Notes")], timer: 0)
+        search.finish([row("web")])
+        XCTAssertEqual(search.actions, ["show initial"])
+    }
+
+    func testCancelAndReopenRetiresTheOldTimerEvenForTheSameQuery() {
+        let search = Search()
+        search.press(row("web"))
+        search.state.cancel()
+        search.finish([row("app:Notes")])
+        search.press(row("web"), reveal: true)
+        search.finish([row("web")], timer: 0)
+        XCTAssertTrue(search.actions.isEmpty)
+        search.hasAlternate = false
+        search.current = "app"
+        search.finish([row("app:Notes")], timer: 1)
+        XCTAssertEqual(search.actions, ["app"])
     }
 
     func testRejectsChangedMissingAndAmbiguousFallbacksAndAppNamesakes() {
         let web = row("web"), app = row("app:Notes")
         for rows in [[], [row("file")], [row("web", title: "Different")], [web, web], [app, app], [row("file"), web]] {
-            var state = LauncherReturn()
-            _ = state.schedule(web, reveal: true)
-            XCTAssertNil(state.take(from: rows))
-            XCTAssertNil(state.take(from: [web]))
+            let search = Search()
+            search.press(web, reveal: true)
+            search.finish(rows)
+            search.finish([web])
+            XCTAssertTrue(search.actions.isEmpty)
         }
-        var state = LauncherReturn()
-        _ = state.schedule(app, reveal: false)
-        XCTAssertNil(state.take(from: [row("app:Other")]))
-        _ = state.schedule(nil, reveal: false)
-        XCTAssertNil(state.take(from: [web]))
-        _ = state.schedule(nil, reveal: false)
-        XCTAssertEqual(state.take(from: [app]), false)
+        let search = Search()
+        search.press(app)
+        search.finish([row("app:Other")])
+        search.press(nil)
+        search.finish([web])
+        search.press(web)
+        search.finish([web, app], selected: 1)
+        XCTAssertTrue(search.actions.isEmpty)
+        search.press(nil)
+        search.finish([app])
+        XCTAssertEqual(search.actions, ["initial"])
     }
 }
