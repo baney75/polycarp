@@ -30,4 +30,26 @@ final class WindowNotesWiringTests: XCTestCase {
         XCTAssertTrue(code.contains("watcher.watchWindows("), "every scanned window is watched")
         XCTAssertTrue(try SourceText.code("Sources/BaneySpaces/AppDelegate.swift").contains("spaces.onWindowNote = { [weak self] cause in self?.tiling.cause(cause) }"))
     }
+
+    func testNewWindowsReachTilingBeforeTheWorkspaceRedraw() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let note = try XCTUnwrap(SourceText.block(after: "private func windowNote(", in: code))
+        let resolved = try XCTUnwrap(SourceText.block(after: "if displayResolved", in: note))
+        let saved = try XCTUnwrap(resolved.range(of: "self.persist()"))
+        let tile = try XCTUnwrap(resolved.range(of: "self.onSettled()"))
+        let redraw = try XCTUnwrap(resolved.range(of: "self.onChange?()"))
+        XCTAssertLessThan(saved.lowerBound, tile.lowerBound)
+        XCTAssertLessThan(tile.lowerBound, redraw.lowerBound)
+    }
+
+    func testAScanTilesEvenWithoutAChangeButNeverMidSwitch() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let scan = try XCTUnwrap(SourceText.block(after: "private func scanLanded(", in: code))
+        let lastWaiter = try XCTUnwrap(scan.range(of: "for run in waiters", options: .backwards))
+        let tail = scan[lastWaiter.upperBound...].filter { !$0.isWhitespace }
+        XCTAssertTrue(tail.contains("startScan()guard!switchingelse{return}"))
+        XCTAssertTrue(tail.contains("letchanged=model!=before||details!=titles"))
+        XCTAssertTrue(tail.hasSuffix("ifchanged{persist()}onSettled()ifchanged{onChange?()}}"),
+                      "An unchanged scan still looks. Only changed scans persist and redraw.")
+    }
 }

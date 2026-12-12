@@ -392,12 +392,12 @@ final class Spaces {
         if plan.serial > appliedSerial { applyScan(plan, fresh: fresh) }
         for run in waiters { run() }
         startScan()
-        // A window that came or went, or a title that changed, shows in the dock and the menu bar.
-        if !switching, model != before || details != titles {
-            persist()
-            onChange?()
-        }
-        if !switching { onSettled() }
+        guard !switching else { return }
+        // Capture what changed before tiling can swap tabs. Give frames a head start on the bar redraw.
+        let changed = model != before || details != titles
+        if changed { persist() }
+        onSettled()
+        if changed { onChange?() }
     }
 
     /// Launch, quit and lost permission only: every app asked, with the main thread waiting. `start` places every
@@ -1724,8 +1724,8 @@ final class Spaces {
                             _ = self.model.sync(seen: [id], alive: Set(self.model.home.keys).union([id]), on: appeared)
                             if let p = self.probe, p.pids.contains(pid) { self.model.assign(id, to: p.workspace, focus: false) }
                             self.persist()
-                            self.onChange?()
                             self.onSettled()
+                            self.onChange?()
                         }
                     }
                     self.refresh(full: false, asking: [pid], then: nil)
