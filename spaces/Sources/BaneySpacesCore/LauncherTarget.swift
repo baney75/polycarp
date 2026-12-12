@@ -39,3 +39,53 @@ public struct LauncherTarget: Equatable {
         return i
     }
 }
+
+/// A cold search may acquire an app before its provisional web or file result.
+/// Match the last press or the newly indexed app, never a different fallback.
+public final class LauncherReturn {
+    public final class Ticket {
+        fileprivate var target: LauncherTarget?
+        fileprivate var reveal: Bool
+        fileprivate init(_ target: LauncherTarget?, reveal: Bool) {
+            self.target = target
+            self.reveal = reveal
+        }
+    }
+
+    private var pending: Ticket?
+    public init() {}
+
+    /// Let a second press choose a different result without extending the wait.
+    public func press(wait: Bool, target: @autoclosure () -> LauncherTarget?, reveal: Bool,
+                      schedule: (Ticket) -> Void, perform: (Bool) -> Void) {
+        guard wait else {
+            cancel()
+            perform(reveal)
+            return
+        }
+        if let pending {
+            pending.target = target()
+            pending.reveal = reveal
+            return
+        }
+        let ticket = Ticket(target(), reveal: reveal)
+        pending = ticket
+        schedule(ticket)
+    }
+
+    public func cancel() { pending = nil }
+
+    /// The scan and its timeout race for a single action. Old timeouts cannot
+    /// cancel a new ticket, even when the user types the same query again.
+    public func finish<C: Collection>(from rows: C, selected: Int, timeout: Ticket? = nil,
+                                      perform: (Bool) -> Void)
+        where C.Element == LauncherTarget {
+        guard let ticket = pending, timeout == nil || ticket === timeout else { return }
+        pending = nil
+        guard selected == 0, let first = rows.first else { return }
+        let appArrived = first.id.hasPrefix("app:") && ticket.target?.id.hasPrefix("app:") != true
+        let wanted = appArrived ? first : ticket.target
+        guard wanted?.resolve(in: rows) == rows.startIndex else { return }
+        perform(ticket.reveal)
+    }
+}

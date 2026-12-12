@@ -328,7 +328,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
-        model.pendingReturn = nil
+        model.pendingReturn.cancel()
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         guard let p = panel, p.isVisible else { return }
         p.orderOut(nil)
@@ -500,6 +500,7 @@ final class LauncherModel: ObservableObject {
     @Published var query = "" {
         didSet {
             guard query != oldValue else { return }
+            pendingReturn.cancel()
             let started = ProcessInfo.processInfo.systemUptime
             selected = 0
             rebuild()
@@ -576,8 +577,7 @@ final class LauncherModel: ObservableObject {
     /// False until the first app list lands. Until then Return waits for it (at most a second), so it never runs a web
     /// search or a file row the app you typed would have topped.
     private var appsLanded = false
-    /// A Return pressed before the first app list landed (its reveal flag).
-    var pendingReturn: Bool?
+    let pendingReturn = LauncherReturn()
 
     /// A new app list from a scan off the main thread: rows rebuild only when it changed. The first list keeps the top
     /// row selected unless you moved off it.
@@ -590,7 +590,7 @@ final class LauncherModel: ObservableObject {
             ContactsLibrary.shared.provider.useApps(fresh.map(\.name))
             if first, selected == 0 { rebuild() } else { rebuildKeepingSelection() }
         }
-        if let reveal = pendingReturn { pendingReturn = nil; runSelected(reveal: reveal) }
+        finishReturn()
     }
 
     /// The same scan, after Homebrew installed or removed an app.
@@ -608,7 +608,7 @@ final class LauncherModel: ObservableObject {
         query = ""
         field?.stringValue = ""
         selected = 0
-        pendingReturn = nil
+        pendingReturn.cancel()
         running = actions.workspacesByApp()
         runningPids = RunningApps.byPath
         resting = []
@@ -658,6 +658,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func enter(_ s: Scope) {
+        pendingReturn.cancel()
         scope = s
         query = ""
         field?.stringValue = ""
@@ -689,23 +690,26 @@ final class LauncherModel: ObservableObject {
     // MARK: Keys
 
     func move(_ by: Int) {
+        pendingReturn.cancel()
         guard !items.isEmpty else { return }
         selected = (selected + by + items.count) % items.count
     }
 
     func runSelected(reveal: Bool = false) {
-        guard appsLanded else {
-            if pendingReturn == nil {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                    guard let self, let reveal = self.pendingReturn else { return }
-                    self.pendingReturn = nil
-                    self.appsLanded = true
-                    self.runSelected(reveal: reveal)
-                }
+        let wait = !appsLanded && selected == 0 &&
+            (scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil))
+        pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal, schedule: { ticket in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.finishReturn(timeout: ticket)
             }
-            pendingReturn = reveal
-            return
-        }
+        }, perform: performSelected)
+    }
+
+    private func finishReturn(timeout: LauncherReturn.Ticket? = nil) {
+        pendingReturn.finish(from: items.lazy.map(\.target), selected: selected, timeout: timeout, perform: performSelected)
+    }
+
+    private func performSelected(reveal: Bool) {
         guard items.indices.contains(selected) else { return }
         let item = items[selected]
         if reveal, let alternate = item.alternate { return alternate() }
@@ -718,6 +722,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func run(_ item: LauncherItem) {
+        pendingReturn.cancel()
         guard let i = item.target.resolve(in: items.lazy.map(\.target)) else { return }
         selected = i
         items[i].run()
