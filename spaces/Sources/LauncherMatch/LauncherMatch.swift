@@ -103,7 +103,11 @@ public enum Match {
             guard let score = Match.score(self, name) else { return direct }
             // A direct substring is worth at least 401. Even recent, running apps (+75)
             // should stay below it when they only matched scattered letters or a typo.
-            return min(300, max(1, score))
+            // Scale long queries together. Clipping each score to 300 ties good matches
+            // with weaker ones and lets alphabetical order choose the winner.
+            let bonus = Int(Match.afterSpace)
+            let ceiling = letters.count * (Int(Match.letter) + bonus) + words.count * bonus + 40
+            return max(1, score * 300 / max(300, ceiling))
         }
 
         /// Every word's letters back to back, and where each word starts and ends in them.
