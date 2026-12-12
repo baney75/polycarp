@@ -125,6 +125,19 @@ final class RankingTableTests: XCTestCase {
         XCTAssertLessThanOrEqual(Match.Query("SomethingWithAnExtremelyLongNmae").appScore(long, direct: nil) ?? Int.max, 300)
     }
 
+    func testLongReorderedNamesKeepTheirRankingBelowDirectHits() throws {
+        let query = Match.Query("settings system")
+        let name = Match.Name("System Settings")
+        let shorter = try XCTUnwrap(query.appScore(name, direct: nil))
+        let longer = try XCTUnwrap(query.appScore(Match.Name("Advanced System Settings"), direct: nil))
+        XCTAssertGreaterThan(shorter, longer)
+        XCTAssertEqual(query.appScore(name, direct: 300), shorter)
+        XCTAssertEqual(query.appScore(name, direct: 301), 301)
+        let substring = try XCTUnwrap(query.appScore(Match.Name("My Settings System"), direct: 401))
+        XCTAssertEqual(substring, 401)
+        XCTAssertGreaterThan(substring, shorter + 75)
+    }
+
     func testAppSearchSkipsImpossibleNamesBeforeScanningStrings() {
         var scanned = 0
         func scan() -> Int? { scanned += 1; return nil }
