@@ -37,16 +37,18 @@ extension Spaces {
         }
         // A probe's workspace is in sight off screen, with its helpers' windows alone (spec/tiling-speed.md R-TS12.5).
         if let p = probe, let area = probeArea(displays, bar: bar) { shown[p.workspace] = .init(display: TilingProbe.display, area: area) }
-        let inSight = Set(model.home.filter { id, n in
-            shown[n] != nil && (n != probe?.workspace || window(id).map { probe?.pids.contains($0.pid) == true } == true)
-        }.keys)
+        var mine: [WindowID: Window] = [:]
+        var inSight = Set<WindowID>()
+        for (id, n) in model.home {
+            guard let w = window(id), w.temporaryForTiling != true else { continue }
+            mine[id] = w
+            if shown[n] != nil, n != probe?.workspace || probe?.pids.contains(w.pid) == true { inSight.insert(id) }
+        }
         let places = WindowMoves.places(of: inSight)
         let full = Windows.fullScreenFrames()
-        var mine: [WindowID: Window] = [:]
         var facts: [TilingFacts] = []
         for (id, n) in model.home {
-            guard let w = window(id) else { continue }
-            mine[id] = w
+            guard let w = mine[id] else { continue }
             var f = TilingFacts(id: id, pid: w.pid, bundle: "", workspace: n, frame: places[id]?.bounds)
             f.onScreen = places[id]?.onScreen ?? false
             f.minimized = minimizedJustNow(id) || !f.onScreen && isMinimized(id)

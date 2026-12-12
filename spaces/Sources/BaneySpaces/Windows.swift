@@ -21,6 +21,9 @@ struct Window {
     let element: AXUIElement
     let pid: pid_t
     let appName: String
+    /// A modal or reclassified panel keeps its workspace, but is never a tile.
+    /// Nil means this scan could not read the standard window's modal flag.
+    var temporaryForTiling: Bool? = nil
 
     var frame: CGRect? {
         guard Windows.isResponsive(pid), let p: CGPoint = element.value(kAXPositionAttribute, .cgPoint),
@@ -399,15 +402,16 @@ enum Windows {
                 let (subrole, modal, title, minimized, fullScreen) = el.scanAttributes(scanAttrs)
                 guard let subrole else { continue }
                 if subrole == kAXStandardWindowSubrole as String {
-                    a.windows.append(Window(id: id, element: el, pid: pid, appName: name))
+                    a.windows.append(Window(id: id, element: el, pid: pid, appName: name, temporaryForTiling: modal))
                     a.details[id] = WindowDetails(title: title, minimized: minimized)
+                    if modal == true {
+                        asks.append(.init(id: id, pid: pid, subrole: subrole, modal: true))
+                        continue
+                    }
                     var settable = DarwinBoolean(false)
                     if AXUIElementIsAttributeSettable(el, kAXSizeAttribute as CFString, &settable) == .success {
                         a.tiling[id] = (resizable: settable.boolValue, fullScreen: fullScreen)
                     }
-                    // A standard window that blocks its app (a lent app's modal) waits on you too:
-                    // placed like any window, and marked when it is out of sight.
-                    if modal == true { asks.append(.init(id: id, pid: pid, subrole: subrole, modal: true)) }
                     continue
                 }
                 a.notWindows.insert(id)
