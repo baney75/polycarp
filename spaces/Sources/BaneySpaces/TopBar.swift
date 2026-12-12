@@ -359,40 +359,32 @@ final class TopBar {
         }
         let selfPID = getpid()
         let ignoredIDs = Set(panels.values.compactMap { $0.windowNumber > 0 ? UInt32($0.windowNumber) : nil })
-        let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        var windows: [BarFullScreen.Window] = []
-        windows.reserveCapacity(raw.count)
-        var bundlesByPID: [Int32: String?] = [:]
-        for info in raw {
-            guard let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue,
-                  let box = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: box) else { continue }
-            let owner = info[kCGWindowOwnerName as String] as? String ?? ""
-            var candidate = BarFullScreen.Window(id: wid, pid: pid, owner: owner, frame: frame,
-                                                 layer: layer, alpha: alpha, ignoresEvents: false)
-            guard BarFullScreen.isCandidate(candidate, selfPID: selfPID, ignoredIDs: ignoredIDs) else { continue }
-            if layer == 0 || displays.contains(where: { BarFullScreen.covers(frame, display: $0.frame) }) {
-                let bundleID: String?
-                if let cached = bundlesByPID[pid] {
-                    bundleID = cached
-                } else {
-                    let resolved = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-                    bundlesByPID[pid] = resolved
-                    bundleID = resolved
-                }
-                candidate.bundleID = bundleID
-                guard BarFullScreen.isCandidate(candidate, selfPID: selfPID, ignoredIDs: ignoredIDs) else { continue }
-                if !PressTarget.takesPress(alpha: alpha, tags: TopDragWatcher.tags(of: wid)) {
-                    candidate.ignoresEvents = true
-                }
-            }
-            windows.append(candidate)
+        // Do not bridge the entire window list into Swift dictionaries on every workspace switch.
+        let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as NSArray? ?? []
+        let windows = raw.lazy.compactMap { record -> BarFullScreen.Window? in
+            guard let info = record as? NSDictionary,
+                  let wid = (info[kCGWindowNumber] as? NSNumber)?.uint32Value,
+                  let pid = (info[kCGWindowOwnerPID] as? NSNumber)?.int32Value,
+                  let layer = (info[kCGWindowLayer] as? NSNumber)?.intValue,
+                  let alpha = (info[kCGWindowAlpha] as? NSNumber)?.doubleValue,
+                  let box = info[kCGWindowBounds] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: box) else { return nil }
+            return BarFullScreen.Window(id: wid, pid: pid, owner: info[kCGWindowOwnerName] as? String ?? "",
+                                        frame: frame, layer: layer, alpha: alpha)
         }
+        var bundlesByPID: [Int32: String?] = [:]
         return BarFullScreen.hiddenDisplays(displays, spaces: spaces, windows: windows,
-                                            selfPID: selfPID, ignoredIDs: ignoredIDs)
+                                            selfPID: selfPID, ignoredIDs: ignoredIDs) { window in
+            var candidate = window
+            if let cached = bundlesByPID[window.pid] {
+                candidate.bundleID = cached
+            } else {
+                candidate.bundleID = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier
+                bundlesByPID.updateValue(candidate.bundleID, forKey: window.pid)
+            }
+            guard BarFullScreen.isCandidate(candidate, selfPID: selfPID, ignoredIDs: ignoredIDs) else { return false }
+            return PressTarget.takesPress(alpha: window.alpha, tags: TopDragWatcher.tags(of: window.id))
+        }
     }
 
     private func startFullScreenTimer() {

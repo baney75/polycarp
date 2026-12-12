@@ -161,6 +161,60 @@ final class BarFullScreenTests: XCTestCase {
         XCTAssertTrue(BarFullScreen.fullScreenOn(display: laptop, windows: [onExternal, gameOnLaptop], selfPID: selfPID))
     }
 
+    func testResolveOnlyWindowsThatCanStillDecideADisplay() {
+        let all = laptop.union(external)
+        let front = [
+            win(all, layer: 21, owner: "Notification Center", id: 1),
+            win(laptop.insetBy(dx: 30, dy: 30), layer: 3, id: 2),
+            win(all, layer: 21, owner: "Mitteilungszentrale", id: 3),
+            win(all, id: 4), // click-through
+            win(laptop.insetBy(dx: 40, dy: 40), id: 5), win(laptop, id: 6), win(external, id: 7),
+        ]
+        let records = front + Array(repeating: win(all), count: 600)
+        var decoded = 0, identities = [UInt32](), tags = [UInt32]()
+        let windows = records.lazy.map { w in decoded += 1; return w }
+        let hidden = BarFullScreen.hiddenDisplays(displays, spaces: .init(), windows: windows, selfPID: selfPID) { w in
+            identities.append(w.id)
+            if w.id == 3 { return false }
+            tags.append(w.id)
+            return w.id != 4
+        }
+        XCTAssertEqual(hidden, [2])
+        XCTAssertEqual(decoded, front.count)
+        XCTAssertEqual(identities, [3, 4, 5, 7])
+        XCTAssertEqual(tags, [4, 5, 7])
+        decoded = 0
+        let native = BarFullScreen.SpacesState(allDisplays: true)
+        XCTAssertEqual(BarFullScreen.hiddenDisplays(displays, spaces: native, windows: windows, selfPID: selfPID), [1, 2])
+        XCTAssertTrue(BarFullScreen.hiddenDisplays([], spaces: .init(), windows: windows, selfPID: selfPID).isEmpty)
+        XCTAssertEqual(decoded, 0)
+    }
+
+    func testOnePassMatchesIndependentScansInDifferentOrders() {
+        let both = laptop.union(external)
+        let frames = [laptop, external, both, external.insetBy(dx: 30, dy: 30), CGRect.zero,
+                      CGRect(x: 1460, y: 30, width: 200, height: 300)]
+        var state: UInt64 = 117
+        func draw(_ n: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1
+            return Int(state >> 32) % n
+        }
+        for _ in 0..<256 {
+            let spaces = BarFullScreen.SpacesState(displays: draw(5) == 0 ? ["EXTERNAL-UUID"] : [])
+            var records = [BarFullScreen.Window]()
+            for i in 0..<draw(40) {
+                records.append(win(frames[draw(frames.count)], layer: draw(3), pid: draw(8) == 0 ? selfPID : 100,
+                                   bundleID: draw(5) == 0 ? "com.apple.notificationcenterui" : nil,
+                                   alpha: draw(6) == 0 ? 0 : 1, ignoresEvents: draw(5) == 0, id: UInt32(i)))
+            }
+            let expected = displays.filter { d in
+                spaces.has(d.key) || BarFullScreen.fullScreenOn(display: d.frame, windows: records, selfPID: selfPID, ignoredIDs: [3])
+            }
+            XCTAssertEqual(BarFullScreen.hiddenDisplays(displays, spaces: spaces, windows: records,
+                                                       selfPID: selfPID, ignoredIDs: [3]), Set(expected.map(\.id)))
+        }
+    }
+
     func testTopBarAndTilingWiringPreserveReservedFramesAndSyncOnSpaceChange() throws {
         let topBar = try Repo.text("Sources/BaneySpaces/TopBar.swift")
         XCTAssertTrue(topBar.contains("static private(set) var reservedFrames: [CGRect] = []"))
