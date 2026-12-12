@@ -210,6 +210,11 @@ enum Render {
             guard save(TopBarView(model: topBar, display: id, screen: screen, sides: (left: 656, right: 656)).background(Color(white: 0.35)), "topbar-notch.png", CGSize(width: 1512, height: 37)) else { return 1 }
             topBar.notices = "3"
             guard save(TopBarView(model: topBar, display: id, screen: screen, sides: nil).background(Color(white: 0.35)), "topbar-notices.png", CGSize(width: 1512, height: 26)) else { return 1 }
+            for count in ["9", "10", "99+"] {
+                topBar.notices = count
+                guard save(TopBarView(model: topBar, display: id, screen: screen, sides: (left: 656, right: 656)).background(Color(white: 0.35)),
+                           "topbar-notices-\(count).png", CGSize(width: 1512, height: 37)) else { return 1 }
+            }
             // The bar as a working Mac has it: the front app's menus, its status items, the battery and a strip of workspaces.
             topBar.bar.left = [.mark, .workspaces, .split, .appMenus]
             topBar.bar.center = [.clock]
@@ -337,6 +342,16 @@ enum Render {
         guard save(AgentsList(model: topBar, room: 620, open: { _ in }) {}.padding(20), "agents.png", CGSize(width: 380, height: 0)) else { return 1 }
         guard save(BarCalendar(model: CalendarModel(now: topBar.now)) {}.padding(20), "calendar.png", CGSize(width: 316, height: 0)) else { return 1 }
         guard save(NoticeList(watcher: notices, room: 620) {}.padding(20), "notices.png", CGSize(width: 412, height: 0)) else { return 1 }
+        if only.hasPrefix("notices") {
+            shelf.see()
+            for i in 1...NoticeShelf.most {
+                let title = "Service update \(i) for people arriving at the north entrance this Saturday"
+                let message = "The north entrance is closed. Follow the signs from the parking lot to the west door. The first shuttle leaves at 8:30. Contact the front desk if you need a ride."
+                shelf.take(NoticeReader.read([NoticeNode(subrole: "AXNotificationCenterBanner", label: "Mail, \(title), \(message)")]), at: topBar.now)
+            }
+            notices.sample(shelf)
+            guard save(NoticeList(watcher: notices, room: 620) {}.padding(20), "notices-full.png", CGSize(width: 412, height: 0)) else { return 1 }
+        }
         notices.sample(NoticeShelf())
         guard save(NoticeList(watcher: notices, room: 620, trusted: true) {}.padding(20), "notices-empty.png", CGSize(width: 412, height: 0)) else { return 1 }
 

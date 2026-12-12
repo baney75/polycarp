@@ -25,6 +25,11 @@ it may the appearance settings, and the `set` is logged with who asked.
 - **Clock** (center on Windows): the day and the time, `Saturday 22:04`, or `Saturday 10:04` on a 12-hour clock, with
   no AM or PM (`bar::clock`; macOS's `clock` module has the same time). Windows follows its own time format: a pattern
   with an `H` is 24 hours (`bar::clock_is_24h`).
+- **Notifications** (macOS): a quiet bell takes one slot. The unread count keeps the same width from 1 to 99
+  and reads `99+` above that. The panel shows each app's newest message first and a count for groups of two
+  or more. The timestamp stays visible when the pointer moves over a message. Dismiss has its own button
+  beside the message and remains an accessibility action on it. Clear removes the app's group. Under Quiet,
+  Unmute brings that app's banners back.
 - **Mark** (right on Windows): Polycarp's mark. On Windows it opens nothing yet.
 
 On Windows the current workspace's number is drawn in `foreground` with a 2 px `accent` line under it, the others in

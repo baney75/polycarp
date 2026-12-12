@@ -14,17 +14,22 @@ struct NoticeList: View {
     var trusted = AX.isTrusted
     let close: () -> Void
 
-    private var groups: [NoticeShelf.Group] { watcher.shelf.groups }
-
     var body: some View {
+        let groups = watcher.shelf.groups
+        let height = max(160, room - (watcher.quiet.isEmpty ? 92 : 124) - sheet.more)
         VStack(alignment: .leading, spacing: 0) {
-            header
-            if groups.isEmpty { empty } else {
+            header(showClear: !groups.isEmpty)
+            if groups.isEmpty {
+                empty
+            } else if watcher.shelf.notices.count > 12 {
+                // A long shelf would lay out every row twice just to decide to scroll.
+                ScrollView { list(groups, scrolling: true) }.frame(height: height)
+            } else {
                 ViewThatFits(in: .vertical) {
-                    list
-                    ScrollView { list }.scrollIndicators(.automatic)
+                    list(groups)
+                    ScrollView { list(groups, scrolling: true) }
                 }
-                .frame(maxHeight: max(160, room - (watcher.quiet.isEmpty ? 92 : 124) - sheet.more))
+                .frame(maxHeight: height)
             }
             footer
         }
@@ -36,26 +41,35 @@ struct NoticeList: View {
         .environment(\.colorScheme, Chrome.scheme)
     }
 
-    private var header: some View {
+    private func header(showClear: Bool) -> some View {
         let c = sheet.heading
         return HStack(spacing: 8) {
             Text(c.cased("Notifications")).spaced(c).font(Styled.font(c, .ui, 14, .semibold)).foregroundStyle(c.ink(Chrome.wash())).opacity(c.opacity ?? 1)
             Spacer(minLength: 8)
-            if !groups.isEmpty { BarPanelButton("Clear all", style: sheet.button) { watcher.clearAll() } }
+            if showClear {
+                BarPanelButton("Clear all", style: sheet.button) { watcher.clearAll() }
+                    .background(BarShape.face.fill(Chrome.cell(0.09)))
+            }
         }
         .padding(.leading, 16).padding(.trailing, 10).padding(.top, 12).padding(.bottom, 8)
     }
 
-    private var list: some View {
+    private func list(_ groups: [NoticeShelf.Group], scrolling: Bool = false) -> some View {
         let gap = sheet.panel.gap.map { CGFloat($0) } ?? 2
-        return VStack(alignment: .leading, spacing: 12 + gap) {
-            ForEach(groups) { g in
-                VStack(alignment: .leading, spacing: gap) {
-                    groupHeader(g)
-                    ForEach(g.notices) { n in
-                        NoticeRow(notice: n, icon: watcher.icon(n), open: { watcher.open(n); close() }, dismiss: { watcher.dismiss(n) })
-                    }
+        let rows = ForEach(groups) { g in
+            Section {
+                ForEach(g.notices) { n in
+                    NoticeRow(notice: n, icon: watcher.icon(n), open: { watcher.open(n); close() }, dismiss: { watcher.dismiss(n) })
                 }
+            } header: {
+                groupHeader(g).padding(.top, g.id == groups.first?.id ? 0 : 8)
+            }
+        }
+        return Group {
+            if scrolling {
+                LazyVStack(alignment: .leading, spacing: gap) { rows }
+            } else {
+                VStack(alignment: .leading, spacing: gap) { rows }
             }
         }
         .padding(.horizontal, 8).padding(.bottom, 10)
@@ -66,17 +80,23 @@ struct NoticeList: View {
         let isQuiet = watcher.quiet[g.id] != nil, c = sheet.section, icon = sheet.icon
         return HStack(spacing: 7) {
             if !icon.isHidden, let url = watcher.app(g.id, name: g.app) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 16, height: 16)
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 18, height: 18)
                     .corners(icon).opacity(icon.opacity ?? 1)
             }
-            Text(c.cased(g.app)).spaced(c).font(Styled.font(c, .ui, 12, .semibold)).foregroundStyle(c.ink(Chrome.wash(0.8), dim: 0.8)).lineLimit(1)
+            Text(c.cased(g.app)).spaced(c).font(Styled.font(c, .ui, 13, .semibold)).foregroundStyle(c.ink(Chrome.wash())).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            if g.notices.count > 1 {
+                Text(String(g.notices.count)).font(Styled.font(c, .ui, 11, .medium)).monospacedDigit()
+                    .foregroundStyle(c.ink(Chrome.wash(0.8))).fixedSize()
+                    .accessibilityLabel("\(g.notices.count) notifications")
+            }
             Spacer(minLength: 8)
             if g.notices.allSatisfy(\.named) {
-                BarPanelButton(symbol: isQuiet ? "bell.slash.fill" : "bell.slash", isQuiet ? "Show \(g.app)'s banners again" : "Keep \(g.app) quiet", style: sheet.button) {
+                BarPanelButton(symbol: isQuiet ? "bell.slash.fill" : "bell", isQuiet ? "Show \(g.app)'s banners again" : "Keep \(g.app) quiet", style: sheet.button) {
                     watcher.setQuiet(g.id, name: g.app, !isQuiet)
                 }
             }
-            BarPanelButton(symbol: "xmark", "Clear \(g.app)", style: sheet.button) { watcher.clear(g) }
+            BarPanelButton("Clear", help: "Clear \(g.app)", style: sheet.button) { watcher.clear(g) }
         }
         .padding(c, else: EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 0))
         .background { StyledBack(c) }
@@ -102,11 +122,16 @@ struct NoticeList: View {
             if c.border == nil { Chrome.edge(0.14).frame(height: 1) }
             if !watcher.quiet.isEmpty {
                 HStack(spacing: 4) {
+                    Image(systemName: "bell.slash.fill").accessibilityHidden(true)
+                        .font(Styled.font(c, .ui, 11)).foregroundStyle(c.ink(Chrome.wash(0.72)))
                     Text(c.cased("Quiet")).spaced(c).font(Styled.font(c, .ui, 11.5)).foregroundStyle(c.ink(Chrome.wash(0.72)))
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 2) {
+                        HStack(spacing: 5) {
                             ForEach(watcher.quiet.sorted { $0.value < $1.value }, id: \.key) { key, name in
-                                BarPanelButton(name, help: "Show \(name)'s banners again", style: sheet.button) { watcher.setQuiet(key, name: name, false) }
+                                BarPanelButton("Unmute \(name)", help: "Show \(name)'s banners again", style: sheet.button) {
+                                    watcher.setQuiet(key, name: name, false)
+                                }
+                                .background(BarShape.face.fill(Chrome.cell(0.1)))
                             }
                         }
                     }
@@ -140,21 +165,21 @@ private struct NoticeRow: View {
         let b = notice.banner
         let heading = [b.title, b.subtitle, b.body].first { !$0.isEmpty } ?? b.app
         let when = notice.at.formatted(Calendar.current.isDateInToday(notice.at) ? .dateTime.hour().minute() : .dateTime.month().day().hour().minute())
-        ZStack(alignment: .topTrailing) {
+        HStack(alignment: .top, spacing: 0) {
             Button(action: open) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if !notice.seen { Chrome.mark().fill(Chrome.accent).frame(width: 7, height: 7) }
                         if let icon {
                             Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
                                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                         }
-                        if !notice.seen { Chrome.mark().fill(Chrome.accent).frame(width: 6, height: 6) }
                         Text(c.title.cased(heading)).spaced(c.title).font(Styled.font(c.title, .ui, 13, .semibold)).foregroundStyle(c.title.ink(Chrome.wash()))
-                            .opacity(c.title.opacity ?? 1).lineLimit(heading == b.body ? 3 : 1).multilineTextAlignment(.leading)
-                        Spacer(minLength: 8)
+                            .opacity(c.title.opacity ?? 1).lineLimit(heading == b.body ? 3 : 2).multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
                         if !c.time.isHidden {
                             Text(c.time.cased(when)).spaced(c.time).font(Styled.font(c.time, .ui, 11)).foregroundStyle(c.time.ink(Chrome.wash(0.72)))
-                                .lineLimit(c.time.hasFont ? 1 : nil).opacity(over ? 0 : c.time.opacity ?? 1)
+                                .monospacedDigit().lineLimit(1).layoutPriority(1).opacity(c.time.opacity ?? 1)
                         }
                     }
                     if !b.subtitle.isEmpty, heading != b.subtitle {
@@ -162,21 +187,24 @@ private struct NoticeRow: View {
                             .opacity(c.text.opacity ?? 1).lineLimit(1)
                     }
                     if !b.body.isEmpty, heading != b.body {
-                        Text(c.text.cased(b.body)).spaced(c.text).font(Styled.font(c.text, .ui, 12)).foregroundStyle(c.text.ink(Chrome.wash(0.75)))
+                        Text(c.text.cased(b.body)).spaced(c.text).font(Styled.font(c.text, .ui, 12)).foregroundStyle(c.text.ink(Chrome.wash(0.84)))
                             .opacity(c.text.opacity ?? 1).lineLimit(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(c.box, else: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+                .padding(c.box, else: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 4))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(StyledBack(c.box, .launcherRow).fill(Chrome.cell(over ? 0.12 : 0.06)).marking(over && !c.marked))
-                .opacity(c.box.opacity ?? 1)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel([notice.seen ? "" : "New", b.app, b.title, b.subtitle, b.body, when].filter { !$0.isEmpty }.joined(separator: ", "))
             .accessibilityAction(named: "Dismiss", dismiss)
-            BarPanelButton(symbol: "xmark", "Dismiss", style: styles.book.notifications.button, action: dismiss).opacity(over ? 1 : 0).padding(3)
+            .accessibilityIdentifier("notice.open")
+            BarPanelButton(symbol: "xmark", "Dismiss", help: "Dismiss \(heading)", style: styles.book.notifications.button, action: dismiss)
+                .accessibilityIdentifier("notice.dismiss")
+                .padding(.top, 4).padding(.trailing, 4)
         }
+        .background(StyledBack(c.box, .launcherRow).fill(Chrome.cell(over ? 0.12 : 0.06)).marking(over && !c.marked))
+        .opacity(c.box.opacity ?? 1)
         .onHover { over = $0 }
     }
 }

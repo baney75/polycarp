@@ -241,6 +241,44 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(s.notices.count, 2)
     }
 
+    func testMixedBurstsKeepOrderAndIdentityAcrossTheLimit() {
+        for size in [199, 200, 201] {
+            var s = NoticeShelf()
+            s.quiet = ["Quiet"]
+            func item(_ i: Int) -> NoticeBanner {
+                NoticeBanner(app: i.isMultiple(of: 2) ? "Mail" : "Quiet", bundle: nil, title: String(i),
+                             subtitle: "", body: "Text", path: [i], close: nil)
+            }
+            let stack = (0..<size).map(item)
+            let initial = s.take(.init(centerOpen: false, banners: stack), at: now)
+            XCTAssertEqual(initial.map(\.id), Array(1...size))
+            XCTAssertEqual(s.notices.map(\.banner), Array(stack.prefix(200)))
+            XCTAssertEqual(s.count, "99+")
+            s.see()
+            let kept = s.notices[2].id
+            s.dismiss(s.notices[1].id)
+            var moved = item(2)
+            moved.path = [17]
+            let update = [item(302), item(1), moved, item(0), item(301), item(0), item(303)]
+            let came = s.take(.init(centerOpen: false, banners: update), at: now + 1)
+            XCTAssertEqual(came.map(\.banner.title), ["303", "0", "301", "302"])
+            XCTAssertEqual(s.notices.map(\.banner), Array(([item(302), item(301), item(0), item(303), moved] + stack.dropFirst(3)).prefix(200)))
+            XCTAssertEqual(s.notices[4].id, kept)
+            XCTAssertEqual(s.notices[4].at, now)
+            XCTAssertTrue(s.notices.prefix(5).allSatisfy(\.live))
+            XCTAssertFalse(s.notices[5].live)
+            XCTAssertEqual(s.unread, 2)
+            XCTAssertEqual(s.groups.map(\.id), ["Mail", "Quiet"])
+            for g in s.groups { XCTAssertEqual(g.notices, s.notices.filter { $0.key == g.id }) }
+            s.clear(key: "Mail")
+            XCTAssertEqual(s.unread, 0)
+            XCTAssertEqual(s.groups.map(\.id), ["Quiet"])
+            s.clearAll()
+            XCTAssertTrue(s.take(.init(centerOpen: false, banners: update), at: now + 2).isEmpty)
+            XCTAssertTrue(s.notices.isEmpty)
+        }
+    }
+
     func testTheShelfIsBounded() {
         var s = NoticeShelf()
         for i in 0..<(NoticeShelf.most + 20) { s.take(screen(banner("A", "\(i)", "x")), at: now) }

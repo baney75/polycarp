@@ -873,6 +873,20 @@ final class StyleSheetTests: XCTestCase {
         XCTAssertEqual(StyleBook.empty.notifications.more, 0)
     }
 
+    func testNotificationsShareOneGroupingAndNeverReplaceTheTimeWithDismiss() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/NoticePanel.swift")
+        XCTAssertEqual(code.components(separatedBy: "watcher.shelf.groups").count, 2)
+        XCTAssertTrue(code.contains("let groups = watcher.shelf.groups"))
+        XCTAssertTrue(code.contains(#"isQuiet ? "bell.slash.fill" : "bell""#))
+        XCTAssertTrue(code.contains("LazyVStack") && code.contains("list(groups, scrolling: true)"))
+        let row = try XCTUnwrap(SourceText.block(after: "struct NoticeRow:", in: code))
+        XCTAssertTrue(row.contains("HStack(alignment: .top, spacing: 0)"))
+        XCTAssertFalse(row.contains("ZStack("))
+        XCTAssertFalse(row.contains("opacity(over ? 0"))
+        XCTAssertTrue(row.contains(".accessibilityAction(named: \"Dismiss\", dismiss)"))
+        XCTAssertTrue(row.contains("accessibilityIdentifier(\"notice.dismiss\")"))
+    }
+
     func testTheNotificationsDrawFromTheSheet() throws {
         let code = try SourceText.code("Sources/BaneySpaces/NoticePanel.swift")
         for part in ["styles.book.notifications", "sheet.panel", "sheet.heading", "sheet.section", "sheet.icon", "sheet.footer", "- sheet.more", "c.box", "c.title", "c.text", "c.time",
