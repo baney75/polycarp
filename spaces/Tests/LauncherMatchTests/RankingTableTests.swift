@@ -105,6 +105,36 @@ final class RankingTableTests: XCTestCase {
         XCTAssert(wrong.isEmpty, "\(wrong.count) of \(RankingTable.cases.count) wrong:\n" + wrong.joined(separator: "\n"))
     }
 
+    func testAppFallbackFindsTyposAndReorderedWords() {
+        let apps = RankingTable.apps.map { ($0, Match.Name($0)) }
+        for (text, expected) in [("chorme", "Google Chrome"), ("slakc", "Slack"), ("safaru", "Safari"),
+                                 ("set sys", "System Settings"), ("code vis", "Visual Studio Code")] {
+            let query = Match.Query(text)
+            let hits = apps.compactMap { app, name in query.appScore(name, direct: nil).map { (app, $0) } }
+            XCTAssertEqual(hits.max { $0.1 < $1.1 }?.0, expected, text)
+        }
+        let safari = Match.Name("Safari")
+        XCTAssertNil(Match.Query("sfx").appScore(safari, direct: nil))
+        XCTAssertNil(Match.Query("sxfxri").appScore(safari, direct: nil))
+        XCTAssertEqual(Match.Query("saf").appScore(safari, direct: 894), 894)
+        let initials = Match.Query("ft")
+        XCTAssertGreaterThan(initials.appScore(Match.Name("FaceTime"), direct: 262) ?? 0,
+                             initials.appScore(Match.Name("Font Book"), direct: 271) ?? 0)
+        // Even a long correction must stay below a direct substring match.
+        let long = Match.Name("SomethingWithAnExtremelyLongName")
+        XCTAssertLessThanOrEqual(Match.Query("SomethingWithAnExtremelyLongNmae").appScore(long, direct: nil) ?? Int.max, 300)
+    }
+
+    func testAppSearchSkipsImpossibleNamesBeforeScanningStrings() {
+        var scanned = 0
+        func scan() -> Int? { scanned += 1; return nil }
+        let query = Match.Query("slakc")
+        for app in RankingTable.apps { _ = query.appScore(Match.Name(app), direct: scan()) }
+        XCTAssertGreaterThan(scanned, 0)
+        XCTAssertLessThan(scanned, RankingTable.apps.count / 2)
+        XCTAssertNotNil(Match.Query("slackx").appScore(Match.Name("Slack"), direct: nil))
+    }
+
     func testLettersOutOfOrderOrMissingDoNotMatch() {
         XCTAssertNil(Match.score("zzz", "Safari"))
         XCTAssertNil(Match.score("ab", "ba"))

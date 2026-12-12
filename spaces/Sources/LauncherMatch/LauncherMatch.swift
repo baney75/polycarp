@@ -27,7 +27,7 @@ public enum Match {
     static let none = Int32.min / 4
 
     /// A name ready to be matched.
-    public struct Name: Sendable {
+    public struct Name: Equatable, Sendable {
         let chars: [UInt32]
         let bonus: [Int8]
         /// Where each word starts, for typos.
@@ -87,6 +87,25 @@ public enum Match {
             var at = 0
             bounds = [0] + words.map { at += $0.count; return at }
         }
+
+        /// Keep the launcher's exact, prefix, initial and substring scores. For scattered
+        /// letters or a miss, use the same word boundaries and typo rules as workspace search.
+        public func appScore(_ name: Name, direct: @autoclosure () -> Int?) -> Int? {
+            // Skip the string search when even a typo cannot supply the missing letters.
+            for i in masks.indices {
+                let missing = masks[i] & ~name.mask
+                if missing != 0, words[i].count < Match.typoMinimum || missing.nonzeroBitCount > 1 { return nil }
+            }
+            let direct = direct()
+            if let direct, direct > 300 || isEmpty { return direct }
+            // A short single word cannot gain a new hit through typo correction.
+            if direct == nil, words.count == 1, letters.count < Match.typoMinimum { return nil }
+            guard let score = Match.score(self, name) else { return direct }
+            // A direct substring is worth at least 401. Even recent, running apps (+75)
+            // should stay below it when they only matched scattered letters or a typo.
+            return min(300, max(1, score))
+        }
+
         /// Every word's letters back to back, and where each word starts and ends in them.
         let letters: [UInt32]
         let bounds: [Int]
