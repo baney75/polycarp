@@ -1120,8 +1120,9 @@ final class LauncherModel: ObservableObject {
     /// The apps that answer what is typed, best first.
     private func rankedApps(_ q: String) -> [(app: AppEntry, score: Int)] {
         let folded = Fuzzy.fold(q)
+        let query = Match.Query(q)
         return apps.compactMap { a -> (app: AppEntry, score: Int)? in
-            guard let s = Fuzzy.score(folded: folded, key: a.key) else { return nil }
+            guard let s = query.appScore(a.matchName, direct: Fuzzy.score(folded: folded, key: a.key)) else { return nil }
             return (a, s + recents.boost(a.path) + (running[a.path] != nil ? 15 : 0))
         }
         .sorted { $0.score != $1.score ? $0.score > $1.score : $0.app.name < $1.app.name }
@@ -1785,12 +1786,14 @@ struct AppEntry: Equatable {
     let folder: String
     /// The name folded for search once, when the list is read, not on every keystroke.
     let key: SearchKey
+    let matchName: Match.Name
 
     init(name: String, path: String, folder: String) {
         self.name = name
         self.path = path
         self.folder = folder
         key = SearchKey(name)
+        matchName = Match.Name(name)
     }
 
     private static var roots: [(String, String)] {

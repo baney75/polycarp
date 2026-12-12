@@ -180,6 +180,8 @@ final class MainThreadScanTests: XCTestCase {
         let ranked = try XCTUnwrap(SourceText.block(after: "private func rankedApps(", in: s))
         let items = ranked + (try XCTUnwrap(SourceText.block(after: "private func appItems(", in: s)))
         XCTAssertTrue(ranked.contains("Fuzzy.score(folded: folded, key: a.key)"))
+        XCTAssertTrue(ranked.contains("query.appScore(a.matchName, direct: Fuzzy.score"), "typos must reach the app list too")
+        XCTAssertFalse(ranked.contains("Match.Name("), "prepare the fallback name when scanning apps")
         XCTAssertFalse(items.contains("Fuzzy.score(q, a.name)"), "a key press folds every app name again")
         XCTAssertFalse(items.contains("runningApplications"), "a key press walks the running apps")
     }
