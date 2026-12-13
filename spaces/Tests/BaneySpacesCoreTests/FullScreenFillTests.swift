@@ -79,10 +79,10 @@ final class FullScreenFillTests: XCTestCase {
         XCTAssertFalse(FullScreenFill.usesNativeFullScreen(nil))
         let code = try SourceText.code("Sources/BaneySpaces/FullScreenGestures.swift")
         let key = try XCTUnwrap(SourceText.between("case .keyDown:", "case .leftMouseDown:", in: code))
-        XCTAssertTrue(key.contains("FullScreenFill.usesNativeFullScreen(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)"))
+        XCTAssertTrue(key.contains("!FullScreenFill.usesNativeFullScreen(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)"))
         let click = try XCTUnwrap(SourceText.block(after: "func askApp(", in: code))
         XCTAssertTrue(click.contains("AXUIElementGetPid(window, &pid)"))
-        XCTAssertTrue(click.contains("FullScreenFill.usesNativeFullScreen(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)"))
+        XCTAssertTrue(click.contains("!FullScreenFill.usesNativeFullScreen(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)"))
         XCTAssertFalse(click.contains("frontmostApplication"))
     }
 
@@ -90,7 +90,8 @@ final class FullScreenFillTests: XCTestCase {
         let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let drag = try XCTUnwrap(SourceText.block(after: "func unfillForDrag(", in: code))
         let toggle = try XCTUnwrap(SourceText.block(after: "func toggleFill(", in: code))
-        XCTAssertTrue(drag.contains("setFill(nil, for: id)"))
+        let unfill = try XCTUnwrap(SourceText.between("case let .unfill(", "case .forget:", in: drag))
+        XCTAssertTrue(unfill.contains("setFill(nil, for: id)"))
         XCTAssertTrue(toggle.contains("setFill("))
         let change = try XCTUnwrap(SourceText.block(after: "func setFill(", in: code))
         XCTAssertTrue(change.contains("if record == nil { onSettled() }"))
