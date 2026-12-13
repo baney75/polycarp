@@ -11,6 +11,11 @@ public enum FullScreenFill {
 
     public static func isEnabled(stored: Any?) -> Bool { (stored as? Bool) ?? true }
 
+    /// QuickTime keeps the movie's aspect ratio when resized. Only its own full screen hides the desktop and controls.
+    public static func usesNativeFullScreen(_ bundle: String?) -> Bool {
+        bundle == DefaultAppCatalog.quickTime
+    }
+
     /// F's virtual key code.
     public static let fKey: Int64 = 3
 

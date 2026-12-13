@@ -61,6 +61,7 @@ final class FullScreenGestures {
             guard FullScreenFill.isFullScreenKey(code: code, control: flags.contains(.maskControl), command: flags.contains(.maskCommand),
                                                  shift: flags.contains(.maskShift), option: flags.contains(.maskAlternate),
                                                  fn: flags.contains(.maskSecondaryFn)),
+                  !FullScreenFill.usesNativeFullScreen(NSWorkspace.shared.frontmostApplication?.bundleIdentifier),
                   // In native full screen this key is how you leave it, so it goes to macOS.
                   !Windows.frontIsFullScreen() else { break }
             if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { DispatchQueue.main.async { self.onGesture(nil) } }
@@ -106,6 +107,10 @@ final class FullScreenGestures {
         guard let subrole: String = element.value(kAXSubroleAttribute), subrole == FullScreenFill.buttonSubrole else { return nil }
         // A window already in native full screen keeps its own button: that's how the person leaves it.
         guard let window: AXUIElement = element.value(kAXWindowAttribute), !window.bool("AXFullScreen") else { return nil }
+        // A click can belong to a background window. Let its owner handle both the press and release.
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success,
+              !FullScreenFill.usesNativeFullScreen(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier) else { return nil }
         return window
     }
 

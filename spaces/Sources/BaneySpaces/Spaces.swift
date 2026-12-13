@@ -1172,8 +1172,7 @@ final class Spaces {
         // At its largest size already, short of the screen (character cells, a maximum): the fill changed nothing.
         let stuck = filling && filled[w.id] == nil && (w.frame.map { FullScreenFill.isFilling($0, current) } ?? false)
         if stuck { w.setFrame(FullScreenFill.smaller(fill)) }
-        filled[w.id] = filling && !stuck ? FullScreenFill.Record(from: current, landed: w.frame ?? next) : nil
-        saveFilled()
+        setFill(filling && !stuck ? FullScreenFill.Record(from: current, landed: w.frame ?? next) : nil, for: w.id)
         // A green button on a window behind the front one: the click never reached it, so it comes forward here.
         AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
         NSRunningApplication(processIdentifier: w.pid)?.activate()
@@ -1188,12 +1187,10 @@ final class Spaces {
         switch FullScreenFill.dragStart(current: current, fill: Windows.visibleArea(near: current), record: filled[id], pointer: pointer) {
         case let .unfill(next):
             w.setFrame(next)
-            filled[id] = nil
-            saveFilled()
+            setFill(nil, for: id)
             Trace.log("fill window=\(id) off: dragged away from=\(current) to=\(next)")
         case .forget:
-            filled[id] = nil
-            saveFilled()
+            setFill(nil, for: id)
             Trace.log("fill window=\(id) record dropped: resized since it filled, frame=\(current)")
         case .leftToMacOS:
             Trace.log("fill window=\(id) drag left to macOS: full size, no record, frame=\(current)")
@@ -1241,7 +1238,12 @@ final class Spaces {
         return (try? JSONDecoder().decode([WindowID: FullScreenFill.Record].self, from: data)) ?? [:]
     }
 
-    private func saveFilled() {
+    private func setFill(_ record: FullScreenFill.Record?, for id: WindowID) {
+        filled[id] = record
+        // A filled window has no tile at mouse-down. Its drag cannot trigger a tile drop, and a frame
+        // change alone can skip the scan. Tiling defers this look until the button comes up.
+        if record == nil { onSettled() }
+
         let alive = Set(windows.keys)
         let kept = filled.filter { alive.contains($0.key) }
         guard let data = try? JSONEncoder().encode(kept) else { return }
