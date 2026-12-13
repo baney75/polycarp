@@ -73,6 +73,75 @@ final class FullScreenFillTests: XCTestCase {
         XCTAssertTrue(code.contains("swallowingUp"), "a swallowed press takes its release with it")
     }
 
+    func testQuickTimeGetsItsOwnKeyAndGreenButtonEvenWhenBehindAnotherApp() throws {
+        XCTAssertTrue(FullScreenFill.usesNativeFullScreen("com.apple.QuickTimePlayerX"))
+        XCTAssertFalse(FullScreenFill.usesNativeFullScreen("com.apple.TextEdit"))
+        XCTAssertFalse(FullScreenFill.usesNativeFullScreen(nil))
+        let code = try SourceText.code("Sources/BaneySpaces/FullScreenGestures.swift")
+        let key = try XCTUnwrap(SourceText.between("case .keyDown:", "case .leftMouseDown:", in: code))
+        XCTAssertTrue(key.contains("!FullScreenFill.usesNativeFullScreen(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)"))
+        let click = try XCTUnwrap(SourceText.block(after: "func askApp(", in: code))
+        XCTAssertTrue(click.contains("AXUIElementGetPid(window, &pid)"))
+        XCTAssertTrue(click.contains("!FullScreenFill.usesNativeFullScreen(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)"))
+        XCTAssertFalse(click.contains("frontmostApplication"))
+    }
+
+    func testLeavingFillAsksTilingToLookEvenWhenTheWindowListDidNotChange() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let drag = try XCTUnwrap(SourceText.block(after: "func unfillForDrag(", in: code))
+        let toggle = try XCTUnwrap(SourceText.block(after: "func toggleFill(", in: code))
+        let unfill = try XCTUnwrap(SourceText.between("case let .unfill(", "case .forget:", in: drag))
+        XCTAssertTrue(unfill.contains("setFill(nil, for: id)"))
+        XCTAssertTrue(toggle.contains("setFill("))
+        let change = try XCTUnwrap(SourceText.block(after: "func setFill(", in: code))
+        XCTAssertTrue(change.contains("if record == nil { onSettled() }"))
+        let tiling = try SourceText.code("Sources/BaneySpaces/Tiling.swift")
+        let look = try XCTUnwrap(SourceText.block(after: "func look()", in: tiling))
+        XCTAssertTrue(look.contains("guard NSEvent.pressedMouseButtons & 1 == 0"))
+        XCTAssertTrue(look.contains("return lookSoon(0.1)"))
+    }
+
+    func testAnIntentionallyFloatingWindowStillFloatsAfterFill() {
+        var f = FakeWindows()
+        f.open(1)
+        f.rest()
+        f.engine.setFloating(1, true)
+        f.rest()
+        f.wins[1]!.w.away = true
+        f.rest()
+        f.wins[1]!.w.away = false
+        f.wins[1]!.w.frame = small
+        f.rest()
+        XCTAssertNil(f.engine.tile(of: 1))
+        XCTAssertEqual(f.wins[1]!.w.frame, small)
+    }
+
+    func testDraggedFillReturnsToThreeDwindleTiles() {
+        let area = CGRect(x: 0, y: 32, width: 1512, height: 950)
+        var f = FakeWindows(area: area)
+        f.open(1, pid: 101)
+        f.open(2, pid: 102)
+        f.rest()
+        f.wins[2]!.w.frame = area
+        f.wins[2]!.w.away = true
+        f.open(3, pid: 103)
+        f.rest()
+        XCTAssertNil(f.engine.tile(of: 2), "The press on the filled window starts no tile drag")
+
+        let dropped = CGRect(x: 15, y: 122, width: 744, height: 934)
+        f.wins[2]!.w.frame = dropped
+        f.wins[2]!.w.away = false
+        XCTAssertFalse(area.contains(dropped))
+        f.rest()
+        XCTAssertEqual(Set(f.tiled(1)), [1, 2, 3])
+        for (id, win) in f.wins {
+            XCTAssertTrue(area.contains(win.w.frame))
+            for (other, neighbor) in f.wins where other > id {
+                XCTAssertFalse(win.w.frame.intersects(neighbor.w.frame))
+            }
+        }
+    }
+
     func testAPressAlwaysDoesSomething() {
         // Filled before Polycarp restarted, or sized by hand: no record of where it was. Seven presses of a green button
         // that did nothing (Donovan, 2026-11-07).
