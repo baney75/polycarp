@@ -137,7 +137,7 @@ final class Tiling {
         saveSoon()
         var go: [TilingMove] = []
         for m in moves {
-            if recovery.waiting(m.id, at: now, responsive: Windows.isResponsive(m.pid)) { engine.touched(m.id) }
+            if recovery.deferWrite(m, at: now, responsive: Windows.isResponsive(m.pid)) { engine.unsent(m.id) }
             else { go.append(m) }
         }
         causes.looked(shown: Set(view.shown.keys), wrote: go.map { TileCauses.Wrote(pid: $0.pid, workspace: at[$0.id] ?? 0, new: false) })
@@ -369,11 +369,12 @@ final class Tiling {
                 (timed.asked, timed.moves) = (Self.uptime, moves.count)
                 // One a switch or a press got in front of was never asked; one whose app didn't answer is asked later.
                 // Cut off by a switch or a press: looked at again shortly, not at once, so a closed gate isn't spun on.
+                let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) })
                 var cut = false
                 for (id, whole) in wrote where !whole {
-                    self.engine.touched(id)
+                    self.engine.unsent(id)
                     if gate.open(pass), !Tiling.pressed, let w = windows[id] {
-                        self.recovery.missed(id, at: Self.uptime, responsive: Windows.isResponsive(w.pid))
+                        self.recovery.missed(id, at: Self.uptime, responsive: Windows.isResponsive(w.pid), target: targets[id])
                     } else { cut = true }
                 }
                 let ids = Set(wrote.filter(\.1).map(\.0))
@@ -384,7 +385,7 @@ final class Tiling {
                 self.writes.done(Set(wrote.filter { !$0.1 }.map(\.0)), serial)
                 self.engine.flying(ids)
                 let again = self.ready()
-                self.settle(ids, Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) }),
+                self.settle(ids, targets,
                             from: Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) }), pass, serial, timed)
                 if again { self.look() } else if cut { self.lookSoon(0.03) }
             }

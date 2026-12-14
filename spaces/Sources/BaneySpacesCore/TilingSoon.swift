@@ -1,3 +1,5 @@
+import CoreGraphics
+
 /// When tiling looks next. A look asked for sooner than the one pending takes its place; a later one waits for it, so a
 /// slow retry never holds up a new window.
 public enum TilingSoon {
@@ -9,6 +11,7 @@ public enum TilingSoon {
 public struct TilingRecovery {
     private var confirmations: [Double] = []
     private struct Retry {
+        let target: CGRect?
         let attempt: Int
         let earliest: Double
         let due: Double
@@ -23,10 +26,10 @@ public struct TilingRecovery {
         confirmations = [0.016, 0.08, 0.25, 0.65].map { now + $0 }
     }
 
-    public mutating func missed(_ id: WindowID, at now: Double, responsive: Bool) {
+    public mutating func missed(_ id: WindowID, at now: Double, responsive: Bool, target: CGRect? = nil) {
         let n = min(3, (retries[id]?.attempt ?? 0) + 1)
         let earliest = now + [0.08, 0.4, 2][n - 1]
-        retries[id] = Retry(attempt: n, earliest: earliest, due: responsive ? earliest : now + 5.1)
+        retries[id] = Retry(target: target, attempt: n, earliest: earliest, due: responsive ? earliest : now + 5.1)
     }
 
     public mutating func answered(_ id: WindowID) {
@@ -35,6 +38,13 @@ public struct TilingRecovery {
 
     public mutating func keep(_ ids: Set<WindowID>) {
         retries = retries.filter { ids.contains($0.key) }
+    }
+
+    /// A close or move can replace an exhausted target before its cooldown ends.
+    public mutating func deferWrite(_ move: TilingMove, at now: Double, responsive: @autoclosure () -> Bool) -> Bool {
+        guard let retry = retries[move.id] else { return false }
+        if let old = retry.target, !TilingEngine.near(old, move.to), responsive() { answered(move.id); return false }
+        return waiting(move.id, at: now, responsive: responsive())
     }
 
     /// An activation or a successful scan may clear the app's timeout before the wake-up.

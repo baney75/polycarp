@@ -46,6 +46,8 @@ final class TilingRecoveryTests: XCTestCase {
                 XCTAssertEqual(fit.width, fit.height * ratio, accuracy: 2)
                 XCTAssertTrue(fit.width == tile.width || fit.height == tile.height)
                 XCTAssertNil(f.engine.minimums[1])
+                f.engine.unsent(1)
+                XCTAssertEqual(f.engine.plan(f.shot).first?.to, fit)
                 f.wins[1]!.w.frame = fit
                 XCTAssertFalse(f.engine.landed([1: fit]))
                 XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
@@ -99,10 +101,50 @@ extension TilingRecoveryTests {
         let fixed = TilingAnswer(resizable: false, fullScreen: false, screenSized: false)
         f.answer = TilingAnswer(resizable: true, fullScreen: false, screenSized: false)
         XCTAssertEqual(f.usingCache(fixed)?.resizable, true)
+        f.answer = .init(resizable: false, fullScreen: true, screenSized: true)
+        f.answer = f.usingCache(fixed)
+        XCTAssertTrue(TilingRead.toAsk([f], shown: [1], options: FakeWindows.options()).isEmpty)
         f.screenSized = true
         f.answer = f.usingCache(fixed)
         XCTAssertFalse(f.here, "a timed out full-screen check cannot authorize a resize")
         XCTAssertEqual(TilingRead.toAsk([f], shown: [1], options: FakeWindows.options()).map(\.id), [1])
+    }
+
+    func testLostRestoreAndExhaustedHalfTileCanStillRecover() throws {
+        var f = FakeWindows(), r = TilingRecovery()
+        f.open(1); f.open(2); f.rest()
+        let half = f.wins[1]!.w.frame
+        for t in [0.0, 0.08, 0.48] { r.missed(1, at: t, responsive: true, target: half) }
+        f.wins[2] = nil
+        let move = try XCTUnwrap(f.engine.plan(f.shot).first)
+        XCTAssertFalse(r.deferWrite(move, at: 0.6, responsive: true))
+        f.wins[1]!.w.frame = move.to
+        _ = f.engine.landed([1: move.to])
+        f.engine.apply(TilingOptions())
+        let restore = try XCTUnwrap(f.engine.plan(f.shot).first)
+        f.engine.unsent(1)
+        XCTAssertEqual(f.engine.before[1], restore.to)
+        f.look()
+        XCTAssertEqual(f.wins[1]!.w.frame, restore.to)
+        XCTAssertNil(f.engine.before[1])
+    }
+
+    func testReturnDuringLastFlightStartsFreshAfterTheOldSettle() {
+        for landed in [true, false] {
+            var f = FakeWindows()
+            f.open(1)
+            for _ in 0..<3 { XCTAssertEqual(f.engine.plan(f.shot).count, 1) }
+            f.engine.flying([1])
+            f.wins[1]!.w.away = true
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+            f.wins[1]!.w.away = false
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+            if landed { XCTAssertTrue(f.engine.landed([1: f.wins[1]!.w.frame])) }
+            else { f.engine.grounded([1]) }
+            f.look()
+            XCTAssertEqual(f.wins[1]!.w.frame, f.engine.frames(1)[1])
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+        }
     }
 
     func testCloseAndVideoWakeupsReachTheGuardedLook() throws {

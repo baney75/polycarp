@@ -166,6 +166,7 @@ public struct TilingEngine: Equatable, Sendable {
         var flying = false
         /// A plan wanted it on this target while it flew and asked nothing: its settle owes a look if it lands short.
         var heldBack = false
+        var returned = false
     }
 
     public internal(set) var options = TilingOptions()
@@ -264,7 +265,9 @@ public struct TilingEngine: Equatable, Sendable {
                 for w in here where !w.away {
                     // A restored window can ask for the same tile after any number of full-screen trips.
                     // The old refusal and fitted size belong to the previous presentation.
-                    if seen[w.id]?.away == true, let a = asked[w.id], !a.flying, !a.back { asked[w.id] = nil }
+                    if seen[w.id]?.away == true, let a = asked[w.id], !a.back {
+                        if a.flying { asked[w.id]?.returned = true } else { asked[w.id] = nil }
+                    }
                     disprove(w)
                     noteBounce(w)
                 }
@@ -304,6 +307,7 @@ public struct TilingEngine: Equatable, Sendable {
         for (id, now) in frames {
             if let targets, let a = asked[id], let t = targets[id], !Self.near(a.target, t) { continue }
             guard var a = asked[id] else { continue }
+            if a.returned { asked[id] = nil; learned = true; continue }
             let held = a.heldBack
             (a.flying, a.heldBack) = (false, false)
             asked[id] = a
@@ -377,7 +381,16 @@ public struct TilingEngine: Equatable, Sendable {
 
     /// These windows' settle ended without a word on where they are: a plan may ask for their targets again.
     public mutating func grounded(_ ids: Set<WindowID>) {
-        for id in ids { asked[id]?.flying = false; asked[id]?.heldBack = false }
+        for id in ids {
+            if asked[id]?.returned == true { asked[id] = nil }
+            else { asked[id]?.flying = false; asked[id]?.heldBack = false }
+        }
+    }
+
+    /// The app never received the whole request. Keep the fitted target or saved restore frame.
+    public mutating func unsent(_ id: WindowID) {
+        guard let a = asked[id], a.tries > 0 else { return }
+        asked[id]?.tries = a.tries - 1
     }
 
     /// The person took hold of a window: what was asked of it before no longer counts, its way back neither.

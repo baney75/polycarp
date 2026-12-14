@@ -33,7 +33,7 @@ public struct TilingFacts: Equatable, Sendable {
     /// Keep changes of full-screen state on the direct Accessibility check path.
     public func usingCache(_ cached: TilingAnswer?) -> TilingAnswer? {
         guard let cached else { return answer }
-        if !screenSized, !cached.screenSized, let answer { return answer }
+        if !screenSized, !cached.screenSized, let answer, !answer.screenSized, !answer.fullScreen { return answer }
         return cached
     }
 
