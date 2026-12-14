@@ -18,8 +18,9 @@ final class Tiling {
     private var soon: DispatchWorkItem?
     private var soonDue = 0.0
     private var answers: [WindowID: TilingAnswer] = [:]
-    /// Windows whose app didn't answer, when to ask again.
-    private var silent: [WindowID: Date] = [:]
+    private var recovery = TilingRecovery()
+    private var waitingForRelease = false
+    private var releaseMonitor: Any?
     private var bundles: [pid_t: String] = [:]
     /// Windows drawn a moment after they were scanned, and how often they were waited for.
     private var waits: [WindowID: Int] = [:]
@@ -50,6 +51,7 @@ final class Tiling {
     var strips: TilingStrips?
 
     init(spaces: Spaces) { self.spaces = spaces }
+    deinit { if let releaseMonitor { NSEvent.removeMonitor(releaseMonitor) } }
 
     /// Takes surfaces.json. Nothing is read or moved when it turns nothing on or off.
     func settingsChanged() {
@@ -96,10 +98,14 @@ final class Tiling {
     func look() {
         guard engine.wanted(on: inSight) else { return }
         guard !busy else { again = true; return }
-        // Mid-drag the window is the person's; the release looks again, and this in case it doesn't.
-        guard NSEvent.pressedMouseButtons & 1 == 0, drag?.phase ?? .still == .still else { return lookSoon(0.1) }
-        if engine.options.agentWorkspace != Spaces.agentWorkspace { readSettings() }
         watch()
+        // Mid-drag the window is the person's; the release looks again, and this in case it doesn't.
+        guard NSEvent.pressedMouseButtons & 1 == 0, drag?.phase ?? .still == .still else {
+            waitingForRelease = true
+            return lookSoon(0.1)
+        }
+        waitingForRelease = false
+        if engine.options.agentWorkspace != Spaces.agentWorkspace { readSettings() }
         load()
         guard let view = spaces.tilingView(bar: Self.reach) else { return }
         var facts = view.facts
@@ -107,17 +113,16 @@ final class Tiling {
         let ruled = engine.options.ruled
         let titled = ruled.rules.contains { $0.title != nil }
         for i in facts.indices {
-            if let cached = answers[facts[i].id] {
-                facts[i].answer = cached
-            } else if let scanned = facts[i].answer {
-                answers[facts[i].id] = scanned
-            }
+            let id = facts[i].id
+            facts[i].answer = facts[i].usingCache(answers[id])
+            answers[id] = facts[i].answer
             facts[i].bundle = bundle(of: facts[i].pid)
             if titled, ruled.readsTitles(of: facts[i].bundle) { facts[i].title = spaces.title(of: facts[i].id) }
         }
-        let now = Date()
+        let now = Self.uptime
+        if let delay = recovery.next(after: now) { lookSoon(delay) }
         let ask = TilingRead.toAsk(facts, shown: Set(view.shown.keys), options: engine.options)
-            .filter { silent[$0.id].map { $0 < now } ?? true && Windows.isResponsive($0.pid) }
+            .filter { Windows.isResponsive($0.pid) && !recovery.waiting($0.id, at: now, responsive: true) }
         guard ask.isEmpty else { return question(ask, view.windows) }
         let clock = OpenClock("tile"), looked = Self.uptime
         claim(facts)
@@ -130,8 +135,11 @@ final class Tiling {
         let at = Dictionary(facts.map { ($0.id, $0.workspace) }, uniquingKeysWith: { a, _ in a })
         forget(facts)
         saveSoon()
-        let (later, go) = (moves.filter { silent[$0.id].map { $0 > now } ?? false }, moves.filter { silent[$0.id].map { $0.timeIntervalSince(now) <= 0 } ?? true })
-        for m in later { engine.touched(m.id) }
+        var go: [TilingMove] = []
+        for m in moves {
+            if recovery.deferWrite(m, at: now, responsive: Windows.isResponsive(m.pid)) { engine.unsent(m.id) }
+            else { go.append(m) }
+        }
         causes.looked(shown: Set(view.shown.keys), wrote: go.map { TileCauses.Wrote(pid: $0.pid, workspace: at[$0.id] ?? 0, new: false) })
         traceSkips(facts, Set(view.shown.keys), wrote: Set(go.map(\.id)), waiting: late, now: now)
         // Let frame writes run in parallel with the main thread updating borders and tab strips.
@@ -153,7 +161,7 @@ final class Tiling {
     }
 
     /// R-TS13: a trace line for each window of a pending `new` cause this look wrote no frame for, when its reason changed.
-    private func traceSkips(_ facts: [TilingFacts], _ shown: Set<Int>, wrote: Set<WindowID>, waiting: Set<WindowID>, now: Date) {
+    private func traceSkips(_ facts: [TilingFacts], _ shown: Set<Int>, wrote: Set<WindowID>, waiting: Set<WindowID>, now: Double) {
         let at = Self.uptime
         let pids = Set(causes.pending.compactMap { $0.kind == .new ? $0.pid : nil }).filter { causes.waitsForNew(pid: $0, now: at) }
         var seen: [String: String] = [:]
@@ -161,7 +169,7 @@ final class Tiling {
             let fresh = facts.filter { $0.pid == pid && newBefore[pid]?.contains($0.id) != true && !placed.contains($0.id) }
             if fresh.isEmpty { seen["\(pid)"] = "id=- pid=\(pid) why=not-in-model" }
             for f in fresh where !wrote.contains(f.id) {
-                let why = TilingRead.skipped(f, shown: shown, silent: silent[f.id].map { $0 > now } ?? false, waited: waiting.contains(f.id))
+                let why = TilingRead.skipped(f, shown: shown, silent: recovery.waiting(f.id, at: now), waited: waiting.contains(f.id))
                 seen["\(pid) \(f.id)"] = "id=\(f.id) pid=\(pid) why=\(why)"
             }
         }
@@ -199,6 +207,7 @@ final class Tiling {
     func left(_ ids: Set<WindowID>, how: String, at: Double) {
         let shown = inSight
         for (workspace, others) in engine.staying(after: ids) where others > 0 && shown.contains(workspace) {
+            recovery.transition(at: Self.uptime)
             action(.close, how: how, at: at, workspace: workspace)
         }
         // The space is filled now: no lookSoon, no scan, no settle first (R-TS8).
@@ -235,6 +244,12 @@ final class Tiling {
         }
     }
 
+    private func desktopChanged() {
+        guard engine.wanted(on: inSight) else { return }
+        recovery.transition(at: Self.uptime)
+        lookSoon(0)
+    }
+
     /// Off: nothing is watched. On: an app shown, hidden or taken to another desktop changes what is in sight.
     private func watch() {
         guard !watching else { return }
@@ -245,8 +260,17 @@ final class Tiling {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 // The strips are on every desktop: they go now, not only if the look gets as far as them.
                 if note.name == NSWorkspace.activeSpaceDidChangeNotification { self?.drawStrips() }
-                self?.lookSoon(0.15)
+                self?.desktopChanged()
             }
+        }
+        // A borderless video can leave full screen without changing Spaces. The bar reappears.
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
+            guard let bar = note.object as? NSWindow, Self.isBar(bar), bar.occlusionState.contains(.visible) else { return }
+            self?.desktopChanged()
+        }
+        // The polling fallback also covers a missed mouse-up or a drag still settling.
+        releaseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+            if self?.waitingForRelease == true { self?.lookSoon(0) }
         }
         // Polycarp's bar takes another height, comes or goes.
         for name in [SurfacesStore.didChange, StyleSheetStore.didChange, NSWindow.didResizeNotification] {
@@ -279,7 +303,7 @@ final class Tiling {
         let ids = Set(facts.map(\.id)), pids = Set(facts.map(\.pid))
         placed.formIntersection(ids)
         answers = answers.filter { ids.contains($0.key) }
-        silent = silent.filter { ids.contains($0.key) }
+        recovery.keep(facts)
         waits = waits.filter { ids.contains($0.key) }
         bundles = bundles.filter { pids.contains($0.key) }
     }
@@ -309,10 +333,10 @@ final class Tiling {
                 guard let self else { return }
                 for (id, answer) in read {
                     self.answers[id] = answer ?? self.answers[id]
-                    self.silent[id] = answer == nil ? Date().addingTimeInterval(5) : nil
+                    if answer != nil { self.recovery.answered(id) }
+                    else { self.recovery.missed(id, at: Self.uptime, responsive: windows[id].map { Windows.isResponsive($0.pid) } ?? false) }
                 }
                 self.ready()
-                if read.contains(where: { $0.1 == nil }) { self.lookSoon(5.1) }
                 self.look()
             }
         }
@@ -346,19 +370,23 @@ final class Tiling {
                 (timed.asked, timed.moves) = (Self.uptime, moves.count)
                 // One a switch or a press got in front of was never asked; one whose app didn't answer is asked later.
                 // Cut off by a switch or a press: looked at again shortly, not at once, so a closed gate isn't spun on.
+                let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) })
                 var cut = false
                 for (id, whole) in wrote where !whole {
-                    self.engine.touched(id)
-                    if gate.open(pass), !Tiling.pressed { self.silent[id] = Date().addingTimeInterval(2) } else { cut = true }
+                    self.engine.unsent(id)
+                    if gate.open(pass), !Tiling.pressed, let w = windows[id] {
+                        self.recovery.missed(id, at: Self.uptime, responsive: Windows.isResponsive(w.pid), target: targets[id])
+                    } else { cut = true }
                 }
-                if wrote.contains(where: { !$0.1 }) { self.lookSoon(2.1) }
                 let ids = Set(wrote.filter(\.1).map(\.0))
+                for id in ids { self.recovery.answered(id) }
+                if let delay = self.recovery.next(after: Self.uptime) { self.lookSoon(delay) }
                 _ = Self.probeHook?(.wrote(Array(ids)))
                 self.actions.wrote(wrote.filter(\.1).compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
                 self.writes.done(Set(wrote.filter { !$0.1 }.map(\.0)), serial)
                 self.engine.flying(ids)
                 let again = self.ready()
-                self.settle(ids, Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) }),
+                self.settle(ids, targets,
                             from: Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) }), pass, serial, timed)
                 if again { self.look() } else if cut { self.lookSoon(0.03) }
             }
@@ -382,20 +410,21 @@ final class Tiling {
                 return self.look()
             }
             let now = WindowMoves.bounds(of: ids)
-            let there = now.allSatisfy { id, f in targets[id].map { TilingEngine.near(f, $0) } ?? true }
+            let complete = now.count == ids.count
+            let there = complete && now.allSatisfy { id, f in targets[id].map { TilingEngine.near(f, $0) } ?? true }
             let held = now == last ? still + 1 : 0
             // Once every window moved from its prior frame and held still across two reads (~90 ms), a cell-grid or
             // minimum-size clamp has settled; an unmoved window gets one extra read in case its app is slow to start.
             let moved = !now.isEmpty && now.allSatisfy { id, f in from[id].map { !TilingEngine.near(f, $0) } ?? true }
-            guard there || held >= (moved ? 2 : 3) || looks >= 10 else {
+            guard there || complete && held >= (moved ? 2 : 3) || looks >= 10 else {
                 return self.settle(all, targets, from: from, pass, serial, timed, last: now, still: held, looks: looks + 1)
             }
-            timed.log(landed: ids.count == all.count ? Self.uptime : nil)
+            timed.log(landed: complete && !ids.isEmpty && ids.count == all.count ? Self.uptime : nil)
             self.writes.done(ids, serial)
             // Graded first: grading reads whether a plan held a window back, and ends the flight of each it grades.
             let look = self.engine.landed(now, targets: targets)
             self.engine.grounded(ids.subtracting(now.keys))
-            if look { self.look() }
+            if look || !complete { self.look() }
         }
     }
 

@@ -974,6 +974,11 @@ final class Spaces {
         if windows.contains(where: { !alive.contains($0.key) && $0.value.pid == frontPid && (model.workspace(of: $0.key) ?? leftEarly[$0.key]?.workspace).map(model.isShown) == true }) {
             leftAt = Date()
         }
+        // The server can beat the destroy notification. Once pruned, the AX callback can no
+        // longer match the element. Reflow before the scan, unless it may reveal a sibling tab.
+        let lost = Set(model.home.compactMap { id, n in
+            !switching && !alive.contains(id) && model.isShown(n) && !mayBeTab(id) ? id : nil
+        })
         leftEarly = leftEarly.filter { alive.contains($0.key) }
         minimizedAt = minimizedAt.filter { alive.contains($0.key) }
         windows = windows.filter { alive.contains($0.key) }
@@ -984,6 +989,7 @@ final class Spaces {
         refusedFullScreen.formIntersection(alive)
         pendingLayout = pendingLayout.filter { alive.contains($0.key) }
         heldWindows.formIntersection(pendingLayout.keys)
+        if !lost.isEmpty { onWindowsLeft(lost, "destroyed", ProcessInfo.processInfo.systemUptime) }
     }
 
     /// `takeFocus: false` rearranges windows without touching focus, for moves made from the

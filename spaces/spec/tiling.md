@@ -23,8 +23,12 @@ is not touched.
 
 ### R-T4 An app's answer stands
 A window that stays larger than its tile has its minimum learned and the layout is solved again, at most 3 times a window.
-A target is written at most 3 times. A window whose app puts it elsewhere stays there until the target changes. An app
-that doesn't answer is asked again after a while, and holds up no other app.
+Each target gets at most 3 attempts while the window stays in view. Returning from full screen or hiding starts fresh.
+If a resize preserves the previous aspect ratio and accepts only one requested dimension, fit the largest rectangle of
+that aspect inside the tile and center it. A grid rounding or an unchanged size alone never establishes an aspect ratio.
+An app that puts a window elsewhere keeps it there until the target changes. A slow app holds up no other app.
+A failed write to a responsive app retries after 80 ms, then 400 ms. A timed-out app keeps its Accessibility backoff.
+An earlier look preserves outstanding retries. After the third failure, wait for another event.
 
 ### R-T5 Nothing is lost
 A window's frame from before tiling comes back when its workspace stops tiling or it starts to float. A frame comes back
