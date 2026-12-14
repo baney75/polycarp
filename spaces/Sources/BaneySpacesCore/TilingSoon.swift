@@ -4,3 +4,51 @@ public enum TilingSoon {
     /// Whether a look due at `asked` replaces the one pending, due at `pending` (nil when none is).
     public static func replaces(pending: Double?, asked: Double) -> Bool { pending.map { asked < $0 } ?? true }
 }
+
+/// Deadlines survive a sooner, unrelated look. All times are system uptime in seconds.
+public struct TilingRecovery {
+    private var confirmations: [Double] = []
+    private struct Retry {
+        let attempt: Int
+        let earliest: Double
+        let due: Double
+    }
+    private var retries: [WindowID: Retry] = [:]
+
+    public init() {}
+
+    /// WindowServer can still show the old desktop at notification time. A newer transition
+    /// replaces this sequence. There is no timer at rest.
+    public mutating func transition(at now: Double) {
+        confirmations = [0.016, 0.08, 0.25, 0.65].map { now + $0 }
+    }
+
+    public mutating func missed(_ id: WindowID, at now: Double, responsive: Bool) {
+        let n = min(3, (retries[id]?.attempt ?? 0) + 1)
+        let earliest = now + [0.08, 0.4, 2][n - 1]
+        retries[id] = Retry(attempt: n, earliest: earliest, due: responsive ? earliest : now + 5.1)
+    }
+
+    public mutating func answered(_ id: WindowID) {
+        retries[id] = nil
+    }
+
+    public mutating func keep(_ ids: Set<WindowID>) {
+        retries = retries.filter { ids.contains($0.key) }
+    }
+
+    /// An activation or a successful scan may clear the app's timeout before the wake-up.
+    public func waiting(_ id: WindowID, at now: Double, responsive: @autoclosure () -> Bool = false) -> Bool {
+        guard let retry = retries[id], retry.due > now else { return false }
+        return retry.earliest > now || !responsive()
+    }
+
+    /// After three consecutive failures, only a fresh external event can try again.
+    public func next(after now: Double) -> Double? {
+        var due = confirmations.first { $0 > now }
+        for retry in retries.values where retry.due > now && retry.attempt < 3 {
+            due = min(due ?? retry.due, retry.due)
+        }
+        return due.map { $0 - now }
+    }
+}

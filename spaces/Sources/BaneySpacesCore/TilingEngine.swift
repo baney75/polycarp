@@ -154,6 +154,8 @@ public struct TilingEngine: Equatable, Sendable {
         /// Where it was when it was asked.
         var from: CGRect
         var target: CGRect
+        /// The original tile if the app preserved its aspect ratio and we fitted the target inside it.
+        var tile: CGRect?
         var landed: CGRect?
         var tries: Int
         /// Its app moved it when asked, so it isn't busy.
@@ -259,7 +261,10 @@ public struct TilingEngine: Equatable, Sendable {
             let here = shot.windows.filter { $0.workspace == workspace }
             if options.tiles(workspace) {
                 arrange(workspace, place, here, focused: shot.focused)
-                for w in here {
+                for w in here where !w.away {
+                    // A restored window can ask for the same tile after any number of full-screen trips.
+                    // The old refusal and fitted size belong to the previous presentation.
+                    if seen[w.id]?.away == true, let a = asked[w.id], !a.flying, !a.back { asked[w.id] = nil }
                     disprove(w)
                     noteBounce(w)
                 }
@@ -310,8 +315,8 @@ public struct TilingEngine: Equatable, Sendable {
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
             if !there, a.tries < Self.mostTries, a.back || late && (a.tries < 2 || !a.answered) {
-                // A plan during its flight skipped it, so no look is owed it otherwise.
-                if a.tries < 2 || held { learned = true }
+                // Use the last tile attempt even when there is no other event to trigger a look.
+                if !a.back || a.tries < 2 || held { learned = true }
                 continue
             }
             if a.back {
@@ -319,11 +324,34 @@ public struct TilingEngine: Equatable, Sendable {
                 asked[id] = nil
                 continue
             }
+            if !there, a.tile == nil, stowed[id] == nil, let fit = Self.fitted(from: a.from, now: now, tile: a.target) {
+                a.tile = a.target
+                a.target = fit
+                a.tries = 0
+                a.landed = nil
+                asked[id] = a
+                learned = true
+                continue
+            }
             a.landed = now
             asked[id] = a
             if learn(id, now: now, target: a.target) { learned = true }
         }
         return learned
+    }
+
+    /// A movie can follow either requested axis. Require a real resize at the same aspect, with one
+    /// axis accepted and the other off by more than a grid cell, before treating it as a movie.
+    static func fitted(from: CGRect, now: CGRect, tile: CGRect) -> CGRect? {
+        let dx = abs(now.width - tile.width), dy = abs(now.height - tile.height)
+        guard from.width > 0, from.height > 0, now.width > 0, now.height > 0,
+              min(dx, dy) <= close, max(dx, dy) > grid,
+              abs(now.width - from.width) > close, abs(now.height - from.height) > close,
+              abs(now.width * from.height - from.width * now.height) <= max(from.width, from.height) * 2 else { return nil }
+        let scale = min(tile.width / now.width, tile.height / now.height)
+        let w = (now.width * scale).rounded(), h = (now.height * scale).rounded()
+        guard w > 0, h > 0 else { return nil }
+        return CGRect(x: (tile.midX - w / 2).rounded(), y: (tile.midY - h / 2).rounded(), width: w, height: h)
     }
 
     /// Records a minimum or rounding floor when a window settles (or bounces back asynchronously) larger than `target`.
@@ -553,7 +581,8 @@ public struct TilingEngine: Equatable, Sendable {
     private mutating func move(_ w: TilingWindow, to target: CGRect, back: Bool = false) -> TilingMove? {
         // Tiled again before it was back: its frame from before is owed as any tile's is.
         if !back, asked[w.id]?.back == true { asked[w.id] = nil }
-        let a = asked[w.id].flatMap { Self.near($0.target, target) ? $0 : nil }
+        let a = asked[w.id].flatMap { $0.back == back && Self.near($0.tile ?? $0.target, target) ? $0 : nil }
+        let target = a?.tile == nil ? target : (a?.target ?? target)
         if Self.near(w.frame, target) { return nil }
         if let a, let landed = a.landed, Self.near(w.frame, landed) { return nil }
         // On its way there already: asking again would only use up a try.
@@ -563,7 +592,7 @@ public struct TilingEngine: Equatable, Sendable {
         }
         let tries = a?.tries ?? 0
         guard tries < Self.mostTries else { return nil }
-        asked[w.id] = Asked(from: w.frame, target: target, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
+        asked[w.id] = Asked(from: w.frame, target: target, tile: a?.tile, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
         return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: target)
     }
 

@@ -29,8 +29,16 @@ public struct TilingFacts: Equatable, Sendable {
         self.id = id; self.pid = pid; self.bundle = bundle; self.workspace = workspace; self.frame = frame
     }
 
+    /// A fresh ordinary scan can supersede an early "fixed" answer while a movie was loading.
+    /// Keep changes of full-screen state on the direct Accessibility check path.
+    public func usingCache(_ cached: TilingAnswer?) -> TilingAnswer? {
+        guard let cached else { return answer }
+        if !screenSized, !cached.screenSized, let answer { return answer }
+        return cached
+    }
+
     /// In a tile's reach: drawn here, and neither in the Dock, hidden, parked, filled nor in full screen.
-    var here: Bool { frame != nil && onScreen && !minimized && !parked && !filled && answer.map { !$0.fullScreen } == true }
+    var here: Bool { frame != nil && onScreen && !minimized && !parked && !filled && answer.map { $0.screenSized == screenSized && !$0.fullScreen } == true }
 }
 
 public struct TilingAnswer: Equatable, Sendable {
