@@ -32,12 +32,11 @@ public struct TilingRecovery {
         retries[id] = Retry(target: target, attempt: n, earliest: earliest, due: responsive ? earliest : now + 5.1)
     }
 
-    public mutating func answered(_ id: WindowID) {
-        retries[id] = nil
-    }
+    public mutating func answered(_ id: WindowID) { retries[id] = nil }
 
-    public mutating func keep(_ ids: Set<WindowID>) {
-        retries = retries.filter { ids.contains($0.key) }
+    /// A window leaving view ends its write budget. A pending read can itself make it appear away.
+    public mutating func keep(_ facts: [TilingFacts]) {
+        retries = retries.filter { id, retry in facts.contains { $0.id == id && (retry.target == nil || $0.here) } }
     }
 
     /// A close or move can replace an exhausted target before its cooldown ends.

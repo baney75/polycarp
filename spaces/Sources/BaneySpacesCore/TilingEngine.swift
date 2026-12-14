@@ -328,20 +328,18 @@ public struct TilingEngine: Equatable, Sendable {
                 asked[id] = nil
                 continue
             }
-            if !there, a.tile == nil, stowed[id] == nil, let fit = Self.fitted(from: a.from, now: now, tile: a.target) {
-                a.tile = a.target
-                a.target = fit
-                a.tries = 0
-                a.landed = nil
-                asked[id] = a
-                learned = true
-                continue
-            }
+            if !there, fitMovie(id, a, now) { learned = true; continue }
             a.landed = now
             asked[id] = a
             if learn(id, now: now, target: a.target) { learned = true }
         }
         return learned
+    }
+
+    private mutating func fitMovie(_ id: WindowID, _ a: Asked, _ now: CGRect) -> Bool {
+        guard a.tile == nil, stowed[id] == nil, let fit = Self.fitted(from: a.from, now: now, tile: a.target) else { return false }
+        asked[id] = Asked(from: now, target: fit, tile: a.target, tries: 0, answered: false, back: false)
+        return true
     }
 
     /// A movie can follow either requested axis. Require a real resize at the same aspect, with one
@@ -620,8 +618,9 @@ public struct TilingEngine: Equatable, Sendable {
     /// instead of flickering the rejected target back onto the window.
     private mutating func noteBounce(_ w: TilingWindow) {
         guard var a = asked[w.id], !a.flying, !a.back, let landed = a.landed, Self.near(landed, a.target),
-              abs(w.frame.minX - landed.minX) <= Self.grid, abs(w.frame.minY - landed.minY) <= Self.grid,
-              w.frame.width > a.target.width + Self.close || w.frame.height > a.target.height + Self.close else { return }
+              abs(w.frame.minX - landed.minX) <= Self.grid, abs(w.frame.minY - landed.minY) <= Self.grid else { return }
+        if fitMovie(w.id, a, w.frame) { return }
+        guard w.frame.width > a.target.width + Self.close || w.frame.height > a.target.height + Self.close else { return }
         learn(w.id, now: w.frame, target: a.target)
         a.landed = w.frame
         asked[w.id] = a

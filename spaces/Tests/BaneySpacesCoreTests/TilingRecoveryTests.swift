@@ -4,8 +4,7 @@ import XCTest
 final class TilingRecoveryTests: XCTestCase {
     func testTwentyVideoReturnsEachReclaimTheScreenAndThenRest() {
         var f = FakeWindows()
-        f.open(1)
-        f.rest()
+        f.open(1); f.rest()
         let full = f.wins[1]!.w.frame
         var misses = 0
         for _ in 0..<20 {
@@ -36,7 +35,8 @@ final class TilingRecoveryTests: XCTestCase {
                 else { movie.size.width = (tile.height * ratio).rounded() }
                 f.wins[1]!.w.frame = movie
                 f.wins[2]!.w.frame = neighbor
-                _ = f.engine.landed([1: movie, 2: neighbor])
+                // A height-driven player applies its aspect after reporting the exact target.
+                _ = f.engine.landed([1: followWidth ? movie : tile, 2: neighbor])
                 let next = f.engine.plan(f.shot)
                 XCTAssertEqual(next.map(\.id), [1])
                 let fit = try XCTUnwrap(next.first?.to)
@@ -69,9 +69,7 @@ final class TilingRecoveryTests: XCTestCase {
         XCTAssertEqual(f.writes, 3)
         XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
     }
-}
 
-extension TilingRecoveryTests {
     func testEarlyLooksKeepLaterDeadlinesAndRetriesStop() throws {
         var r = TilingRecovery()
         r.transition(at: 0)
@@ -89,7 +87,7 @@ extension TilingRecoveryTests {
         r.missed(2, at: 1, responsive: false)
         XCTAssertTrue(r.waiting(2, at: 1.1))
         XCTAssertFalse(r.waiting(2, at: 1.1, responsive: true))
-        r.keep([2])
+        r.keep([TilingFacts(id: 2, pid: 1, bundle: "", workspace: 1, frame: nil)])
         XCTAssertEqual(try XCTUnwrap(r.next(after: 1)), 5.1, accuracy: 0.001)
         r.keep([])
         XCTAssertNil(r.next(after: 1))
@@ -115,6 +113,9 @@ extension TilingRecoveryTests {
         f.open(1); f.open(2); f.rest()
         let half = f.wins[1]!.w.frame
         for t in [0.0, 0.08, 0.48] { r.missed(1, at: t, responsive: true, target: half) }
+        var returned = r
+        returned.keep([TilingFacts(id: 1, pid: 1, bundle: "", workspace: 1, frame: nil)])
+        XCTAssertFalse(returned.waiting(1, at: 0.6), "the same tile gets a fresh budget after hiding")
         f.wins[2] = nil
         let move = try XCTUnwrap(f.engine.plan(f.shot).first)
         XCTAssertFalse(r.deferWrite(move, at: 0.6, responsive: true))
@@ -147,12 +148,26 @@ extension TilingRecoveryTests {
         }
     }
 
+    func testSurvivorDrawnLateGetsItsOwnConfirmation() throws {
+        var f = FakeWindows(), r = TilingRecovery()
+        f.open(1); f.open(2); f.rest()
+        f.wins[2] = nil
+        f.wins[1]!.w.away = true
+        r.transition(at: 0)
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+        XCTAssertEqual(try XCTUnwrap(r.next(after: 0.1)), 0.15, accuracy: 0.001)
+        f.wins[1]!.w.away = false
+        f.look()
+        XCTAssertEqual(f.wins[1]!.w.frame.width, 1712)
+        XCTAssertNil(r.next(after: 0.7))
+    }
+
     func testCloseAndVideoWakeupsReachTheGuardedLook() throws {
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let prune = try XCTUnwrap(SourceText.block(after: "private func prune(alive:", in: spaces))
         XCTAssertTrue(prune.contains("!mayBeTab(id)"))
         XCTAssertLessThan(try XCTUnwrap(prune.range(of: "model.sync(")).lowerBound,
-                          try XCTUnwrap(prune.range(of: "if lostTile { onSettled() }")).lowerBound)
+                          try XCTUnwrap(prune.range(of: "onWindowsLeft(lost,")).lowerBound)
         let code = try SourceText.code("Sources/BaneySpaces/Tiling.swift")
         let watch = try XCTUnwrap(SourceText.block(after: "private func watch()", in: code))
         XCTAssertTrue(watch.contains("didChangeOcclusionStateNotification"))

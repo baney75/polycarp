@@ -207,6 +207,7 @@ final class Tiling {
     func left(_ ids: Set<WindowID>, how: String, at: Double) {
         let shown = inSight
         for (workspace, others) in engine.staying(after: ids) where others > 0 && shown.contains(workspace) {
+            recovery.transition(at: Self.uptime)
             action(.close, how: how, at: at, workspace: workspace)
         }
         // The space is filled now: no lookSoon, no scan, no settle first (R-TS8).
@@ -302,7 +303,7 @@ final class Tiling {
         let ids = Set(facts.map(\.id)), pids = Set(facts.map(\.pid))
         placed.formIntersection(ids)
         answers = answers.filter { ids.contains($0.key) }
-        recovery.keep(ids)
+        recovery.keep(facts)
         waits = waits.filter { ids.contains($0.key) }
         bundles = bundles.filter { pids.contains($0.key) }
     }
