@@ -29,6 +29,21 @@ final class TilingProbeTests: XCTestCase {
 
     // MARK: R-TS12.13, R-TS12.3
 
+    func testOnlyOffscreenProbeWindowsBypassTheAppKitResizeClamp() throws {
+        let source = try SourceText.code("Sources/BaneySpaces/MoveTiming.swift")
+        let probe = try XCTUnwrap(SourceText.block(after: "static func probe(", in: source))
+        XCTAssertTrue(probe.contains("let w = ProbeWindow("))
+        XCTAssertTrue(probe.contains("w.animationBehavior = .none"))
+        XCTAssertEqual(source.components(separatedBy: "ProbeWindow(contentRect:").count, 2)
+        let helper = try XCTUnwrap(SourceText.block(after: "class ProbeWindow:", in: source))
+        let resize = try XCTUnwrap(SourceText.block(after: "override func setAccessibilityFrame(", in: helper))
+        XCTAssertTrue(resize.contains("r.maxX < left else { return }"))
+        XCTAssertTrue(resize.contains("setFrame(r, display: false)"))
+        XCTAssertFalse(resize.contains("super.setAccessibilityFrame"))
+        XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "class LateWindow:", in: source))
+            .contains("super.setAccessibilityFrame(r)"))
+    }
+
     func testCase42AgentWorkspaceNeverTilesWithoutAProbe() {
         XCTAssertFalse(options().tiles(9), "even when the settings name it")
         XCTAssertTrue(options().tiles(3))
