@@ -4,6 +4,21 @@ import XCTest
 /// app at once, and tiling hears of it. No pure test can stand in for an app's notes, so this reads the wiring; the
 /// probe (`scripts/tile-probe.swift`) times it live.
 final class WindowNotesWiringTests: XCTestCase {
+    func testAppRegistrationCannotWaitOnTheMainLoopOrAttachAfterRemoval() throws {
+        let source = try SourceText.code("Sources/BaneySpaces/FocusWatcher.swift")
+        let retry = try XCTUnwrap(SourceText.block(after: "func retry()", in: source))
+        let worker = try XCTUnwrap(SourceText.block(after: "Spaces.axQueue.async", in: retry))
+        let main = try XCTUnwrap(SourceText.block(after: "DispatchQueue.main.async", in: worker))
+        XCTAssertTrue(worker.contains("let observer = register(pid)"))
+        XCTAssertFalse(main.contains("register(pid)") || main.contains("AXObserverAddNotification"))
+        XCTAssertFalse(retry.contains(".wait(") || retry.contains(".sync {"))
+        XCTAssertLessThan(try XCTUnwrap(main.range(of: "guard pending[pid] == ticket")).lowerBound,
+                          try XCTUnwrap(main.range(of: "CFRunLoopAddSource")).lowerBound)
+        XCTAssertTrue(main.contains("watchWindows(latest)"))
+        XCTAssertTrue(source.contains("pending = pending.filter { pids.contains($0.key) }"))
+        XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "func removeAll()", in: source)).contains("pending = [:]"))
+    }
+
     func testTheWatcherAsksForTheWindowNotes() throws {
         let code = try SourceText.code("Sources/BaneySpaces/FocusWatcher.swift")
         for note in ["kAXWindowCreatedNotification", "kAXMainWindowChangedNotification", "kAXUIElementDestroyedNotification",

@@ -16,6 +16,8 @@ final class FocusWatcher {
     private var retryAfter: [pid_t: Date] = [:]
     private var failures: [pid_t: Int] = [:]
     private var wanted: Set<pid_t> = []
+    private var pending: [pid_t: UUID] = [:]
+    private var latest: [(pid: pid_t, id: WindowID, element: AXUIElement)] = []
 
     /// Some app that should be watched isn't yet.
     var missing: Bool { !wanted.subtracting(observers.keys).isEmpty }
@@ -34,7 +36,7 @@ final class FocusWatcher {
     /// Asks each app to report its windows' own notes, once per window, off the main thread: each is a call the app
     /// must answer.
     func watchWindows(_ list: [(pid: pid_t, id: WindowID, element: AXUIElement)]) {
-        let me = Unmanaged.passUnretained(self).toOpaque()
+        latest = list
         var todo: [(AXObserver, AXUIElement)] = []
         let ids = Set(list.map(\.id))
         watched = watched.mapValues { $0.intersection(ids) }
@@ -44,8 +46,10 @@ final class FocusWatcher {
             todo.append((observer, w.element))
         }
         guard !todo.isEmpty else { return }
-        Spaces.axQueue.async {
-            for (observer, element) in todo {
+        let additions = todo
+        Spaces.axQueue.async { [self] in
+            let me = Unmanaged.passUnretained(self).toOpaque()
+            for (observer, element) in additions {
                 for n in Self.windowNotes { AXObserverAddNotification(observer, element, n as CFString, me) }
             }
         }
@@ -54,6 +58,7 @@ final class FocusWatcher {
     /// Watches exactly the apps in `pids`: new apps are added, quit apps dropped.
     func sync(_ pids: Set<pid_t>) {
         wanted = pids
+        pending = pending.filter { pids.contains($0.key) }
         for pid in Set(observers.keys).subtracting(pids) { remove(pid) }
         retryAfter = retryAfter.filter { pids.contains($0.key) }
         failures = failures.filter { pids.contains($0.key) }
@@ -64,20 +69,39 @@ final class FocusWatcher {
     func retry() {
         let now = Date()
         for pid in wanted.subtracting(observers.keys) where Windows.isResponsive(pid) && retryAfter[pid].map({ $0 < now }) ?? true {
-            if add(pid) { failures[pid] = nil; retryAfter[pid] = nil; continue }
-            let n = failures[pid, default: 0]
-            failures[pid] = n + 1
-            retryAfter[pid] = now.addingTimeInterval([5, 30, 120, 600][min(n, 3)])
+            guard pending[pid] == nil else { continue }
+            let ticket = UUID()
+            pending[pid] = ticket
+            // Every registration can wait for its app. Only the run-loop attachment belongs on main.
+            Spaces.axQueue.async { [self] in
+                let observer = register(pid)
+                DispatchQueue.main.async { [self] in
+                    guard pending[pid] == ticket else { return }
+                    pending[pid] = nil
+                    guard let observer else {
+                        let n = failures[pid, default: 0]
+                        failures[pid] = n + 1
+                        retryAfter[pid] = Date().addingTimeInterval([5, 30, 120, 600][min(n, 3)])
+                        return
+                    }
+                    failures[pid] = nil
+                    retryAfter[pid] = nil
+                    observers[pid] = observer
+                    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+                    watchWindows(latest)
+                }
+            }
         }
     }
 
     func removeAll() {
         Array(observers.keys).forEach(remove)
         wanted = []
+        pending = [:]
+        latest = []
     }
 
-    @discardableResult
-    private func add(_ pid: pid_t) -> Bool {
+    private func register(_ pid: pid_t) -> AXObserver? {
         var observer: AXObserver?
         let callback: AXObserverCallback = { _, element, note, refcon in
             guard let refcon else { return }
@@ -92,16 +116,14 @@ final class FocusWatcher {
             default: me.onChange(pid)
             }
         }
-        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return false }
+        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         let me = Unmanaged.passUnretained(self).toOpaque()
-        guard app.checked(AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification as CFString, me), call: "focus observer") else { return false }
+        guard app.checked(AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification as CFString, me), call: "focus observer") else { return nil }
         // The rest are for speed only: an app that refuses one is still watched for focus, and scanned as before.
         for n in [kAXWindowCreatedNotification, kAXMainWindowChangedNotification] { AXObserverAddNotification(observer, app, n as CFString, me) }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        observers[pid] = observer
-        return true
+        return observer
     }
 
     private func remove(_ pid: pid_t) {
