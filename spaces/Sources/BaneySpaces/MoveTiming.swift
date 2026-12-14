@@ -157,7 +157,7 @@ enum MoveTiming {
         let primary = NSScreen.screens.first?.frame.height ?? 0
         // Inside the area with room to spare, whatever height Polycarp's bar takes from its top.
         let frame = Geometry.toAX(CGRect(x: n[0] + 20, y: n[1] + 60, width: min(400, n[2] - 40), height: min(300, n[3] - 120)), primaryHeight: primary)
-        var windows: [LateWindow?] = []
+        var windows: [ProbeWindow?] = []
         // Started by LaunchServices, the probe's helper talks over the two named pipes it is given; started as a child, over
         // its standard input and output.
         let env = ProcessInfo.processInfo.environment
@@ -167,8 +167,11 @@ enum MoveTiming {
         func heard(_ line: Substring) {
             let words = line.split(separator: " ")
             if words == ["open"] {
-                let w = LateWindow(contentRect: LateWindow.contentRect(forFrameRect: frame, styleMask: [.titled, .closable, .resizable]),
+                // A display may have appeared to the left since the probe started.
+                guard ProbeWindow.offScreen(frame) else { CrashLoop.renderEnded(); exit(1) }
+                let w = ProbeWindow(contentRect: ProbeWindow.contentRect(forFrameRect: frame, styleMask: [.titled, .closable, .resizable]),
                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+                w.animationBehavior = .none
                 w.isReleasedWhenClosed = false
                 w.title = "Polycarp tiling probe \(windows.count)"
                 w.alphaValue = 0.01
@@ -226,6 +229,23 @@ enum MoveTiming {
 
     static func spin(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
     static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+}
+
+/// AppKit clamps the right edge of a titled window left of every display. An AX resize from 1496 to
+/// 744 pt then succeeds but leaves the window 1496 pt wide, so the probe learns a false minimum.
+/// Only these off-screen helpers take the AX frame directly, already in AppKit coordinates.
+private final class ProbeWindow: NSWindow {
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
+
+    static func offScreen(_ r: NSRect) -> Bool {
+        guard !r.isEmpty, let left = NSScreen.screens.map({ $0.frame.minX }).min() else { return false }
+        return r.maxX < left
+    }
+
+    override func setAccessibilityFrame(_ r: NSRect) {
+        guard Self.offScreen(r) else { return }
+        setFrame(r, display: false)
+    }
 }
 
 /// A window whose app is slow to answer: each Accessibility read or move of it takes `delay` µs on the app's main thread.
