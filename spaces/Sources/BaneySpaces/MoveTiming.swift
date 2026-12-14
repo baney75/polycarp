@@ -167,6 +167,8 @@ enum MoveTiming {
         func heard(_ line: Substring) {
             let words = line.split(separator: " ")
             if words == ["open"] {
+                // A display may have appeared to the left since the probe started.
+                guard ProbeWindow.offScreen(frame) else { CrashLoop.renderEnded(); exit(1) }
                 let w = ProbeWindow(contentRect: ProbeWindow.contentRect(forFrameRect: frame, styleMask: [.titled, .closable, .resizable]),
                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
                 w.animationBehavior = .none
@@ -235,8 +237,13 @@ enum MoveTiming {
 private final class ProbeWindow: NSWindow {
     override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 
+    static func offScreen(_ r: NSRect) -> Bool {
+        guard !r.isEmpty, let left = NSScreen.screens.map({ $0.frame.minX }).min() else { return false }
+        return r.maxX < left
+    }
+
     override func setAccessibilityFrame(_ r: NSRect) {
-        guard !r.isEmpty, let left = NSScreen.screens.map({ $0.frame.minX }).min(), r.maxX < left else { return }
+        guard Self.offScreen(r) else { return }
         setFrame(r, display: false)
     }
 }

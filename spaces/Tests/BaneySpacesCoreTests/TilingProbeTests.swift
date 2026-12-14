@@ -32,12 +32,16 @@ final class TilingProbeTests: XCTestCase {
     func testOnlyOffscreenProbeWindowsBypassTheAppKitResizeClamp() throws {
         let source = try SourceText.code("Sources/BaneySpaces/MoveTiming.swift")
         let probe = try XCTUnwrap(SourceText.block(after: "static func probe(", in: source))
-        XCTAssertTrue(probe.contains("let w = ProbeWindow("))
+        XCTAssertLessThan(try XCTUnwrap(probe.range(of: "guard ProbeWindow.offScreen(frame)")).lowerBound,
+                          try XCTUnwrap(probe.range(of: "let w = ProbeWindow(")).lowerBound)
         XCTAssertTrue(probe.contains("w.animationBehavior = .none"))
         XCTAssertEqual(source.components(separatedBy: "ProbeWindow(contentRect:").count, 2)
         let helper = try XCTUnwrap(SourceText.block(after: "class ProbeWindow:", in: source))
         let resize = try XCTUnwrap(SourceText.block(after: "override func setAccessibilityFrame(", in: helper))
-        XCTAssertTrue(resize.contains("r.maxX < left else { return }"))
+        XCTAssertTrue(helper.contains("constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }"))
+        XCTAssertTrue(helper.contains("NSScreen.screens.map({ $0.frame.minX }).min()"))
+        XCTAssertTrue(helper.contains("return r.maxX < left"))
+        XCTAssertTrue(resize.contains("guard Self.offScreen(r) else { return }"))
         XCTAssertTrue(resize.contains("setFrame(r, display: false)"))
         XCTAssertFalse(resize.contains("super.setAccessibilityFrame"))
         XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "class LateWindow:", in: source))
