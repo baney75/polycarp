@@ -76,6 +76,13 @@ struct TileSolver {
     /// The shortest cell along an axis that meets every minimum in a node.
     func need(_ node: TileNode, _ axis: TileAxis) -> Double { room(node).need(axis) }
 
+    /// Both minimums come from one walk. A horizontal scrolling strip can extend past the right edge.
+    func fits(_ root: TileNode, in box: TileBox, scrolling: Bool) -> Bool {
+        let cells = grown(box), required = room(root).need
+        let strip = scrolling && root[split: []]?.axis == .horizontal
+        return required.h <= cells.height + 0.5 && (strip || required.w <= cells.width + 0.5)
+    }
+
     private func room(_ node: TileNode) -> Room {
         switch node {
         case .window(let id):

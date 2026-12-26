@@ -91,10 +91,10 @@ extension TileLayout {
     /// there on screen.
     @discardableResult
     public mutating func move(_ id: WindowID, toward d: TileDirection, area: CGRect, gaps: TileGaps = TileGaps(),
-                              minimums: [WindowID: CGSize] = [:]) -> Bool {
+                              minimums: [WindowID: CGSize] = [:], recent: [WindowID] = []) -> Bool {
         guard !full, let tree = root, let path = tree.path(of: id) else { return false }
         if style == .main {
-            guard let other = neighbor(of: id, toward: d, in: area, gaps: gaps, minimums: minimums) else { return false }
+            guard let other = neighbor(of: id, toward: d, in: area, gaps: gaps, minimums: minimums, recent: recent) else { return false }
             swap(id, other)
             return true
         }
