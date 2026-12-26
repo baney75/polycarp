@@ -272,12 +272,19 @@ public struct TilingEngine: Equatable, Sendable {
                     noteBounce(w)
                 }
                 let targets = stow(frames(workspace), place.area, shot)
-                for w in here { if let t = targets[w.id], let m = move(w, to: t) { moves.append(m) } }
+                // An app receives its requests serially. Put the focused tile first, then follow
+                // the layout (including group members), independent of the scan's dictionary order.
+                func request(_ id: WindowID) {
+                    if let w = windows[id], let t = targets[id], let m = move(w, to: t) { moves.append(m) }
+                }
+                if let f = shot.focused, targets[f] != nil { request(f) }
+                for id in self.windows(of: workspace) where id != shot.focused { request(id) }
             }
             // A window that isn't tiled any more, on a workspace in sight, goes back where it was before.
             let tiled = options.tiles(workspace) && style(of: workspace) != .floating
             if !tiled { for w in here { stowed[w.id] = nil } }
-            for w in here where !w.away && (!tiled || floats(w)) {
+            let restores = here.filter { !$0.away && before[$0.id] != nil && (!tiled || floats($0)) }
+            for w in restores.sorted(by: { $0.id < $1.id }) {
                 guard let was = before[w.id] else { continue }
                 // On the display it is on now. The frame is owed until the window is there, or won't go there.
                 let to = Geometry.restoreFrame(saved: was, size: was.size, screens: [place.area])
@@ -410,17 +417,24 @@ public struct TilingEngine: Equatable, Sendable {
         let gone = Set(tiling.filter(\.away).map(\.id)).union(waiting.keys), present = Set(tiling.filter { !$0.away }.map(\.id))
         // Windows that leave together each remember the layout with all of them in it.
         let whole = slot.layout
-        slot.remember(gone, beside: { Self.sibling(of: $0, in: whole) })
-        slot.ungroup(Set(slot.all).subtracting(present))
+        if !gone.isEmpty { slot.remember(gone, beside: { Self.sibling(of: $0, in: whole) }) }
+        if !slot.groups.isEmpty { slot.ungroup(Set(slot.all).subtracting(present)) }
         for id in slot.layout.windows where !present.contains(id) { slot.layout.remove(id, area: place.area) }
         slot.away = slot.away.filter { gone.contains($0.key) || present.contains($0.key) || $0.value.floating }
-        for w in tiling where !w.away {
-            guard let was = slot.away.removeValue(forKey: w.id) else { continue }
-            bring(w.id, back: was, present, &slot)
-            if let b = was.before { before[w.id] = b }
+        // Restore neighbors before the windows that followed them, even after an edit while hidden.
+        // Memories from different layouts can have the same position, so break ties by window ID.
+        let returning = slot.away.compactMap { id, was -> (Int, WindowID)? in
+            guard present.contains(id) else { return nil }
+            return (was.whole.windows.firstIndex(of: id) ?? Int.max, id)
+        }
+        for (_, id) in returning.sorted(by: <) {
+            guard let was = slot.away.removeValue(forKey: id) else { continue }
+            bring(id, back: was, present, &slot)
+            if let b = was.before { before[id] = b }
         }
         // Windows tiled for the first time keep the order they stand in; later ones come beside the focused one.
-        let new = tiling.filter { !$0.away && !slot.holds($0.id) }
+        let held = Set(slot.all)
+        let new = tiling.filter { !$0.away && !held.contains($0.id) }
         let order = fresh ? new.sorted { ($0.frame.minX, $0.frame.minY, $0.id) < ($1.frame.minX, $1.frame.minY, $1.id) }
                           : new.sorted { $0.id < $1.id }
         var beside = fresh ? nil : slot.focused
@@ -431,13 +445,16 @@ public struct TilingEngine: Equatable, Sendable {
         // In `floating` a window stays where it is put, so there is no frame to go back to.
         for w in tiling where !w.away && before[w.id] == nil && slot.layout.style != .floating { before[w.id] = w.frame }
         if !slot.zoomed.isEmpty { slot.zoomed = slot.zoomed.filter { slot.holds($0.key) || slot.away[$0.key]?.floating == false } }
-        slot.layout.sync(slot.layout.windows, focused: nil, area: place.area)
+        // Membership is already current. Only the area's shape can still change the splits.
+        slot.layout.settle(place.area)
         if let f = focused, slot.holds(f) {
             slot.show(f)
             slot.focused = f
         }
         if let f = slot.focused, !slot.layout.contains(f) { slot.focused = nil }
-        slot.layout.reveal(slot.focused, area: place.area, gaps: options.gaps, minimums: needs(slot))
+        if slot.layout.style == .scrolling {
+            slot.layout.reveal(slot.focused, area: place.area, gaps: options.gaps, minimums: needs(slot))
+        }
         slots[key] = slot
         lastDisplay[workspace] = place.display
     }
@@ -532,27 +549,39 @@ public struct TilingEngine: Equatable, Sendable {
         func solve(_ l: TileLayout) -> [WindowID: CGRect] {
             // A strip scrolls on what is solved: a window stacked or rounded up moves the columns after it.
             var l = l
-            l.reveal(slot.focused, area: slot.area, gaps: options.gaps, minimums: least)
+            if l.style == .scrolling { l.reveal(slot.focused, area: slot.area, gaps: options.gaps, minimums: least) }
             let out = l.frames(in: slot.area, gaps: options.gaps, minimums: least, loneMax: lone)
             guard !l.full, let more = roundedUp(l, out, slot, least) else { return out }
             l.reveal(slot.focused, area: slot.area, gaps: options.gaps, minimums: more)
             return l.frames(in: slot.area, gaps: options.gaps, minimums: more, loneMax: lone)
         }
         guard !slot.layout.full, !fits(slot.layout, slot.area, least) else { return (solve(slot.layout), []) }
+        let order = slot.layout.windows
+        var rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, recent.count + $0.offset) })
+        for (i, id) in recent.enumerated().reversed() where rank[id] != nil { rank[id] = i }
+        if let f = slot.focused { rank[f] = -1 }
+        let byUse = order.sorted { rank[$0]! > rank[$1]! }
         var out = Set<WindowID>()
         func left() -> TileLayout {
             var l = slot.layout
-            for id in slot.layout.windows where out.contains(id) { l.remove(id, area: slot.area) }
+            for id in order where out.contains(id) { l.remove(id, area: slot.area) }
             return l
         }
-        let byUse = slot.layout.windows.sorted { rank($0, slot) > rank($1, slot) }
-        for id in byUse where !fits(left(), slot.area, least) { out.insert(id) }
-        // One that left before it did any good has a tile after all.
-        for id in byUse.reversed() where out.contains(id) {
-            out.remove(id)
-            if !fits(left(), slot.area, least) { out.insert(id) }
+        // Stop at the first fit. Rebuilding that same tree for every surviving window
+        // used to cost the most when just one window needed to share a tile.
+        var kept = slot.layout
+        for id in byUse {
+            out.insert(id)
+            kept = left()
+            if fits(kept, slot.area, least) { break }
         }
-        return (solve(left()), byUse.filter(out.contains))
+        // The last removal was necessary. Try the earlier ones again in reverse order.
+        for id in byUse.prefix(out.count - 1).reversed() {
+            out.remove(id)
+            let candidate = left()
+            if fits(candidate, slot.area, least) { kept = candidate } else { out.insert(id) }
+        }
+        return (solve(kept), byUse.filter(out.contains))
     }
 
     /// The minimums with what windows rounded these tiles up to, as far as there is room. Nil when none did.
@@ -571,20 +600,12 @@ public struct TilingEngine: Equatable, Sendable {
         return out == least ? nil : out
     }
 
-    /// How long ago a window had the focus: the layout's own focused window first, one never seen focused last.
-    private func rank(_ id: WindowID, _ slot: Slot) -> Int {
-        if id == slot.focused { return -1 }
-        return recent.firstIndex(of: id) ?? recent.count + (slot.layout.windows.firstIndex(of: id) ?? 0)
-    }
-
     private func fits(_ layout: TileLayout, _ area: CGRect, _ minimums: [WindowID: CGSize]) -> Bool {
-        guard let root = layout.root, let box = options.gaps.inset(area), layout.windows.contains(where: { minimums[$0] != nil }) else { return true }
+        guard !minimums.isEmpty, let root = layout.root, let box = options.gaps.inset(area),
+              layout.windows.contains(where: { minimums[$0] != nil }) else { return true }
         if case .window = root { return true }
         let solver = TileSolver(root, in: box, gap: options.gaps.inner, minimums: minimums)
-        let cells = solver.grown(box)
-        // A strip is as long as it has to be.
-        let axes = layout.strip(solver, in: box) == nil ? TileAxis.allCases : [.vertical]
-        return axes.allSatisfy { solver.need(root, $0) <= cells.length($0) + 0.5 }
+        return solver.fits(root, in: box, scrolling: layout.style == .scrolling)
     }
 
     /// The write that puts a window on its tile, or nil when it is there, stays where it landed when asked, or has been
@@ -695,8 +716,9 @@ public struct TilingEngine: Equatable, Sendable {
         recent.removeAll { now[$0] == nil }
         claimed.formIntersection(now.keys)
         for key in slots.keys {
-            let left = Set(slots[key]!.all.filter { now[$0]?.workspace != key.workspace && waiting[$0] == nil })
-            if !left.isEmpty { slots[key]!.ungroup(left) }
+            // Removing one window can turn an automatic split. Always remove in layout order.
+            let left = slots[key]!.all.filter { now[$0]?.workspace != key.workspace && waiting[$0] == nil }
+            if !left.isEmpty { slots[key]!.ungroup(Set(left)) }
             for id in left {
                 slots[key]!.layout.remove(id, area: slots[key]!.area)
                 slots[key]!.zoomed[id] = nil

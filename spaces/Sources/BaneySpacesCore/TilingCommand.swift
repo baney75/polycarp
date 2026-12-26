@@ -139,7 +139,7 @@ extension TilingEngine {
         case .move(let d):
             guard isTiled else { return .nothing("the window in front isn't tiled") }
             if layout.full { return .nothing("a window is at full size") }
-            if !layout.move(id, toward: d, area: area, gaps: gaps, minimums: minimums) { return .cross(d, carrying: id) }
+            if !layout.move(id, toward: d, area: area, gaps: gaps, minimums: minimums, recent: recent) { return .cross(d, carrying: id) }
         case .zoom(let z):
             guard isTiled else { return .nothing("the window in front isn't tiled") }
             Self.toggle(z, id, &slots[key]!)
