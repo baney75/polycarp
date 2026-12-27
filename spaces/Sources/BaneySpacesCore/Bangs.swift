@@ -22,8 +22,40 @@ public struct Bang: Codable, Equatable, Sendable {
         self.agent = agent ? true : nil
     }
 
+    /// Old settings saved a built-in trigger. A custom choice also records its destination
+    /// so removing or replacing a shortcut can never redirect an existing default.
+    public var agentSelection: String {
+        if Bangs.agents.contains(self) { return trigger }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self) else { return "unavailable:" }
+        return "custom:" + data.base64EncodedString()
+    }
+
+    /// Keep compatibility with the original saved Gemini shortcut.
+    public static let gemini = Bang(trigger: "gemini", name: "Gemini", url: "https://gemini.google.com/app#prompt={q}", agent: true)
+
+    private func geminiDestination(_ terms: String) -> Bool {
+        if self == .gemini { return true }
+        let escaped = Bangs.encode(terms.trimmingCharacters(in: .whitespaces))
+        let host = URL(string: url.replacingOccurrences(of: "{q}", with: escaped))?.host?.lowercased()
+        return host == "gemini.google.com" || host == "gemini.google.com."
+    }
+
+    public func needsPaste(_ terms: String) -> Bool {
+        geminiDestination(terms) && !terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Called by Return only. An unsuccessful copy keeps the question in the launcher.
+    public func confirm(_ terms: String, copy: (String) -> Bool, open: (URL) -> Void) -> Bool {
+        guard let url = address(for: terms), !needsPaste(terms) || copy(terms) else { return false }
+        open(url)
+        return true
+    }
+
     /// The address for these words, or the site itself when there are none.
     public func address(for terms: String) -> URL? {
+        if geminiDestination(terms) { return URL(string: "https://gemini.google.com/app") }
         let t = terms.trimmingCharacters(in: .whitespaces)
         if t.isEmpty {
             if let home, let u = Bangs.safeURL(home) { return u }
@@ -78,8 +110,9 @@ public enum Bangs {
     /// DuckDuckGo resolves the thousands of bangs not listed here.
     public static let fallback = Bang(trigger: "ddg", name: "DuckDuckGo", url: "https://duckduckgo.com/?q={q}")
 
-    /// AI agents that take a question in their address: each opens a new chat that asks it.
+    /// Browser agents. Gemini uses a paste handoff on Return.
     public static let agents: [Bang] = [
+        .gemini,
         Bang(trigger: "claude", name: "Claude", url: "https://claude.ai/new?q={q}", home: "https://claude.ai/new", agent: true),
         Bang(trigger: "chatgpt", name: "ChatGPT", url: "https://chatgpt.com/?q={q}", home: "https://chatgpt.com/", agent: true),
         Bang(trigger: "pplx", name: "Perplexity", url: "https://www.perplexity.ai/search?q={q}", home: "https://www.perplexity.ai/", agent: true),
