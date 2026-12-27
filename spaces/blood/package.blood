@@ -5,6 +5,6 @@ Package {
         macos: Link { frameworks: ["CoreGraphics", "CoreFoundation"] }
         symbols: ["polycarp_windows", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFGetTypeID",
                   "CFDictionaryGetTypeID", "CFDictionaryGetValue", "CFNumberGetTypeID", "CFNumberGetValue",
-                  "CFBooleanGetTypeID", "CFBooleanGetValue", "CGRectMakeWithDictionaryRepresentation"]
+                  "CFBooleanGetTypeID", "CFBooleanGetValue"]
     }
 }

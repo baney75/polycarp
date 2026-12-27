@@ -22,6 +22,11 @@ public enum WindowRecords {
             guard let n = w.object(forKey: key) as? NSNumber, CFGetTypeID(n) == CFNumberGetTypeID() else { return nil }
             return Int64(exactly: n)
         }
+        func coordinate(_ bounds: NSDictionary, _ key: String) -> Double? {
+            guard let n = bounds[key] as? NSNumber, CFGetTypeID(n) == CFNumberGetTypeID(),
+                  n.doubleValue.isFinite else { return nil }
+            return n.doubleValue
+        }
         var rows = [(UInt32, Int32?, Bool, CGRect?)]()
         rows.reserveCapacity(CFArrayGetCount(list))
         for object in list as NSArray {
@@ -31,7 +36,10 @@ public enum WindowRecords {
             if desktop && layer != 0 { rows.append((id, nil, false, nil)); continue }
             guard let owner = integer(w, kCGWindowOwnerPID), let pid = Int32(exactly: owner), pid >= 0,
                   let bounds = w.object(forKey: kCGWindowBounds) as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+                  let x = coordinate(bounds, "X"), let y = coordinate(bounds, "Y"),
+                  let width = coordinate(bounds, "Width"), let height = coordinate(bounds, "Height"),
+                  width >= 0, height >= 0 else { return false }
+            let frame = CGRect(x: x, y: y, width: width, height: height)
             let shown = w.object(forKey: kCGWindowIsOnscreen)
             if let shown, CFGetTypeID(shown as CFTypeRef) != CFBooleanGetTypeID() { return false }
             rows.append((id, pid, (shown as? Bool) == true, frame))
@@ -102,9 +110,12 @@ public enum WindowRecords {
         UInt64(UInt(bitPattern: Unmanaged.passUnretained(object).toOpaque()))
     }
 
-    // The five CFStrings are constants owned by CoreGraphics for the life of the process.
+    // Keep the coordinate strings alive as long as the borrowed pointers in keys.
+    private static let x = "X" as CFString, y = "Y" as CFString
+    private static let width = "Width" as CFString, height = "Height" as CFString
     static let keys = polycarp_Keys(number: address(kCGWindowNumber), pid: address(kCGWindowOwnerPID),
-        layer: address(kCGWindowLayer), visible: address(kCGWindowIsOnscreen), bounds: address(kCGWindowBounds))
+        layer: address(kCGWindowLayer), visible: address(kCGWindowIsOnscreen), bounds: address(kCGWindowBounds),
+        x: address(x), y: address(y), width: address(width), height: address(height))
 
     static func native(_ list: CFArray, desktop: Bool, visit: Visit) -> Bool {
         guard let library = Library.bundled else { return false }

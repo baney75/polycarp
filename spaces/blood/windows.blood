@@ -2,7 +2,7 @@ namespace polycarp
 
 @derive(Copy) @repr(C) pub struct Frame { x: f64, y: f64, width: f64, height: f64 }
 @derive(Copy) @repr(C) pub struct Row { id: i64, pid: i64, layer: i64, visible: u64, has_bounds: u64, frame: Frame }
-@derive(Copy) @repr(C) pub struct Keys { number: u64, pid: u64, layer: u64, visible: u64, bounds: u64 }
+@derive(Copy) @repr(C) pub struct Keys { number: u64, pid: u64, layer: u64, visible: u64, bounds: u64, x: u64, y: u64, width: u64, height: u64 }
 
 extern service Quartz {
     fn count(array: u64) -> i64 = "CFArrayGetCount"
@@ -14,13 +14,22 @@ extern service Quartz {
     fn number(number: u64, kind: i64, mut out: i64) -> bool = "CFNumberGetValue"
     fn boolean() -> u64 = "CFBooleanGetTypeID"
     fn flag(value: u64) -> bool = "CFBooleanGetValue"
-    fn rect(dict: u64, mut out: Frame) -> bool = "CGRectMakeWithDictionaryRepresentation"
+    fn scalar(number: u64, kind: i64, mut out: f64) -> bool = "CFNumberGetValue"
 }
 
 priv fn integer(dict: u64, key: u64, numeric: u64) -> Option<i64> needs { Quartz } {
     let n = Quartz.value(dict, key)
     let value = 0i64
     if n == 0 || Quartz.kind(n) != numeric || !Quartz.number(n, 4, mut value) { return .None }
+    .Some(value)
+}
+
+// CoreGraphics assumes numeric values and raises an Objective-C exception on a string.
+priv fn coordinate(dict: u64, key: u64, numeric: u64) -> Option<f64> needs { Quartz } {
+    let n = Quartz.value(dict, key)
+    let value = 0.0
+    if n == 0 || Quartz.kind(n) != numeric || !Quartz.scalar(n, 6, mut value) { return .None }
+    if value - value != 0.0 { return .None } // NaN or infinity
     .Some(value)
 }
 
@@ -54,15 +63,20 @@ pub fn decode(list: u64, keys: Keys, desktop: bool, mut rows: [Row]) -> i64 need
         if visible != 0 && Quartz.kind(visible) != boolean { return -3 }
         let shown = visible != 0 && Quartz.flag(visible)
         let bounds = Quartz.value(w, keys.bounds)
-        if bounds == 0 || Quartz.kind(bounds) != dict || !Quartz.rect(bounds, mut frame) { return -3 }
+        if bounds == 0 || Quartz.kind(bounds) != dict { return -3 }
+        let .Some(x) = coordinate(bounds, keys.x, numeric) else { return -3 }
+        let .Some(y) = coordinate(bounds, keys.y, numeric) else { return -3 }
+        let .Some(width) = coordinate(bounds, keys.width, numeric) else { return -3 }
+        let .Some(height) = coordinate(bounds, keys.height, numeric) else { return -3 }
+        if width < 0.0 || height < 0.0 { return -3 }
         rows[i] = Row { id, pid, layer, visible: if shown { 1 } else { 0 },
-                        has_bounds: 1, frame }
+                        has_bounds: 1, frame: Frame { x, y, width, height } }
     }
     count
 }
 
 test "null snapshot is a failed read, not an empty desktop" {
-    let keys = Keys { number: 0, pid: 0, layer: 0, visible: 0, bounds: 0 }
+    let keys = Keys { number: 0, pid: 0, layer: 0, visible: 0, bounds: 0, x: 0, y: 0, width: 0, height: 0 }
     let rows: Vec<Row> = []
     provide { Quartz } { assert decode(0, keys, true, mut rows) == -1 }
 }

@@ -80,7 +80,11 @@ import Foundation
         for desktop in [true, false] {
             precondition(!WindowRecords.read(nil, desktop: desktop) { _, _, _, _ in preconditionFailure() })
             precondition(WindowRecords.read([] as CFArray, desktop: desktop) { _, _, _, _ in preconditionFailure() })
-            for (key, value): (CFString, Any?) in [(kCGWindowOwnerPID, nil), (kCGWindowOwnerPID, "bad"),
+            let invalidBounds: [Any] = ["bad", true, Double.infinity, Double.nan, -1]
+            let malformed: [(CFString, Any?)] = invalidBounds.map { width in
+                (kCGWindowBounds, ["X": 0, "Y": 0, "Width": width, "Height": 42] as [String: Any])
+            }
+            for (key, value) in malformed + [(kCGWindowOwnerPID, nil), (kCGWindowOwnerPID, "bad"),
                 (kCGWindowOwnerPID, -1), (kCGWindowOwnerPID, true), (kCGWindowNumber, 0), (kCGWindowNumber, -1),
                 (kCGWindowLayer, nil), (kCGWindowLayer, 1.5), (kCGWindowIsOnscreen, "true"),
                 (kCGWindowBounds, nil), (kCGWindowBounds, ["X": 3]), (kCGWindowBounds, "bad")] {
