@@ -702,7 +702,8 @@ enum Windows {
         guard !ids.isEmpty else { return true }
         // A missing or partial description cannot prove the window was hidden.
         // In that case check membership against the complete on-screen ID list.
-        return ScanCheck.allOffscreen(ids, sampled: WindowMoves.places(of: ids).mapValues(\.onScreen),
+        guard let places = WindowMoves.places(of: ids) else { return visibleIDs()?.isDisjoint(with: ids) == true }
+        return ScanCheck.allOffscreen(ids, sampled: places.mapValues(\.onScreen),
                                      fallback: visibleIDs())
     }
 

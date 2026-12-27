@@ -266,7 +266,7 @@ final class TilingPaceTests: XCTestCase {
         let targets = try XCTUnwrap(SourceText.block(after: "static func targets(", in: moves))
         XCTAssertTrue(targets.contains("Windows.isResponsive(w.pid)"), "WindowMoves.targets must skip benched apps even when WindowServer reports bounds")
         let settle = try XCTUnwrap(SourceText.block(after: "static func settle(", in: moves))
-        let immediate = try XCTUnwrap(settle.range(of: "if settling.look(bounds(of: ids)"))
+        let immediate = try XCTUnwrap(settle.range(of: "if reached()"))
         let timer = try XCTUnwrap(settle.range(of: "Timer.scheduledTimer"))
         XCTAssertLessThan(immediate.lowerBound, timer.lowerBound, "settle must check immediately before starting a timer")
     }

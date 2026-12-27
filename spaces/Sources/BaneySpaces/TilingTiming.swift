@@ -9,7 +9,19 @@ import BaneySpacesCore
 /// when a window isn't on its tile, a plan asks one window for two frames, or something is written at rest.
 @MainActor
 enum TilingTiming {
+    enum SampleError: Error { case missingWindows }
+
+    nonisolated static func sample<T>(_ values: [WindowID: T]?, for ids: Set<WindowID>) throws -> [WindowID: T] {
+        guard let values, ids.isSubset(of: values.keys) else { throw SampleError.missingWindows }
+        return values
+    }
+
     static func run(rounds: Int) -> Int32 {
+        do { return try measure(rounds: rounds) }
+        catch { print("tiling timing: incomplete WindowServer read"); return 2 }
+    }
+
+    private static func measure(rounds: Int) throws -> Int32 {
         Trace.muted = true
         let env = ProcessInfo.processInfo.environment
         func number(_ key: String, _ standard: Int) -> Int { env[key].flatMap(Int.init) ?? standard }
@@ -31,8 +43,8 @@ enum TilingTiming {
             var engine = TilingEngine()
             engine.apply(options)
             var answers: [WindowID: TilingAnswer] = [:]
-            func look(_ without: WindowID?) -> [TilingMove] {
-                let places = WindowMoves.places(of: ids)
+            func look(_ without: WindowID?) throws -> [TilingMove] {
+                let places = try sample(WindowMoves.places(of: ids), for: ids)
                 let facts = windows.filter { $0.id != without }.map { w in
                     var f = TilingFacts(id: w.id, pid: w.pid, bundle: "helper", workspace: 1, frame: places[w.id]?.bounds)
                     f.onScreen = places[w.id]?.onScreen ?? false
@@ -43,22 +55,23 @@ enum TilingTiming {
             }
             func write(_ moves: [TilingMove]) { _ = Tiling.place(moves.compactMap { m in mine[m.id].map { (m, $0) } }, screens: Windows.screens(), while: { true }) }
             for w in windows where w.id != last { answers[w.id] = w.tilingAnswer(screenSized: false) }
-            write(look(last))
+            write(try look(last))
             MoveTiming.spin(0.25)
-            _ = engine.landed(WindowMoves.bounds(of: ids.subtracting([last])))
+            let prior = ids.subtracting([last])
+            _ = engine.landed(try sample(WindowMoves.bounds(of: prior), for: prior))
             let start = MoveTiming.now()
             answers[last] = mine[last]?.tilingAnswer(screenSized: false)
             let asked = MoveTiming.now()
-            let moves = look(nil)
+            let moves = try look(nil)
             let planned = MoveTiming.now()
             write(moves)
             let done = MoveTiming.now()
             MoveTiming.spin(0.25)
-            let now = WindowMoves.bounds(of: ids)
+            let now = try sample(WindowMoves.bounds(of: ids), for: ids)
             astray += engine.frames(1).filter { id, f in now[id].map { !TilingEngine.near($0, f) } ?? true }.count
             _ = engine.landed(now)
             let rest = MoveTiming.now()
-            restless += look(nil).count
+            restless += try look(nil).count
             if round > 0 { whole.append(done - start); asks.append(asked - start); plans.append(planned - asked); rests.append(MoveTiming.now() - rest) }
             // A move key on the new window, then another window closes: each plans one frame per window and writes it.
             let shut = windows[(round + 1) % windows.count].id
@@ -71,15 +84,16 @@ enum TilingTiming {
                     let target = engine.frames(1).first { $0.key != last && $0.key != shut }?.value
                     if !(target.map { engine.drop(last, on: CGPoint(x: $0.midX, y: $0.midY)) } ?? false) { stuck += 1 }
                 }
-                let moves = look(without)
+                let moves = try look(without)
                 twice += moves.count - Set(moves.map(\.id)).count
                 write(moves)
                 let wrote = MoveTiming.now()
                 MoveTiming.spin(0.25)
-                let now = WindowMoves.bounds(of: ids.subtracting([without].compactMap { $0 }))
+                let remaining = ids.subtracting([without].compactMap { $0 })
+                let now = try sample(WindowMoves.bounds(of: remaining), for: remaining)
                 astray += engine.frames(1).filter { id, f in now[id].map { !TilingEngine.near($0, f) } ?? true }.count
                 _ = engine.landed(now)
-                restless += look(without).count
+                restless += try look(without).count
                 if round > 0 { switch kind { case "key": keys.append(wrote - pressed); case "drag": drags.append(wrote - pressed); default: closes.append(wrote - pressed) } }
             }
         }

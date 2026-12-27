@@ -39,7 +39,7 @@ final class WindowNotesWiringTests: XCTestCase {
         let filter = try XCTUnwrap(body.range(of: "if modal == true || (subrole != nil && subrole != kAXStandardWindowSubrole as String)"))
         let cause = try XCTUnwrap(body.range(of: "onWindowNote(TileCauses.Cause(.new"))
         XCTAssertLessThan(filter.lowerBound, cause.lowerBound, "created notes must filter modal/non-standard windows before emitting .new")
-        XCTAssertTrue(body.contains("Spaces.axQueue.async") && body.contains("WindowMoves.bounds(of: [id])[id]") && body.contains("self.onSettled()"),
+        XCTAssertTrue(body.contains("Spaces.axQueue.async") && body.contains("WindowMoves.bounds(of: [id])?[id]") && body.contains("self.onSettled()"),
                       "created notes inspect attributes off-main and fast-path resolved windows to tiling")
         XCTAssertTrue(body.contains("onChange?()"), "a window the window server dropped reaches tiling without a scan")
         XCTAssertTrue(code.contains("watcher.watchWindows("), "every scanned window is watched")

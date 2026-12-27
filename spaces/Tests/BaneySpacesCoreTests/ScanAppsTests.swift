@@ -1,6 +1,7 @@
 import BaneySpacesCore
 import XCTest
 import WindowRecords
+@testable import BaneySpaces
 
 /// Silas turns regular when its window opens from the menu bar, with no launch or activation to say so. The cached app
 /// list then left it out, every refresh skipped the scan, and its window had no workspace: it stayed in sight on every
@@ -96,5 +97,75 @@ final class ScanAppsWiringTests: XCTestCase {
         let skip = try XCTUnwrap(body.range(of: "clock.scan = \"skip\""))
         XCTAssertLessThan(check.lowerBound, skip.lowerBound, "the list is checked before the refresh decides nothing changed")
         XCTAssertLessThan(reread.lowerBound, skip.lowerBound)
+    }
+}
+
+final class FailedWindowReadTests: XCTestCase {
+    func testTargetedReadsPreserveFailureUntilTheConsumerDecides() throws {
+        let frame = CGRect(x: 7, y: 9, width: 30, height: 45)
+        let row: [String: Any] = [kCGWindowNumber as String: 1, kCGWindowOwnerPID as String: 88,
+            kCGWindowLayer as String: 0, kCGWindowBounds as String: frame.dictionaryRepresentation]
+        for bad: CFArray? in [nil, [row, NSNull()] as CFArray] {
+            let read = WindowMoves.bounds(of: [1, 2]) { _ in bad }
+            XCTAssertNil(read)
+            XCTAssertNil(WindowMoves.places(of: [1, 2]) { _ in bad })
+            XCTAssertEqual(Tiling.observation(read, looks: 0), .retry)
+            XCTAssertEqual(Tiling.observation(read, looks: 10), .abandon)
+            XCTAssertThrowsError(try TilingTiming.sample(read, for: [1, 2]))
+        }
+        let empty = WindowMoves.bounds(of: [1]) { _ in [] as CFArray }
+        XCTAssertEqual(Tiling.observation(empty, looks: 0), .frames([:]))
+        XCTAssertTrue(WindowMoves.places(of: [1]) { _ in [] as CFArray }?.isEmpty == true)
+        XCTAssertThrowsError(try TilingTiming.sample(empty, for: [1]))
+        let valid = WindowMoves.bounds(of: [1]) { _ in [row] as CFArray }
+        XCTAssertEqual(Tiling.observation(valid, looks: 1), .frames([1: frame]))
+        XCTAssertEqual(try TilingTiming.sample(valid, for: [1]), [1: frame])
+        XCTAssertEqual(WindowMoves.places(of: [1]) { _ in [row] as CFArray }?[1]?.bounds, frame)
+        XCTAssertEqual(WindowMoves.bounds(of: []) { _ in XCTFail("no request needed"); return nil }, [:])
+    }
+
+    func testStartupRecoversOnceAndNeverPersistsTheOutage() throws {
+        var saved = SavedFrames()
+        saved.hiddenApps = [42]
+        saved.frames[1] = CGRect(x: 3, y: 5, width: 100, height: 90)
+        var unhidden = [pid_t](), retries = [DispatchWorkItem](), resumed = 0, reads = 0
+        var written = [SavedFrames]()
+        let hooks = Spaces.Startup(unhide: { unhidden.append($0) }, retry: { retries.append($0) },
+                                   layout: { nil }, resume: { _ in resumed += 1 })
+        let spaces = Spaces(saved: saved, startup: hooks, store: { frames, _, _ in written.append(frames) }) { _ in
+            reads += 1
+            return WindowRecords.snapshot(reads == 3 ? [] as CFArray : nil, apps: [])
+        }
+        spaces.start()
+        for attempt in 1...2 {
+            XCTAssertFalse(spaces.active)
+            spaces.persist()
+            XCTAssertTrue(written.isEmpty)
+            XCTAssertEqual(spaces.saved, saved)
+            XCTAssertEqual(unhidden, [42])
+            XCTAssertEqual(resumed, 0)
+            XCTAssertEqual(reads, attempt)
+            XCTAssertEqual(retries.count, 1)
+            try XCTUnwrap(retries.popLast()).perform()
+        }
+        XCTAssertTrue(spaces.active)
+        XCTAssertEqual(unhidden, [42])
+        XCTAssertEqual(written, [SavedFrames()])
+        XCTAssertEqual(resumed, 1)
+        XCTAssertTrue(retries.isEmpty)
+
+        let suspended = Spaces(saved: saved, startup: hooks, store: { _, _, _ in XCTFail("unexpected write") }) { _ in
+            reads += 1
+            return WindowRecords.snapshot(nil, apps: [])
+        }
+        suspended.start()
+        suspended.suspend()
+        let cancelled = try XCTUnwrap(retries.popLast())
+        XCTAssertTrue(cancelled.isCancelled)
+        cancelled.perform()
+        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(suspended.saved, saved)
+        XCTAssertFalse(suspended.active)
+        XCTAssertEqual(resumed, 1)
     }
 }

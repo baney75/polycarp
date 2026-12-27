@@ -393,6 +393,15 @@ final class Tiling {
         }
     }
 
+    enum Observation: Equatable {
+        case retry, abandon, frames([WindowID: CGRect])
+    }
+
+    static func observation(_ frames: [WindowID: CGRect]?, looks: Int) -> Observation {
+        guard let frames else { return looks < 10 ? .retry : .abandon }
+        return .frames(frames)
+    }
+
     /// Waits until the windows hold still, then tells the engine where they are. One on its tile at once is done; one
     /// that isn't is given a quarter of a second, since some apps lay out late. It only reports: looks go on meanwhile,
     /// and a window a newer write took is that write's to report (R-TS4).
@@ -409,7 +418,17 @@ final class Tiling {
                 self.writes.done(ids, serial)
                 return self.look()
             }
-            let now = WindowMoves.bounds(of: ids)
+            let now: [WindowID: CGRect]
+            switch Self.observation(WindowMoves.bounds(of: ids), looks: looks) {
+            case .retry:
+                return self.settle(all, targets, from: from, pass, serial, timed, last: last, looks: looks + 1)
+            case .abandon:
+                timed.log(landed: nil)
+                self.engine.grounded(ids)
+                self.writes.done(ids, serial)
+                return self.look()
+            case .frames(let sample): now = sample
+            }
             let complete = now.count == ids.count
             let there = complete && now.allSatisfy { id, f in targets[id].map { TilingEngine.near(f, $0) } ?? true }
             let held = now == last ? still + 1 : 0
