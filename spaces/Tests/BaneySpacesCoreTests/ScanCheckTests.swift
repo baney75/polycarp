@@ -23,12 +23,47 @@ final class UnplacedWindowsTests: XCTestCase {
         XCTAssertFalse(UnplacedWindows().due([], now: t0))
     }
 
+    func testNewWindowGetsItsOwnEarlyRetryBesideAnOlderOverlay() throws {
+        var u = UnplacedWindows()
+        let onScreen: [WindowID: Int32] = [7: 42, 8: 42]
+        u.scanned(unplaced: [7], now: t0)
+        u.scanned(unplaced: [7], now: t0.addingTimeInterval(0.1))
+        let opened = t0.addingTimeInterval(1)
+        u.scanned(unplaced: ScanCheck.unplaced(onScreen: onScreen, placed: [], notWindows: [], unsure: []), now: opened)
+        let due = try XCTUnwrap(u.nextDue)
+        let delay = UnplacedWindows.timerDelay(until: due, now: opened, busy: false)
+        XCTAssertGreaterThan(delay, 0)
+        XCTAssertLessThanOrEqual(delay, 0.2)
+        XCTAssertTrue(u.due([8], now: opened.addingTimeInterval(delay)))
+        XCTAssertFalse(u.due([7], now: due))
+        XCTAssertGreaterThanOrEqual(UnplacedWindows.timerDelay(until: due, now: due, busy: true), 1)
+        u.keep([7])
+        XCTAssertGreaterThan(try XCTUnwrap(u.nextDue), due)
+        u.keep([])
+        XCTAssertNil(u.nextDue)
+    }
+
+    func testDelayedDiscoveryPreservesAgeAndWorkspaceUntilClose() {
+        var model = Workspaces(), u = UnplacedWindows()
+        model.sync(seen: [1], alive: [1])
+        model.assign(1, to: 4)
+        model.sync(seen: [], alive: [1, 2])
+        u.scanned(unplaced: [2], now: t0)
+        u.scanned(unplaced: [2], now: t0.addingTimeInterval(0.1))
+        XCTAssertFalse(u.isNew(2, now: t0.addingTimeInterval(5)))
+        XCTAssertEqual(model.sync(seen: [1, 2], alive: [1, 2]), [2])
+        XCTAssertEqual(model.workspace(of: 1), 4)
+        XCTAssertEqual(model.workspace(of: 2), model.current)
+        model.sync(seen: [1], alive: [1])
+        XCTAssertNil(model.workspace(of: 2))
+    }
+
     func testBacksOffAfterEachMissAndNeverStops() {
         var u = UnplacedWindows()
         var now = t0
-        for wait in [3.0, 6, 12, 12, 12] {
+        for wait in [0.09, 3, 6, 12, 12, 12] {
             u.scanned(unplaced: [7], known: [7], now: now)
-            XCTAssertFalse(u.due([7], now: now.addingTimeInterval(wait - 0.1)))
+            XCTAssertFalse(u.due([7], now: now.addingTimeInterval(wait - 0.01)))
             XCTAssertTrue(u.due([7], now: now.addingTimeInterval(wait)))
             XCTAssertEqual(u.nextDue, now.addingTimeInterval(wait))
             now = now.addingTimeInterval(wait)
@@ -40,9 +75,12 @@ final class UnplacedWindowsTests: XCTestCase {
     func testEarlyScansLeaveTheNextLookAlone() {
         var u = UnplacedWindows()
         u.scanned(unplaced: [7], now: t0)
+        for s in [0.01, 0.04, 0.08] { u.scanned(unplaced: [7], now: t0.addingTimeInterval(s)) }
+        XCTAssertEqual(u.nextDue, t0.addingTimeInterval(0.09))
+        u.scanned(unplaced: [7], now: t0.addingTimeInterval(0.09))
         for s in [0.5, 1, 1.5, 2, 2.5] { u.scanned(unplaced: [7], now: t0.addingTimeInterval(s)) }
-        XCTAssertEqual(u.nextDue, t0.addingTimeInterval(3))
-        XCTAssertTrue(u.due([7], now: t0.addingTimeInterval(3)))
+        XCTAssertEqual(u.nextDue, t0.addingTimeInterval(0.09).addingTimeInterval(3))
+        XCTAssertTrue(u.due([7], now: t0.addingTimeInterval(3.1)))
     }
 
     /// r3 F1: a window hidden or minimized stops counting without a scan. Its entry must go, or
@@ -75,7 +113,7 @@ final class UnplacedWindowsTests: XCTestCase {
         XCTAssertTrue(u.isNew(99, now: t0))
     }
 
-    /// r4 F2: the first heal look comes 3 s after the blip, inside `newFor`. A window that had a
+    /// r4 F2: the first heal look comes just after the blip, inside `newFor`. A window that had a
     /// workspace before isn't new, however soon it heals.
     func testAWindowThatHadAWorkspaceIsNeverNew() {
         var u = UnplacedWindows()
@@ -96,14 +134,14 @@ final class UnplacedWindowsTests: XCTestCase {
     func testOnlyKnownWindowsKeepTheFastLook() {
         var u = UnplacedWindows()
         var now = t0
-        for wait in [3.0, 6, 12, 30, 60, 60] {
+        for wait in [0.09, 3, 6, 12, 30, 60, 60] {
             u.scanned(unplaced: [9], now: now)
             XCTAssertEqual(u.nextDue, now.addingTimeInterval(wait))
             now = now.addingTimeInterval(wait)
         }
         var k = UnplacedWindows()
         now = t0
-        for wait in [3.0, 6, 12, 12, 12] {
+        for wait in [0.09, 3, 6, 12, 12, 12] {
             k.scanned(unplaced: [7], known: [7], now: now)
             XCTAssertEqual(k.nextDue, now.addingTimeInterval(wait))
             now = now.addingTimeInterval(wait)

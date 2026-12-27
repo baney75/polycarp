@@ -36,6 +36,9 @@ public enum ScanCheck {
 /// model heals soon after Accessibility comes back; one that never had a workspace (an overlay
 /// Accessibility never lists) settles to a look a minute instead of one on every switch.
 public struct UnplacedWindows: Equatable {
+    /// WindowServer can beat Accessibility by a few frames. Give each window one early
+    /// retry before treating it like a persistent overlay.
+    public static let firstRetry: TimeInterval = 0.09
     /// Seconds to the next look after each miss, for a window that had a workspace; the last repeats.
     public static let backoff: [TimeInterval] = [3, 6, 12]
     /// The same for a window that never had one (r4 F3: an overlay cost a full scan every 12 s).
@@ -64,14 +67,14 @@ public struct UnplacedWindows: Equatable {
         for id in unplaced {
             let isKnown = known.contains(id)
             guard var e = entries[id] else {
-                entries[id] = Entry(firstSeen: now, misses: 0, next: now.addingTimeInterval(Self.backoff[0]), known: isKnown)
+                entries[id] = Entry(firstSeen: now, misses: 0, next: now.addingTimeInterval(Self.firstRetry), known: isKnown)
                 continue
             }
             e.known = e.known || isKnown
             guard e.next.timeIntervalSince(now) <= 0 else { entries[id] = e; continue }
             e.misses += 1
             let steps = e.known ? Self.backoff : Self.backoffUnknown
-            e.next = now.addingTimeInterval(steps[min(e.misses, steps.count - 1)])
+            e.next = now.addingTimeInterval(steps[min(e.misses - 1, steps.count - 1)])
             entries[id] = e
         }
     }
@@ -86,6 +89,12 @@ public struct UnplacedWindows: Equatable {
     /// wait is over.
     public func due(_ unplaced: Set<WindowID>, now: Date) -> Bool {
         unplaced.contains { id in entries[id].map { $0.next.timeIntervalSince(now) <= 0 } ?? true }
+    }
+
+    public static func timerDelay(until due: Date, now: Date, busy: Bool) -> TimeInterval {
+        let remaining = due.timeIntervalSince(now)
+        if busy && remaining <= 0 { return 1 }
+        return max(0, remaining) + 0.01
     }
 
     /// When the next one is due, for the background timer.

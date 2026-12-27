@@ -469,8 +469,10 @@ final class Spaces {
         let list = answers.values.flatMap(\.windows)
         let unsure = plan.owners.filter { answers[$0]?.answered != true }
         let listed = Set(answers.values.flatMap(\.listed))
-        let server = Windows.serverWindows()
-        func bounds(_ id: WindowID) -> CGRect? { server[id]?.bounds }
+        // Fresh geometry after AX replied, including parked windows its answer missed.
+        // Asking for the entire desktop here used to delay every layout and switch.
+        let server = WindowMoves.bounds(of: Set(list.map(\.id)).union(saved.frames.keys))
+        func bounds(_ id: WindowID) -> CGRect? { server[id] }
         func minimized(_ id: WindowID) -> Bool { details[id]?.minimized ?? false }
         notWindows = Set(answers.values.flatMap(\.notWindows))
         asking = answers.values.flatMap(\.asking)
@@ -964,8 +966,9 @@ final class Spaces {
             self.scheduleHeal()
         }
         heal = work
-        // Never sooner than a second: a look that's overdue yet not taken mustn't spin the timer.
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, due.timeIntervalSinceNow + 0.1), execute: work)
+        // An overdue look waiting for a scan or switch must not spin the timer.
+        let delay = UnplacedWindows.timerDelay(until: due, now: Date(), busy: switching || scanning != nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func prune(alive: Set<WindowID>) {

@@ -136,7 +136,7 @@ struct Window {
     }
 }
 
-/// The regular apps that are running, kept current by launch and quit notifications instead of
+/// Regular apps and their window hosts, kept current by launch and quit notifications instead of
 /// asking macOS about every app on every switch (about 12 ms each time).
 enum RunningApps {
     private static var cached: Set<pid_t>?
@@ -157,7 +157,11 @@ enum RunningApps {
         if let cached { return cached }
         let me = getpid()
         let set = Set(NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != me }
+            .filter { app in
+                let policy = app.activationPolicy
+                return app.processIdentifier != me && !app.isTerminated &&
+                    ScanApps.includes(regular: policy == .regular, accessory: policy == .accessory, bundleID: app.bundleIdentifier)
+            }
             .map(\.processIdentifier))
         cached = set
         return set
@@ -301,6 +305,7 @@ enum Windows {
     /// Apps that stopped answering Accessibility, and when to ask them again (`AXBench`): one hung app costs a full
     /// timeout per call, so skipping it keeps every switch quick.
     private static var bench = AXBench()
+    private static var detailReads = AXDetailReads()
     private static let unresponsiveLock = NSLock()
 
     static func isResponsive(_ pid: pid_t) -> Bool {
@@ -331,6 +336,7 @@ enum Windows {
     static func keepBench(_ alive: Set<pid_t>) {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
         bench.keep(alive)
+        detailReads.keep(alive)
         EnhancedUI.keep(alive)
     }
 
@@ -338,6 +344,7 @@ enum Windows {
     static func clearBench() {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
         bench.clear()
+        detailReads.clear()
     }
 
     /// Seconds until the first benched app may be asked again, for the retry timer.
@@ -432,20 +439,34 @@ enum Windows {
     /// Titles and minimized state of `windows`, read again (titles change with every tab). Off the main thread only;
     /// an app that is benched or doesn't answer keeps what it had.
     static func details(of windows: [Window]) -> [WindowID: WindowDetails] {
-        let byApp = Dictionary(grouping: windows.filter { isResponsive($0.pid) }, by: \.pid).map(\.value)
+        let byApp = Dictionary(grouping: windows, by: \.pid).map(\.value)
         var out: [WindowID: WindowDetails] = [:]
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: byApp.count) { i in
+            let pid = byApp[i][0].pid
+            unresponsiveLock.lock()
+            let start = detailReads.begin(pid, now: Date())
+            unresponsiveLock.unlock()
+            guard start else { return }
+            // These reads are optional. Neither a slow title nor a late answer can change
+            // whether the app is allowed to place windows. Keep the previous pair on timeout.
             var mine: [WindowID: WindowDetails] = [:]
+            var timedOut = false
             for w in byApp[i] {
-                guard isResponsive(w.pid) else { break }
+                guard isResponsive(pid) else { break }
                 AXUIElementSetMessagingTimeout(w.element, 0.25)
-                var raw: CFTypeRef?
-                let error = AXUIElementCopyAttributeValue(w.element, kAXTitleAttribute as CFString, &raw)
-                guard w.element.checked(error, call: kAXTitleAttribute) else { continue }
-                markResponsive(w.pid)
-                mine[w.id] = WindowDetails(title: raw as? String ?? "", minimized: w.element.bool(kAXMinimizedAttribute))
+                var title: CFTypeRef?, minimized: CFTypeRef?
+                let first = AXUIElementCopyAttributeValue(w.element, kAXTitleAttribute as CFString, &title)
+                if first == .cannotComplete { timedOut = true; break }
+                guard first == .success else { continue }
+                let second = AXUIElementCopyAttributeValue(w.element, kAXMinimizedAttribute as CFString, &minimized)
+                if second == .cannotComplete { timedOut = true; break }
+                guard second == .success || second == .attributeUnsupported || second == .noValue else { continue }
+                mine[w.id] = WindowDetails(title: title as? String ?? "", minimized: minimized as? Bool ?? false)
             }
+            unresponsiveLock.lock()
+            detailReads.end(pid, timedOut: timedOut, now: Date())
+            unresponsiveLock.unlock()
             lock.lock(); out.merge(mine) { a, _ in a }; lock.unlock()
         }
         return out

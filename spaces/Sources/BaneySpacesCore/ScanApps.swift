@@ -9,6 +9,12 @@ import Foundation
 /// nothing cleared the cache: every refresh compared the window server's list for the cached apps, saw no change, and
 /// skipped the scan. The window never got a workspace and stayed in sight on every workspace (2026-11-22).
 public enum ScanApps {
+    /// Steam's regular process owns its menus. Its library and store are standard windows of
+    /// the accessory helper. Keep the actual owner for focus, notifications and frame writes.
+    public static func includes(regular: Bool, accessory: Bool, bundleID: @autoclosure () -> String?) -> Bool {
+        regular || (accessory && bundleID() == "com.valvesoftware.steam.helper")
+    }
+
     /// Whether the cached list of regular apps must be read again before a refresh decides nothing changed.
     /// `outsiders` are the apps drawing an app-level window on screen now that the list leaves out; `before` are the
     /// ones the last refresh saw. A new one may be an app that just turned regular. One that stays (a menu bar app's
