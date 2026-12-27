@@ -88,13 +88,13 @@ final class HideVerificationTests: XCTestCase {
             let local = self.check
             HideVerification.schedule(candidates, enqueue: { delay, work in
                 queued.append((now + delay, work))
-            }) { [self] group in
-                guard current else { return nil }
+            }) { [self] group, complete in
+                guard current else { return }
                 observations.append(now)
                 let visible = check.leaks(group, model: model, hidden: [101], front: 102, screens: screens,
                                           owner: { owner[$0] }) { _ in (101, home, now > 0.12 && action != "hidden") }
                 moves.append(contentsOf: visible.keys)
-                return Set(visible.keys)
+                complete(Set(visible.keys))
             }
             for _ in 0..<2 {
                 guard !queued.isEmpty else { return XCTFail("a redraw check was lost") }
@@ -109,6 +109,47 @@ final class HideVerificationTests: XCTestCase {
             XCTAssertEqual(moves, action == "redraw" ? [11] : [])
             check = local
         }
+    }
+
+    func testRedrawAfterCheckpointCancellationIsStillChecked() {
+        var queue: [() -> Void] = []
+        var decision: ((Set<WindowID>) -> Void)?
+        var calls: [[WindowID: Int32]] = []
+        HideVerification.schedule([11: 101, 12: 102], enqueue: { _, work in queue.append(work) }) { group, done in
+            calls.append(group)
+            decision = done
+        }
+        queue.removeFirst()()
+        XCTAssertTrue(queue.isEmpty, "Never overlap checkpoints")
+        decision?([12]) // 11 briefly disappeared during the checkpoint, then returned.
+        guard queue.count == 1 else { return XCTFail("Second observation missing") }
+        queue.removeFirst()()
+        XCTAssertEqual(calls, [[11: 101, 12: 102], [11: 101]])
+        decision?([])
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    func testUnexpectedActivationSuppressesAllDelayedFocus() {
+        for target: Int32 in [102, 999] { // ordinary target or the empty workspace holder
+            var intent = HideVerification()
+            XCTAssertTrue(intent.mayFocus(target))
+            intent.cancel(target)
+            XCTAssertTrue(intent.mayFocus(target))
+            intent.cancel(101) // an immediately hidden browser, no deferred hide
+            XCTAssertFalse(intent.mayFocus(target))
+            intent.cancel(target)
+            XCTAssertFalse(intent.mayFocus(target))
+        }
+    }
+
+    func testConsecutiveSwitchesCannotClaimAUserHiddenApp() {
+        var saved = SavedFrames()
+        for _ in 0..<2 {
+            if HideVerification().mayConceal(101, hidden: true, owned: saved.hiddenApps) { saved.hiddenApps.insert(101) }
+            XCTAssertFalse(saved.hiddenApps.contains(101))
+        }
+        XCTAssertTrue(check.mayConceal(101, hidden: false, owned: []))
+        XCTAssertTrue(check.mayConceal(101, hidden: true, owned: [101]))
     }
 
     func testCheckpointCommitsOnlyUnchangedHomesOnTheSameActiveSwitch() {

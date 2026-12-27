@@ -43,17 +43,28 @@ public struct HideVerification {
     public mutating func cancel(_ pid: Int32) { activated.insert(pid) }
     public func mayHide(_ pid: Int32) -> Bool { !activated.contains(pid) }
 
+    /// A switch can activate its own target. Any different foreground choice
+    /// supersedes every delayed raise, including the Finder fallback.
+    public func mayFocus(_ target: Int32) -> Bool { activated.allSatisfy { $0 == target } }
+
+    public func mayConceal(_ pid: Int32, hidden: Bool, owned: Set<Int32>) -> Bool {
+        mayHide(pid) && (!hidden || owned.contains(pid))
+    }
+
     /// A hide may look settled at 120 ms and redraw just afterward. Check only
     /// unhandled windows again at 250 ms. A stale generation ends both checks.
     public static func schedule(_ candidates: [WindowID: Int32],
                                 enqueue: @escaping (Double, @escaping () -> Void) -> Void,
-                                inspect: @escaping ([WindowID: Int32]) -> Set<WindowID>?) {
+                                inspect: @escaping ([WindowID: Int32], @escaping (Set<WindowID>) -> Void) -> Void) {
         guard !candidates.isEmpty else { return }
         enqueue(ParkRecheck.afterUnhide) {
-            guard let handled = inspect(candidates) else { return }
-            let remaining = candidates.filter { !handled.contains($0.key) }
-            if !remaining.isEmpty {
-                enqueue(ParkRecheck.afterPlainMove - ParkRecheck.afterUnhide) { _ = inspect(remaining) }
+            // A proposed move can still be canceled while its home is saved.
+            // Do not start a second checkpoint until that decision has landed.
+            inspect(candidates) { committed in
+                let remaining = candidates.filter { !committed.contains($0.key) }
+                if !remaining.isEmpty {
+                    enqueue(ParkRecheck.afterPlainMove - ParkRecheck.afterUnhide) { inspect(remaining) { _ in } }
+                }
             }
         }
     }

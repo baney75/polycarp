@@ -2479,9 +2479,9 @@ final class Spaces {
             // An app busy coming back from hiding can miss the raise. Try again once it has had
             // a moment, unless another switch came first.
             let leaving = deferred.filter(hiddenCheck.mayHide)
-            if moveFocus, !raised, let target, leaving == deferred {
+            if moveFocus, !raised, let target, hiddenCheck.mayFocus(frontPid) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
-                    guard gen == generation, active, deferred.allSatisfy(hiddenCheck.mayHide), target.focus() else { return }
+                    guard gen == generation, active, hiddenCheck.mayFocus(frontPid), target.focus() else { return }
                     lastKey[target.pid] = target.id
                     intended[target.pid] = nil
                 }
@@ -2494,7 +2494,7 @@ final class Spaces {
             // A parked app isn't hidden, so nothing forces it out of the front. If it's still
             // there, its key window is out of sight: typing must not go into it.
             var focusLanded = raised
-            if let p = leavingParked, Windows.focusedPid() == p {
+            if let p = leavingParked, hiddenCheck.mayFocus(frontPid), Windows.focusedPid() == p {
                 if let target, target.focus() {
                     lastKey[target.pid] = target.id
                     focusLanded = true
@@ -2503,7 +2503,7 @@ final class Spaces {
                     focusLanded = target == nil
                 }
             }
-            if moveFocus, target == nil, Windows.focusedPid() != getpid() {
+            if moveFocus, target == nil, hiddenCheck.mayFocus(frontPid), Windows.focusedPid() != getpid() {
                 // Finder is the last resort, unless it was just hidden: activating a hidden app
                 // brings back its windows from other workspaces.
                 takeFocus(finderFallback: !how.hideApps.contains(Self.finderPid ?? -1))
@@ -2577,8 +2577,8 @@ final class Spaces {
         let candidates = hiddenCheck.candidates(away) { windows[$0]?.pid }
         HideVerification.schedule(candidates, enqueue: { delay, check in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
-        }) { [self] candidates in
-            guard active, gen == generation else { return nil }
+        }) { [self] candidates, complete in
+            guard active, gen == generation else { return }
             func leaks() -> [WindowID: CGRect] {
                 let seen = WindowMoves.describe(Set(candidates.keys)) { row, frame -> HideVerification.Observation in
                     let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
@@ -2594,18 +2594,18 @@ final class Spaces {
                     }
             }
             let visible = leaks()
-            guard !visible.isEmpty else { return [] }
+            guard !visible.isEmpty else { return complete([]) }
             checkpointParking(visible, gen: gen) { [self] durable in
                 let fresh = durable && active && gen == generation ? leaks() : [:]
                 let ids = HideVerification.commit(visible, fresh: fresh, durable: durable, generation: gen,
                                                   activeGeneration: active ? generation : nil, saved: &saved)
                 let move = ids.compactMap { windows[$0] }
+                defer { complete(Set(move.map(\.id))) }
                 guard !move.isEmpty else { return }
                 Trace.log("hide: parked \(move.count) away window(s) still in sight")
                 WindowMoves.move(move, to: Geometry.hidingSpot(screens: Windows.screens()))
                 persist()
             }
-            return Set(visible.keys)
         }
     }
 
@@ -2614,7 +2614,8 @@ final class Spaces {
         let apps = apps.filter(hiddenCheck.mayHide)
         for pid in apps {
             guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
-            if !app.isHidden || saved.hiddenApps.contains(pid) { hiddenCheck.request(pid) }
+            guard hiddenCheck.mayConceal(pid, hidden: app.isHidden, owned: saved.hiddenApps) else { continue }
+            hiddenCheck.request(pid)
             // hide() can report failure and still hide the app, so record every request.
             app.hide()
             saved.hiddenApps.insert(pid)
