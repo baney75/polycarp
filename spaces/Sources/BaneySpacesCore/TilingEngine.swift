@@ -167,6 +167,8 @@ public struct TilingEngine: Equatable, Sendable {
         /// A plan wanted it on this target while it flew and asked nothing: its settle owes a look if it lands short.
         var heldBack = false
         var returned = false
+        /// A revised tile can already be the third request for the same larger dimension.
+        var repeatedGrowth = false
     }
 
     public internal(set) var options = TilingOptions()
@@ -323,9 +325,15 @@ public struct TilingEngine: Equatable, Sendable {
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
             let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
                 || over.height > Self.grid && abs(now.height - a.from.height) <= Self.close
+            // A move can succeed while the app ignores a larger size. Recording that smaller
+            // frame as final would suppress further attempts until the user drags the window.
+            let missedGrowth = !a.repeatedGrowth && abs(now.minX - a.target.minX) <= Self.close && abs(now.minY - a.target.minY) <= Self.close
+                && over.width <= Self.grid && over.height <= Self.grid
+                && (over.width < -Self.grid && abs(now.width - a.from.width) <= Self.close
+                    || over.height < -Self.grid && abs(now.height - a.from.height) <= Self.close)
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
-            if !there, a.tries < Self.mostTries, a.back || late && (a.tries < 2 || !a.answered) {
+            if !there, a.tries < Self.mostTries, a.back || missedGrowth || late && (a.tries < 2 || !a.answered) {
                 // Use the last tile attempt even when there is no other event to trigger a look.
                 if !a.back || a.tries < 2 || held { learned = true }
                 continue
@@ -624,7 +632,14 @@ public struct TilingEngine: Equatable, Sendable {
         }
         let tries = a?.tries ?? 0
         guard tries < Self.mostTries else { return nil }
-        asked[w.id] = Asked(from: w.frame, target: target, tile: a?.tile, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
+        var next = Asked(from: w.frame, target: target, tile: a?.tile, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
+        if !back, a == nil, let prior = asked[w.id], prior.tries >= Self.mostTries - 1,
+           let landed = prior.landed, Self.near(landed, w.frame) {
+            // Learning a minimum on one axis can change the tile without changing the other request.
+            next.repeatedGrowth = target.width - landed.width > Self.grid && abs(target.width - prior.target.width) <= Self.close
+                || target.height - landed.height > Self.grid && abs(target.height - prior.target.height) <= Self.close
+        }
+        asked[w.id] = next
         return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: target)
     }
 

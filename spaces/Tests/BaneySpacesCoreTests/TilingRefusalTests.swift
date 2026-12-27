@@ -111,6 +111,52 @@ final class TilingRefusalTests: XCTestCase {
         XCTAssertEqual(f.engine.plan(f.shot).first { $0.id == 1 }?.to.width, 852)
     }
 
+    func testMissedEnlargementFinishesWithoutADrag() throws {
+        for misses in 0...2 {
+            for size in [CGSize(width: 400, height: 300), CGSize(width: 1712, height: 300), CGSize(width: 400, height: 1034)] {
+                var f = FakeWindows()
+                f.open(1, frame: CGRect(origin: CGPoint(x: 90, y: 100), size: size))
+                f.wins[1]!.slow = misses
+                f.look()
+                let target = try XCTUnwrap(f.log.first?.0.to)
+                XCTAssertEqual(f.wins[1]!.w.frame, target)
+                XCTAssertEqual(f.writes, misses + 1)
+                XCTAssertNil(f.engine.minimums[1])
+                XCTAssertEqual(f.rest(), 0)
+            }
+        }
+    }
+
+    func testMissedGrowthRespectsGridAndAcceptedPosition() {
+        for shortfall in [TilingEngine.grid, TilingEngine.grid + 1] {
+            var f = FakeWindows()
+            f.open(1, frame: CGRect(x: 100, y: 100, width: 1712 - shortfall, height: 1034))
+            f.wins[1]!.slow = 1
+            f.look()
+            XCTAssertEqual(f.writes, shortfall > TilingEngine.grid ? 2 : 1)
+            XCTAssertEqual(f.rest(), 0)
+        }
+        var f = FakeWindows()
+        f.open(1, frame: CGRect(x: 100, y: 100, width: 400, height: 300))
+        f.wins[1]!.stubborn = CGRect(x: 80, y: 80, width: 400, height: 300)
+        f.look()
+        XCTAssertEqual(f.writes, 1)
+    }
+
+    func testRefusedGrowthStopsAndDoesNotBlockASmallerTile() {
+        var f = FakeWindows()
+        f.open(1, frame: CGRect(x: 100, y: 100, width: 1200, height: 900))
+        f.wins[1]!.slow = 99
+        f.look()
+        XCTAssertEqual(f.writes, TilingEngine.mostTries)
+        XCTAssertEqual(f.rest(), 0)
+        XCTAssertNil(f.engine.minimums[1])
+        f.wins[1]!.slow = 0
+        f.open(2)
+        f.look()
+        XCTAssertEqual(f.wins[1]!.w.frame.width, 852)
+    }
+
     func testASizeThatComesLateIsNoMinimum() {
         var f = FakeWindows()
         f.open(1, frame: CGRect(x: 100, y: 100, width: 1300, height: 900)); f.open(2)
