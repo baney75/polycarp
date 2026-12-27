@@ -157,6 +157,36 @@ final class TilingRefusalTests: XCTestCase {
         XCTAssertEqual(f.wins[1]!.w.frame.width, 852)
     }
 
+    func testLearningAMinimumDoesNotRestartRetriesOnTheOtherAxis() {
+        for id in [WindowID(1), 2] {
+            var f = FakeWindows()
+            f.open(1); f.open(2)
+            f.wins[id]!.w.frame = CGRect(x: 100, y: 100, width: 1300, height: 900)
+            f.wins[id]!.slow = 99
+            f.look()
+            XCTAssertEqual(f.log.filter { $0.0.id == id }.count, TilingEngine.mostTries)
+            XCTAssertEqual(f.engine.minimums[id]?.width, 1300)
+            XCTAssertEqual(f.rest(), 0)
+        }
+    }
+
+    func testRefusedWidthDoesNotCancelANewHeightRequest() throws {
+        var f = FakeWindows(area: CGRect(x: 0, y: 25, width: 1728, height: 316))
+        f.open(1, frame: CGRect(x: 100, y: 100, width: 400, height: 300))
+        f.wins[1]!.slow = 3
+        f.look()
+        XCTAssertEqual(f.writes, 3)
+        f.shown[1] = .init(display: "D1", area: CGRect(x: 0, y: 25, width: 1728, height: 1050))
+        let move = try XCTUnwrap(f.engine.plan(f.shot).first)
+        var partial = move.to
+        partial.size.height = 300
+        f.wins[1]!.w.frame = partial
+        XCTAssertTrue(f.engine.landed([1: partial]))
+        f.look()
+        XCTAssertEqual(f.wins[1]!.w.frame, move.to)
+        XCTAssertEqual(f.rest(), 0)
+    }
+
     func testASizeThatComesLateIsNoMinimum() {
         var f = FakeWindows()
         f.open(1, frame: CGRect(x: 100, y: 100, width: 1300, height: 900)); f.open(2)

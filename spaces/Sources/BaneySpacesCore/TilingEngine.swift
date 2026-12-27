@@ -168,7 +168,8 @@ public struct TilingEngine: Equatable, Sendable {
         var heldBack = false
         var returned = false
         /// A revised tile can already be the third request for the same larger dimension.
-        var repeatedGrowth = false
+        var priorWidthTries = 0
+        var priorHeightTries = 0
     }
 
     public internal(set) var options = TilingOptions()
@@ -327,13 +328,19 @@ public struct TilingEngine: Equatable, Sendable {
                 || over.height > Self.grid && abs(now.height - a.from.height) <= Self.close
             // A move can succeed while the app ignores a larger size. Recording that smaller
             // frame as final would suppress further attempts until the user drags the window.
-            let missedGrowth = !a.repeatedGrowth && abs(now.minX - a.target.minX) <= Self.close && abs(now.minY - a.target.minY) <= Self.close
-                && over.width <= Self.grid && over.height <= Self.grid
-                && (over.width < -Self.grid && abs(now.width - a.from.width) <= Self.close
-                    || over.height < -Self.grid && abs(now.height - a.from.height) <= Self.close)
+            let placed = abs(now.minX - a.target.minX) <= Self.close && abs(now.minY - a.target.minY) <= Self.close
+            let shortWidth = over.width < -Self.grid && abs(now.width - a.from.width) <= Self.close
+            let shortHeight = over.height < -Self.grid && abs(now.height - a.from.height) <= Self.close
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
-            if !there, a.tries < Self.mostTries, a.back || missedGrowth || late && (a.tries < 2 || !a.answered) {
+            let retry: Bool
+            if placed, over.width <= Self.grid, over.height <= Self.grid, shortWidth || shortHeight {
+                retry = shortWidth && a.priorWidthTries + a.tries < Self.mostTries
+                    || shortHeight && a.priorHeightTries + a.tries < Self.mostTries
+            } else {
+                retry = late && (a.tries < 2 || !a.answered)
+            }
+            if !there, a.tries < Self.mostTries, a.back || retry {
                 // Use the last tile attempt even when there is no other event to trigger a look.
                 if !a.back || a.tries < 2 || held { learned = true }
                 continue
@@ -633,11 +640,18 @@ public struct TilingEngine: Equatable, Sendable {
         let tries = a?.tries ?? 0
         guard tries < Self.mostTries else { return nil }
         var next = Asked(from: w.frame, target: target, tile: a?.tile, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
-        if !back, a == nil, let prior = asked[w.id], prior.tries >= Self.mostTries - 1,
-           let landed = prior.landed, Self.near(landed, w.frame) {
-            // Learning a minimum on one axis can change the tile without changing the other request.
-            next.repeatedGrowth = target.width - landed.width > Self.grid && abs(target.width - prior.target.width) <= Self.close
-                || target.height - landed.height > Self.grid && abs(target.height - prior.target.height) <= Self.close
+        if let a {
+            next.priorWidthTries = a.priorWidthTries
+            next.priorHeightTries = a.priorHeightTries
+        } else if !back, let prior = asked[w.id], let landed = prior.landed, Self.near(landed, w.frame) {
+            // A new width after learning a minimum must not reset the budget for an unchanged height.
+            func priorTries(_ side: KeyPath<CGRect, CGFloat>, _ spent: Int) -> Int {
+                guard target[keyPath: side] - landed[keyPath: side] > Self.grid,
+                      abs(target[keyPath: side] - prior.target[keyPath: side]) <= Self.close else { return 0 }
+                return min(Self.mostTries, spent + prior.tries)
+            }
+            next.priorWidthTries = priorTries(\.width, prior.priorWidthTries)
+            next.priorHeightTries = priorTries(\.height, prior.priorHeightTries)
         }
         asked[w.id] = next
         return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: target)
