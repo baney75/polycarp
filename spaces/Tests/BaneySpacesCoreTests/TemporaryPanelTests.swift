@@ -254,6 +254,39 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertNotNil(try inspect(77))
     }
 
+    func testMinimizeDuringDiscoveryDoesNotReadmitPendingEditor() throws {
+        let session = Session(same: ==)
+        XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+        session.opened(78)
+        let old = try XCTUnwrap(session.begin())
+        session.removed(78, closed: false, at: 1)
+        let observed = try XCTUnwrap(session.observed(visible: [78, 77], editors: [78, 77], for: old))
+        XCTAssertEqual(observed.map(\.index), [1])
+        XCTAssertNil(session.accept(78, foremost: true, for: try XCTUnwrap(session.begin())))
+        session.opened(78)
+        XCTAssertNotNil(session.accept(78, foremost: true, for: try XCTUnwrap(session.begin())))
+    }
+
+    func testSeparateDisplaysRaiseOnlyEditorsCoveredByAnOrdinaryTile() {
+        let left = CGRect(x: -1100, y: 50, width: 900, height: 700)
+        let right = CGRect(x: 100, y: 50, width: 900, height: 700)
+        var frames: [WindowID: CGRect] = [77: left, 1: right, 78: right]
+        func raise(_ id: WindowID, modal: Bool = false) -> Bool {
+            let visible = TemporaryPanel.covering(id, stack: [77, 1, 78], bounds: frames)
+            return TemporaryPanel.mayRaise(id, stack: visible, tile: { $0 == 1 ? (42, $0) : nil },
+                                           focus: { _ in 1 }, ordinary: { _ in !modal })
+        }
+        XCTAssertFalse(raise(77))
+        XCTAssertTrue(raise(78))
+        XCTAssertFalse(raise(78, modal: true))
+        frames[77] = right
+        XCTAssertFalse(raise(78), "Overlapping editors keep their order")
+        frames[77] = nil
+        XCTAssertFalse(raise(78), "An unknown surface may be a sheet")
+        frames[78] = nil
+        XCTAssertFalse(raise(78))
+    }
+
     func testCoverHasNoArbitraryThirtyTwoChildLimit() throws {
         for count in [32, 33] {
             let children = Array(repeating: "AXButton", count: count)

@@ -114,7 +114,7 @@ final class TemporaryPanels {
                 queue.async {
                     for (index, placement) in presentations {
                         Self.present(editors[index], areas: areas, placement: placement, managed: managed,
-                                     raise: index == 0, valid: { lookup.valid && placement.valid })
+                                     valid: { lookup.valid && placement.valid })
                     }
                 }
             }
@@ -122,15 +122,21 @@ final class TemporaryPanels {
     }
 
     private static func present(_ editor: Window, areas: [CGRect], placement: TemporaryPanel.Placement,
-                                managed: [WindowID: Window], raise: Bool, valid: () -> Bool) {
+                                managed: [WindowID: Window], valid: () -> Bool) {
         guard valid() else { return }
         placement.centerOnce {
             guard let frame = editor.frame, let point = TemporaryPanel.center(frame, areas: areas),
                   valid(), stack().contains(editor.id), valid() else { return false }
             return point == frame.origin || editor.element.set(kAXPositionAttribute, point, .cgPoint) == .success
         }
-        guard raise, valid() else { return }
-        let before = stack()
+        guard valid() else { return }
+        func covers() -> [WindowID] {
+            let ids = stack()
+            guard let index = ids.firstIndex(of: editor.id), index > 0 else { return [] }
+            let bounds = WindowMoves.bounds(of: Set(ids[...index]))
+            return TemporaryPanel.covering(editor.id, stack: ids, bounds: bounds)
+        }
+        let before = covers()
         guard valid(), TemporaryPanel.mayRaise(editor.id, stack: before, tile: { id in
             guard valid(), let w = managed[id], w.temporaryForTiling == false else { return nil }
             return (w.pid, w.element)
@@ -138,7 +144,7 @@ final class TemporaryPanels {
             let ax = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(ax, 0.08)
             return valid() ? ax.value(kAXFocusedWindowAttribute) : nil
-        }, ordinary: ordinary), valid(), stack() == before, valid() else { return }
+        }, ordinary: ordinary), valid(), covers() == before, valid() else { return }
         AXUIElementPerformAction(editor.element, kAXRaiseAction as CFString)
     }
 

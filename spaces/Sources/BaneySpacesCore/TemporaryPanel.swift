@@ -26,6 +26,15 @@ public enum TemporaryPanel {
         }
     }
 
+    /// Layer zero is global across displays. Retain unknown geometry as a blocker.
+    public static func covering(_ id: WindowID, stack: [WindowID], bounds: [WindowID: CGRect]) -> [WindowID] {
+        guard let index = stack.firstIndex(of: id), let frame = bounds[id], !frame.isEmpty else { return [] }
+        return stack[..<index].filter { other in
+            guard let otherFrame = bounds[other], !otherFrame.isEmpty else { return true }
+            return frame.intersects(otherFrame)
+        } + [id]
+    }
+
     /// Check every covering tile, but the focused window only once per app. Either can have a sheet.
     public static func mayRaise<Element>(_ id: WindowID, stack: [WindowID], tile: (WindowID) -> (Int32, Element)?,
                                         focus: (Int32) -> Element?, ordinary: (Element) -> Bool) -> Bool {
@@ -144,7 +153,7 @@ public enum TemporaryPanel {
             }
             // Cancel just this editor. Another presentation can share its inspection.
             if !holding && (pending.isEmpty || presentedPass == gate.pass) { gate.cut() }
-            if wasHeld || wasFront { blocked = true }
+            if wasHeld || wasFront || wasPending { blocked = true }
             return wasHeld
         }
 
