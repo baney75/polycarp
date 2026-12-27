@@ -187,6 +187,55 @@ final class TilingRefusalTests: XCTestCase {
         XCTAssertEqual(f.rest(), 0)
     }
 
+    func testLoneMixedResizeGetsItsLastAttemptBeforeLearningAMinimum() {
+        var f = FakeWindows()
+        f.open(1, frame: CGRect(x: 90, y: 90, width: 1900, height: 900))
+        f.wins[1]!.slow = 2
+        f.look()
+        XCTAssertEqual(f.writes, 3)
+        XCTAssertEqual(f.wins[1]!.w.frame, CGRect(x: 8, y: 33, width: 1712, height: 1034))
+        XCTAssertNil(f.engine.minimums[1])
+        XCTAssertEqual(f.rest(), 0)
+    }
+
+    func testAddingANeighborStartsANewEnlargement() throws {
+        var f = FakeWindows()
+        f.open(1, frame: CGRect(x: 90, y: 90, width: 400, height: 300))
+        f.wins[1]!.slow = 3
+        f.look()
+        f.open(2)
+        let moves = f.engine.plan(f.shot)
+        var partial = try XCTUnwrap(moves.first { $0.id == 1 }?.to)
+        partial.size.height = 300
+        f.wins[1]!.w.frame = partial
+        XCTAssertTrue(f.engine.landed([1: partial]))
+        f.look()
+        XCTAssertEqual(f.wins[1]!.w.frame, f.engine.frames(1)[1])
+        XCTAssertEqual(f.rest(), 0)
+    }
+
+    func testNeighborMinimumDoesNotRestartPendingHeightWrites() {
+        var f = FakeWindows()
+        f.open(1, frame: CGRect(x: 90, y: 90, width: 400, height: 300))
+        f.open(2, frame: CGRect(x: 100, y: 100, width: 1300, height: 1034))
+        var attempts = 0
+        for _ in 0..<8 {
+            let moves = f.engine.plan(f.shot)
+            var result: [WindowID: CGRect] = [:]
+            for m in moves {
+                var frame = m.to
+                if m.id == 1 { attempts += 1; frame.size.height = 300 }
+                else { frame.size.width = 1300 }
+                f.wins[m.id]!.w.frame = frame
+                result[m.id] = frame
+            }
+            if !f.engine.landed(result) { break }
+        }
+        XCTAssertEqual(f.engine.minimums[2]?.width, 1300)
+        XCTAssertEqual(attempts, TilingEngine.mostTries)
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+    }
+
     func testASizeThatComesLateIsNoMinimum() {
         var f = FakeWindows()
         f.open(1, frame: CGRect(x: 100, y: 100, width: 1300, height: 900)); f.open(2)

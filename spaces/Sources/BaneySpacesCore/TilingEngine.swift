@@ -189,6 +189,8 @@ public struct TilingEngine: Equatable, Sendable {
     /// Times it rounded anew since a look last wrote nothing: more room for one can be what makes the next tile round.
     var roundings: [WindowID: Int] = [:]
     var asked: [WindowID: Asked] = [:]
+    // Only a minimum learned within this layout can revise an in-progress size request.
+    private var revising: [TilingKey: Slot] = [:]
     /// The windows at the last look: a tab swap is told by one that went as another came in its place.
     var seen: [WindowID: TilingWindow] = [:]
     /// The workspaces in sight at the last look.
@@ -275,10 +277,12 @@ public struct TilingEngine: Equatable, Sendable {
                     noteBounce(w)
                 }
                 let targets = stow(frames(workspace), place.area, shot)
+                let key = TilingKey(workspace, place.display)
+                let revision = revising.removeValue(forKey: key).map { $0 == slots[key] } ?? false
                 // An app receives its requests serially. Put the focused tile first, then follow
                 // the layout (including group members), independent of the scan's dictionary order.
                 func request(_ id: WindowID) {
-                    if let w = windows[id], let t = targets[id], let m = move(w, to: t) { moves.append(m) }
+                    if let w = windows[id], let t = targets[id], let m = move(w, to: t, revision: revision) { moves.append(m) }
                 }
                 if let f = shot.focused, targets[f] != nil { request(f) }
                 for id in self.windows(of: workspace) where id != shot.focused { request(id) }
@@ -303,6 +307,7 @@ public struct TilingEngine: Equatable, Sendable {
                 dropUnneeded()
             }
         }
+        revising.removeAll(keepingCapacity: true)
         seen = windows
         // A plan that held a window back for its flight didn't write nothing: the rounding count stands (R-TS5).
         if moves.isEmpty, !asked.values.contains(where: \.heldBack) { roundings = [:] }
@@ -334,7 +339,11 @@ public struct TilingEngine: Equatable, Sendable {
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
             let retry: Bool
-            if placed, over.width <= Self.grid, over.height <= Self.grid, shortWidth || shortHeight {
+            // A lone tile cannot borrow room from a neighbor. Use its last attempt before
+            // interpreting a missed shrink on the other axis as the app's minimum.
+            let canReflow = (over.width > Self.grid || over.height > Self.grid)
+                && seen[id].flatMap { key($0.workspace) }.flatMap { slots[$0]?.layout.root?[split: []] } != nil
+            if placed, !canReflow, shortWidth || shortHeight {
                 retry = shortWidth && a.priorWidthTries + a.tries < Self.mostTries
                     || shortHeight && a.priorHeightTries + a.tries < Self.mostTries
             } else {
@@ -353,7 +362,10 @@ public struct TilingEngine: Equatable, Sendable {
             if !there, fitMovie(id, a, now) { learned = true; continue }
             a.landed = now
             asked[id] = a
-            if learn(id, now: now, target: a.target) { learned = true }
+            if learn(id, now: now, target: a.target) {
+                learned = true
+                if let workspace = seen[id]?.workspace, let k = key(workspace) { revising[k] = slots[k] }
+            }
         }
         return learned
     }
@@ -625,7 +637,7 @@ public struct TilingEngine: Equatable, Sendable {
 
     /// The write that puts a window on its tile, or nil when it is there, stays where it landed when asked, or has been
     /// asked often enough.
-    private mutating func move(_ w: TilingWindow, to target: CGRect, back: Bool = false) -> TilingMove? {
+    private mutating func move(_ w: TilingWindow, to target: CGRect, back: Bool = false, revision: Bool = false) -> TilingMove? {
         // Tiled again before it was back: its frame from before is owed as any tile's is.
         if !back, asked[w.id]?.back == true { asked[w.id] = nil }
         let a = asked[w.id].flatMap { $0.back == back && Self.near($0.tile ?? $0.target, target) ? $0 : nil }
@@ -643,7 +655,8 @@ public struct TilingEngine: Equatable, Sendable {
         if let a {
             next.priorWidthTries = a.priorWidthTries
             next.priorHeightTries = a.priorHeightTries
-        } else if !back, let prior = asked[w.id], let landed = prior.landed, Self.near(landed, w.frame) {
+        } else if revision, let prior = asked[w.id], !prior.back {
+            let landed = w.frame
             // A new width after learning a minimum must not reset the budget for an unchanged height.
             func priorTries(_ side: KeyPath<CGRect, CGFloat>, _ spent: Int) -> Int {
                 guard target[keyPath: side] - landed[keyPath: side] > Self.grid,
