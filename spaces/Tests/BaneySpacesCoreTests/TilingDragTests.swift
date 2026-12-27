@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import BaneySpacesCore
 
@@ -14,6 +15,62 @@ final class TilingDragTests: XCTestCase {
     private func end(_ d: TilingDrag, at point: CGPoint? = CGPoint(x: 700, y: 500), floating: Bool = false, taken: Bool = false,
                      under: DisplayKey? = "main") -> TilingDrag.Release {
         d.release(at: point, floating: floating, taken: taken, under: under, home: "main")
+    }
+
+    func testCaptureShortcutDoesNotFloatEvenWhenCommandComesUpFirst() {
+        var d = drag(frame.offsetBy(dx: 40, dy: 0))
+        XCTAssertTrue(d.wantsFloat(.shift, flags: .shift))
+        // No movement between the modifier changes.
+        XCTAssertFalse(d.wantsFloat(.shift, flags: [.command, .shift]))
+        XCTAssertEqual(end(d, floating: d.wantsFloat(.shift, flags: .shift)), .drop(p))
+        XCTAssertFalse(d.wantsFloat(.shift, flags: []))
+        XCTAssertTrue(d.wantsFloat(.shift, flags: [.shift, .capsLock, .function]))
+        XCTAssertFalse(d.wantsFloat(.shift, flags: [.command, .shift]))
+        XCTAssertFalse(d.wantsFloat(.shift, flags: .command))
+        XCTAssertTrue(d.wantsFloat(.shift, flags: .shift))
+        XCTAssertEqual(end(d, floating: d.wantsFloat(.shift, flags: [.shift, .command])), .drop(p))
+        var next = drag(frame.offsetBy(dx: 10, dy: 0))
+        let float = next.wantsFloat(.shift, flags: .shift)
+        XCTAssertEqual(end(next, floating: float), .float)
+    }
+
+    func testStationaryPreviewAndReleaseAgreeAfterShortcut() {
+        let moved = frame.offsetBy(dx: 40, dy: 0)
+        let ordinary = TileDropTarget(frame: frame, intent: .swap)
+        let floating = TileDropTarget(frame: moved, intent: .float)
+        var d = drag(moved)
+        XCTAssertEqual(d.preview(.shift, flags: .shift, drop: ordinary), floating)
+        XCTAssertEqual(d.preview(.shift, flags: [.shift, .command], drop: ordinary), ordinary)
+        XCTAssertEqual(d.preview(.shift, flags: .shift, drop: ordinary), ordinary)
+        let afterChord = d.wantsFloat(.shift, flags: .shift)
+        XCTAssertEqual(end(d, floating: afterChord), .drop(p))
+        XCTAssertNil(d.preview(.shift, flags: [], drop: nil))
+        XCTAssertEqual(d.preview(.shift, flags: .shift, drop: ordinary), floating)
+        d.saw(nil)
+        XCTAssertNil(d.preview(.shift, flags: .shift, drop: ordinary))
+        d.saw(moved)
+        XCTAssertNil(d.preview(.shift, flags: [], drop: ordinary))
+        var cancelled = drag(moved)
+        cancelled.cancelled = true
+        XCTAssertNil(cancelled.preview(.shift, flags: .shift, drop: ordinary))
+        var resize = drag(frame.insetBy(dx: 4, dy: 0))
+        XCTAssertNil(resize.preview(.shift, flags: .shift, drop: ordinary))
+    }
+
+    func testOnlyConfiguredModifierAloneFloats() {
+        let keys: [(Surfaces.Tiling.FloatModifier, NSEvent.ModifierFlags)] =
+            [(.shift, .shift), (.control, .control), (.option, .option), (.command, .command)]
+        for (modifier, key) in keys {
+            var d = drag(frame.offsetBy(dx: 40, dy: 0))
+            XCTAssertFalse(d.wantsFloat(.none, flags: key))
+            XCTAssertTrue(d.wantsFloat(modifier, flags: key))
+            for (_, other) in keys where key != other {
+                XCTAssertFalse(d.wantsFloat(modifier, flags: key.union(other)))
+                XCTAssertFalse(d.wantsFloat(modifier, flags: key))
+                XCTAssertFalse(d.wantsFloat(modifier, flags: other))
+                XCTAssertTrue(d.wantsFloat(modifier, flags: key))
+            }
+        }
     }
 
     func testTheFirstChangeSaysWhatTheDragIs() {

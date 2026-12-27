@@ -29,10 +29,15 @@ extension Tiling {
             return
         }
         if was != .moving { watchEscape(); drawStrips() }
-        guard let frame, !d.cancelled else { return outline.hide() }
-        if floatKeyDown { return outline.show(TileDropTarget(frame: frame, intent: .float)) }
-        guard let to = engine.dropTarget(id, at: point) else { return outline.hide() }
-        outline.show(to)
+        preview(at: point, flags: NSEvent.modifierFlags)
+    }
+
+    private func preview(at point: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard !dragLetGo, drag?.phase == .moving, let id = drag?.window else { return }
+        let modifier = SurfacesStore.shared.current.tiling.floatModifier
+        guard let target = drag?.preview(modifier, flags: flags, drop: engine.dropTarget(id, at: point))
+        else { return outline.hide() }
+        outline.show(target)
     }
 
     func letGo(_ id: WindowID, at point: CGPoint?, taken: Bool) {
@@ -41,7 +46,7 @@ extension Tiling {
         let frames = Spaces.displayFrames()
         let under = point.flatMap { p in frames.first { $0.value.contains(p) }?.key }
         let home = spaces.model.workspace(of: id).flatMap { spaces.model.display(showing: $0) }
-        let end = d.release(at: point, floating: floatKeyDown, taken: taken, under: under, home: home)
+        let end = d.release(at: point, floating: floatKeyDown(NSEvent.modifierFlags), taken: taken, under: under, home: home)
         guard end != .nothing else { return endDrag() }
         let at = Self.uptime
         dragLetGo = true
@@ -83,16 +88,18 @@ extension Tiling {
         drawStrips()
     }
 
-    private var floatKeyDown: Bool {
-        guard let flag = SurfacesStore.shared.current.tiling.floatModifier.flag else { return false }
-        return NSEvent.modifierFlags.contains(flag)
+    private func floatKeyDown(_ flags: NSEvent.ModifierFlags) -> Bool {
+        drag?.wantsFloat(SurfacesStore.shared.current.tiling.floatModifier, flags: flags) == true
     }
 
-    /// Escape is listened for only while a tiled window is on the move.
+    /// Record shortcuts even while the pointer is still between two drag samples.
     private func watchEscape() {
         guard escape == nil else { return }
-        escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard e.keyCode == 53 else { return }
+        escape = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in
+            guard e.type == .keyDown, e.keyCode == 53 else {
+                self?.preview(at: TopDragWatcher.cursor, flags: e.modifierFlags)
+                return
+            }
             self?.drag?.cancelled = true
             self?.outline.hide()
         }
@@ -101,17 +108,5 @@ extension Tiling {
     private func stopEscape() {
         if let escape { NSEvent.removeMonitor(escape) }
         escape = nil
-    }
-}
-
-private extension Surfaces.Tiling.FloatModifier {
-    var flag: NSEvent.ModifierFlags? {
-        switch self {
-        case .shift: .shift
-        case .control: .control
-        case .option: .option
-        case .command: .command
-        case .none: nil
-        }
     }
 }
