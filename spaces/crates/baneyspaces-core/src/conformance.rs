@@ -54,7 +54,7 @@ pub fn run_case(case: &Value) -> Result<(), String> {
             }
         }
         if let Some(expect) = step.get("expect") {
-            subset(expect, &model.view(), "state").map_err(&at)?;
+            subset(expect, &model.view(), "state").map_err(at)?;
         }
     }
     Ok(())
