@@ -80,13 +80,9 @@ enum Launcher {
         }
     }
 
-    /// The agent a "?" question goes to: the one picked for it, else your default agent where it has a page that takes
-    /// a question, else Claude.
+    /// An empty selection follows a local agent with a known web counterpart.
     static var agent: String {
-        get {
-            UserDefaults.standard.string(forKey: "launcherAgent")
-                ?? RoleSearch.webAgent(DefaultAppsStore.shared.now.resolved[.agent]?.app?.app) ?? "claude"
-        }
+        get { UserDefaults.standard.string(forKey: "launcherAgent") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "launcherAgent") }
     }
 
@@ -873,13 +869,26 @@ final class LauncherModel: ObservableObject {
     // MARK: Web and agents
 
     /// "!yt cats", "cats !yt", "!y" while typing a bang, or "? a question". Nil for anything else.
+    private var browserAgent: Bang? {
+        RoleSearch.browserAgent(choice: Launcher.agent, local: DefaultAppsStore.shared.now.resolved[.agent]?.app?.app, bangs: bangs)
+    }
+
+    private func chooseAgent(_ question: String, listing: Bool) -> LauncherItem {
+        LauncherItem(id: "choose-web-agent", section: listing ? "Ask" : "Web", title: listing ? "Open Polycarp settings…" : "Choose a web agent…",
+                     subtitle: listing ? "Select an agent below or choose a default in Launcher settings" : "See available agents for this question",
+                     icon: .symbol("sparkles"), run: { [weak self] in
+                         if listing { self?.actions.showSetup() } else { self?.setQuery("? " + question) }
+                     })
+    }
+
     private func webItems(_ q: String) -> [LauncherItem]? {
         let t = q.trimmingCharacters(in: .whitespaces)
         if t.hasPrefix("?") {
             let question = String(t.dropFirst()).trimmingCharacters(in: .whitespaces)
-            let mine = Bangs.find(Launcher.agent, in: bangs) ?? Bangs.agents[0]
-            return [bangItem(mine, question, section: "Ask")]
-                + bangs.filter { $0.isAgent && $0.trigger != mine.trigger }.map { bangItem($0, question, section: "Other agents") }
+            let mine = browserAgent
+            let first = mine.map { bangItem($0, question, section: "Ask") } ?? chooseAgent(question, listing: true)
+            return [first] + bangs.filter { $0.isAgent && $0.trigger != mine?.trigger }
+                .map { bangItem($0, question, section: mine == nil ? "Agents" : "Other agents") }
         }
         // Still typing the bang: "!" or "!yo" with nothing after it yet.
         if t.hasPrefix("!"), !t.contains(" ") {
@@ -901,9 +910,21 @@ final class LauncherModel: ObservableObject {
         if terms.isEmpty { title = "Open \(b.name)" } else if b.isAgent { title = "Ask \(b.name) “\(terms)”" } else { title = "Search \(b.name) for “\(terms)”" }
         // An engine given as an address has no trigger: its host says where it goes.
         let mark = b.trigger.isEmpty ? (URL(string: b.url.replacingOccurrences(of: "{q}", with: ""))?.host ?? b.name) : "!\(b.trigger)"
-        let subtitle = b.isAgent ? "\(mark) · opens a new chat in your browser with the question asked" : "\(mark) · opens in your browser"
+        let subtitle = b.needsPaste(terms) ? "\(mark) · copies your question to paste in Gemini with ⌘V"
+            : b.isAgent && !terms.isEmpty ? "\(mark) · opens your question in the browser" : "\(mark) · opens in your browser"
         return LauncherItem(id: "bang:\(b.trigger):\(section)", section: section, title: title, subtitle: subtitle, icon: .symbol(Self.symbol(for: b)),
-                            run: { [weak self] in self?.openWeb(b.address(for: terms)) })
+                            run: { [weak self] in
+            guard let self else { return }
+            let ok = b.confirm(terms, copy: { prompt in
+                let board = NSPasteboard.general
+                board.clearContents()
+                guard board.setString(prompt, forType: .string) else { return false }
+                board.setData(Data(), forType: LauncherPasteboard.transientType)
+                return true
+            }, open: { self.openWeb($0) })
+            if !ok { Toast.show("Couldn’t open this shortcut. Your question is still here.", symbol: "exclamationmark.triangle") }
+            else if b.needsPaste(terms) { Toast.show("Prompt copied. Press ⌘V in Gemini.", symbol: "doc.on.clipboard") }
+        })
     }
 
     /// A bang offered while typing "!": Tab or Return fills it in, ready for the words.
@@ -936,16 +957,17 @@ final class LauncherModel: ObservableObject {
     /// to rather than opened twice; the main search lists it with the other tabs above the web rows.
     private func searchEverywhere(_ q: String) -> [LauncherItem] {
         let engine = OneSearch.engine(Launcher.searchEngine, bangs: bangs)
-        let agent = Bangs.find(Launcher.agent, in: bangs) ?? Bangs.agents[0]
+        let agent = browserAgent
         let images = Bangs.find("i", in: bangs)
         var seen = Set<String>()
         let lead = [engine, images, agent].compactMap { $0 }.filter { seen.insert($0.trigger).inserted }
         let builtInImages = Bangs.builtIn.first { $0.trigger == "i" }
-        let leadItems = lead.map { b -> LauncherItem in
+        var leadItems = lead.map { b -> LauncherItem in
             var item = bangItem(b, q, section: "Web")
             if b == builtInImages { item.title = "Search images for “\(q)”" }
             return item
         }
+        if agent == nil { leadItems.append(chooseAgent(q, listing: false)) }
         guard scope == .web else { return leadItems }
         let skip = Set(lead.map(\.trigger) + ["img", "gi"])
         return (actions.browserTab(q).map { [$0] } ?? []) + leadItems + bangs.filter { !skip.contains($0.trigger) }.map { bangItem($0, q, section: $0.isAgent ? "Agents" : "Sites") }

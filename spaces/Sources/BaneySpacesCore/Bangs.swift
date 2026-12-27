@@ -22,8 +22,23 @@ public struct Bang: Codable, Equatable, Sendable {
         self.agent = agent ? true : nil
     }
 
+    /// Only this exact shortcut uses paste handoff. Keep custom sites with the same name intact.
+    public static let gemini = Bang(trigger: "gemini", name: "Gemini", url: "https://gemini.google.com/app#prompt={q}", agent: true)
+
+    public func needsPaste(_ terms: String) -> Bool {
+        self == .gemini && !terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Called by Return only. An unsuccessful copy keeps the question in the launcher.
+    public func confirm(_ terms: String, copy: (String) -> Bool, open: (URL) -> Void) -> Bool {
+        guard let url = address(for: terms), !needsPaste(terms) || copy(terms) else { return false }
+        open(url)
+        return true
+    }
+
     /// The address for these words, or the site itself when there are none.
     public func address(for terms: String) -> URL? {
+        if self == .gemini { return URL(string: "https://gemini.google.com/app") }
         let t = terms.trimmingCharacters(in: .whitespaces)
         if t.isEmpty {
             if let home, let u = Bangs.safeURL(home) { return u }
@@ -78,8 +93,9 @@ public enum Bangs {
     /// DuckDuckGo resolves the thousands of bangs not listed here.
     public static let fallback = Bang(trigger: "ddg", name: "DuckDuckGo", url: "https://duckduckgo.com/?q={q}")
 
-    /// AI agents that take a question in their address: each opens a new chat that asks it.
+    /// Browser agents. Gemini uses a paste handoff on Return.
     public static let agents: [Bang] = [
+        .gemini,
         Bang(trigger: "claude", name: "Claude", url: "https://claude.ai/new?q={q}", home: "https://claude.ai/new", agent: true),
         Bang(trigger: "chatgpt", name: "ChatGPT", url: "https://chatgpt.com/?q={q}", home: "https://chatgpt.com/", agent: true),
         Bang(trigger: "pplx", name: "Perplexity", url: "https://www.perplexity.ai/search?q={q}", home: "https://www.perplexity.ai/", agent: true),

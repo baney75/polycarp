@@ -137,6 +137,7 @@ final class SetupModel: ObservableObject {
     }
     @Published var agent = Launcher.agent { didSet { Launcher.agent = agent } }
     @Published var customBangs = Launcher.readCustomBangs().bangs
+    var browserAgents: [Bang] { Bangs.all(custom: customBangs).filter(\.isAgent) }
     @Published var newTrigger = ""
     @Published var newName = ""
     @Published var newURL = ""
@@ -940,9 +941,14 @@ struct SetupView: View {
                     .labelsHidden()
             }
             if let why = model.searchEngineProblem { Text(why).font(Chrome.font(11)).foregroundStyle(Chrome.urgent) }
-            SettingsRow("Ask questions (?) with", help: "Type !yt cats, !i sunsets or ? a question. Type ! to see every bang.") {
-                Picker("Ask questions with", selection: $model.agent) { ForEach(Bangs.agents, id: \.trigger) { Text($0.name).tag($0.trigger) } }
-                    .labelsHidden()
+            SettingsRow("Web agent", help: "Ask and ? use this choice. For > and the CLI, choose Agent in Default apps.") {
+                Picker("Web agent", selection: $model.agent) {
+                    Text("Follow local agent when available").tag("")
+                    if !model.agent.isEmpty && !model.browserAgents.contains(where: { $0.trigger == model.agent }) {
+                        Text("Unavailable (!\(model.agent))").tag(model.agent)
+                    }
+                    ForEach(model.browserAgents, id: \.trigger) { Text("\($0.name)  !\($0.trigger)").tag($0.trigger) }
+                }.labelsHidden()
             }
         }
         SettingsGroup("Browsers in the launcher") {
