@@ -90,7 +90,7 @@ struct Window {
                 }
             }
         }
-        if whole { Windows.markResponsive(pid) }
+        if whole { Windows.markResponsive(pid, windowList: false) }
         return whole
     }
 
@@ -320,16 +320,21 @@ enum Windows {
         unresponsiveLock.lock()
         let now = Date()
         let already = bench.isBenched(pid, now: now)
-        let delay = bench.missed(pid, age: age, now: now)
+        let delay = bench.missed(pid, age: age, now: now,
+                                 windowListTimeout: call == kAXWindowsAttribute && error == .cannotComplete)
         unresponsiveLock.unlock()
         // Which app went unseen and for how long: a window it opens meanwhile isn't placed until it answers.
         if !already { Trace.log(AXBench.missLine(app: app?.localizedName ?? "app", pid: pid, call: call, error: error.rawValue, delay: delay)) }
     }
 
-    /// The app answered, or the person brought it forward: give it a clean slate.
-    static func markResponsive(_ pid: pid_t) {
+    static func activated(_ pid: pid_t) -> Bool {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
-        bench.answered(pid)
+        return bench.activated(pid)
+    }
+
+    static func markResponsive(_ pid: pid_t, windowList: Bool = true) {
+        unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
+        bench.answered(pid, windowList: windowList)
     }
 
     /// Forgets the apps that quit, so the bench doesn't grow with every pid a session saw.
@@ -348,9 +353,9 @@ enum Windows {
     }
 
     /// Seconds until the first benched app may be asked again, for the retry timer.
-    static func retryDelay() -> TimeInterval {
+    static func retryDelay(waiting: Set<pid_t>) -> TimeInterval {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
-        return bench.retryDelay(now: Date())
+        return bench.retryDelay(now: Date(), waiting: waiting)
     }
 
     /// One app's answer to a scan. `answered` is false when it didn't list its windows (timed out, refused, or skipped

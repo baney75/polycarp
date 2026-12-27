@@ -42,14 +42,35 @@ public struct AXBench: Equatable, Sendable {
     private let waits: [TimeInterval]
     private var strikes: [Int32: Int] = [:]
     private var until: [Int32: Date] = [:]
+    // A new window can open in a process that has been running for days. A first
+    // list timeout gets one short retry, then at most one activation can interrupt
+    // the normal backoff until a list actually answers.
+    private enum ListMiss: Equatable, Sendable { case prompt, waiting, activated(resume: Date?) }
+    private var lists: [Int32: ListMiss] = [:]
 
     public init(waits: [TimeInterval] = Self.hung) { self.waits = waits }
 
     /// Records a miss. `age` is the seconds since the app launched, nil when unknown (it counts as an old app). Returns
     /// how long it is benched from `now`.
     @discardableResult
-    public mutating func missed(_ pid: Int32, age: TimeInterval?, now: Date) -> TimeInterval {
-        if let t = until[pid], t > now { return t.timeIntervalSince(now) }
+    public mutating func missed(_ pid: Int32, age: TimeInterval?, now: Date, windowListTimeout: Bool = false) -> TimeInterval {
+        if let t = until[pid], t > now {
+            // Another outstanding call may have benched this owner before the list timed out.
+            if windowListTimeout, lists[pid] == nil { lists[pid] = .waiting }
+            return t.timeIntervalSince(now)
+        }
+        if windowListTimeout, lists[pid] == nil, strikes[pid] == nil {
+            lists[pid] = .prompt
+            until[pid] = now.addingTimeInterval(UnplacedWindows.firstRetry)
+            return UnplacedWindows.firstRetry
+        }
+        if case .activated(let resume?) = lists[pid], resume > now {
+            // An extra probe during a normal wait must not turn five seconds into thirty.
+            lists[pid] = .activated(resume: nil)
+            until[pid] = resume
+            return resume.timeIntervalSince(now)
+        }
+        if lists[pid] == .prompt || (windowListTimeout && lists[pid] == nil) { lists[pid] = .waiting }
         let young = age.map { $0 >= 0 && $0 < Self.starting } ?? false
         let n = young ? 0 : strikes[pid, default: 0]
         if !young { strikes[pid] = n + 1 }
@@ -58,8 +79,19 @@ public struct AXBench: Equatable, Sendable {
         return delay
     }
 
-    /// The app answered, or you brought it forward: a clean slate.
-    public mutating func answered(_ pid: Int32) {
+    /// Activation can arrive before the frontmost PID changes. Ask its owner explicitly.
+    public mutating func activated(_ pid: Int32) -> Bool {
+        guard let state = lists[pid] else { answered(pid); return false }
+        if case .activated = state { return false }
+        lists[pid] = .activated(resume: state == .waiting ? until[pid] : nil)
+        until[pid] = nil
+        return true
+    }
+
+    /// A successful frame write alone cannot vouch for a missing window list.
+    public mutating func answered(_ pid: Int32, windowList: Bool = true) {
+        if !windowList, lists[pid] != nil { return }
+        lists[pid] = nil
         strikes[pid] = nil
         until[pid] = nil
     }
@@ -74,23 +106,29 @@ public struct AXBench: Equatable, Sendable {
     /// When the first benched app may be asked again.
     public func nextReturn(after now: Date) -> Date? { until.values.filter { $0 > now }.min() }
 
-    /// Seconds until the retry timer should look again: when the first benched app is due (a moment after, so it is),
-    /// never sooner than `floor` and never later than `ceiling` (the timer's old fixed wait).
-    public func retryDelay(now: Date, floor: TimeInterval = 0.3, ceiling: TimeInterval = 5.5) -> TimeInterval {
-        guard let t = nextReturn(after: now) else { return ceiling }
-        return min(ceiling, max(floor, t.timeIntervalSince(now) + 0.05))
+    /// A pending list retry can beat the ordinary timer floor. Other calls keep the original limits.
+    public func retryDelay(now: Date, waiting: Set<Int32> = [], floor: TimeInterval = 0.3, ceiling: TimeInterval = 5.5) -> TimeInterval {
+        var delay = nextReturn(after: now).map { min(ceiling, max(floor, $0.timeIntervalSince(now) + 0.05)) } ?? ceiling
+        // A slow neighbor may have kept the scan in flight past this owner's deadline.
+        for pid in waiting where lists[pid] != nil {
+            let remaining = until[pid]?.timeIntervalSince(now) ?? 0
+            delay = min(delay, max(0, remaining) + 0.01)
+        }
+        return delay
     }
 
     /// Every app asked again at once: after the Mac wakes, an app that missed while it slept isn't hung (`Spaces.didWake`).
     public mutating func clear() {
         strikes = [:]
         until = [:]
+        lists = [:]
     }
 
     /// Forgets apps that quit.
     public mutating func keep(_ alive: Set<Int32>) {
         strikes = strikes.filter { alive.contains($0.key) }
         until = until.filter { alive.contains($0.key) }
+        lists = lists.filter { alive.contains($0.key) }
     }
 
     /// The trace line for an app newly benched. It names the call and the error, so a miss can be told apart: a timeout

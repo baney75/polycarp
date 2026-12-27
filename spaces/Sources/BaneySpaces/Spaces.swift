@@ -927,10 +927,15 @@ final class Spaces {
     /// Re-reads apps that a scan couldn't, once they're willing to answer again, in the
     /// background between switches, so the wait never lands on a key press.
     private var retry: (work: DispatchWorkItem, due: Date)?
+    /// The scan queue coalesces duplicate owners. A switch drains it in finish().
+    private func retryScan(_ pids: Set<pid_t>) {
+        if switching { scans.request(full: false, pids: pids) }
+        else { refresh(full: false, asking: pids, then: nil) }
+    }
+
     private func scheduleRetry() {
-        // When the first app that didn't answer may be asked again: within a second for one still starting. A timer
-        // already set for later (a hung app's) gives way to the sooner one.
-        let delay = Windows.retryDelay()
+        // Let the first missing window list preempt a later retry for a hung app.
+        let delay = Windows.retryDelay(waiting: lastScan?.unsure ?? [])
         let due = Date().addingTimeInterval(delay)
         if let r = retry, r.due.timeIntervalSince(due.addingTimeInterval(0.05)) <= 0 { return }
         retry?.work.cancel()
@@ -940,13 +945,12 @@ final class Spaces {
             guard self.active else { return }
             self.watcher.retry()
             let waiting = (self.lastScan?.unsure ?? []).union(self.leftAway().compactMap { self.windows[$0]?.pid })
-            guard waiting.contains(where: Windows.isResponsive) else {
+            let ready = waiting.filter(Windows.isResponsive)
+            guard !ready.isEmpty else {
                 if !waiting.isEmpty || self.watcher.missing { self.scheduleRetry() }
                 return
             }
-            if self.switching { return self.scheduleRetry() }
-            // Only the apps that didn't answer are asked; the scan runs in the background and saves what it changes.
-            self.refresh(full: false, asking: waiting.filter(Windows.isResponsive), then: nil)
+            self.retryScan(ready)
         }
         retry = (work, due)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -1390,7 +1394,7 @@ final class Spaces {
         let pid = app.processIdentifier
         guard active, pid != getpid() else { return }
         defer { frontPid = pid }
-        Windows.markResponsive(pid)
+        if Windows.activated(pid) { retryScan([pid]) }
         // Its title may have changed while it was in back (a tab switch): the switcher and the dock show the new one.
         refreshDetails(of: pid)
         // Asked for by `openWindowHere`: its window is on the way, here.

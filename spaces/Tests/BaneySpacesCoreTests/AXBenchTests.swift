@@ -32,6 +32,96 @@ final class AXBenchTests: XCTestCase {
         }
     }
 
+    func testOpeningAWindowInARunningAppGetsOneEarlyListing() {
+        for age: TimeInterval? in [1, 260_000, nil] {
+            var bench = AXBench()
+            let wait = bench.missed(94_011, age: age, now: start, windowListTimeout: true)
+            XCTAssertGreaterThan(wait, 0)
+            let due = bench.retryDelay(now: start, waiting: [94_011])
+            XCTAssertGreaterThan(due, wait)
+            XCTAssertLessThan(due, 0.2)
+            XCTAssertEqual(bench.missed(94_011, age: age, now: at(0.05), windowListTimeout: true), wait - 0.05, accuracy: 0.001)
+            XCTAssertFalse(bench.isBenched(94_011, now: at(due)))
+            XCTAssertEqual(bench.retryDelay(now: at(0.9), waiting: [94_011]), 0.01, accuracy: 0.001)
+            XCTAssertEqual(bench.missed(94_011, age: age, now: at(1), windowListTimeout: true), 5)
+            XCTAssertEqual(bench.missed(94_011, age: age, now: at(7), windowListTimeout: true), age == 1 ? 5 : 30)
+        }
+    }
+
+    func testActivationWakesOnlyTheMissedOwnerWhileAnotherAppIsStillFrontmost() throws {
+        var bench = AXBench()
+        bench.missed(7, age: 500, now: start, windowListTimeout: true)
+        bench.missed(8, age: 500, now: start)
+        XCTAssertTrue(bench.activated(7))
+        XCTAssertFalse(bench.isBenched(7, now: at(0.01)))
+        XCTAssertTrue(bench.isBenched(8, now: at(0.01)))
+        var scans = ScanRequests<Int>()
+        scans.request(full: false, pids: [7])
+        scans.request(full: false, pids: [7, 8])
+        XCTAssertNil(scans.start(onlyIfWaitedOn: true))
+        let (ticket, ask) = try XCTUnwrap(scans.start(onlyIfWaitedOn: false))
+        XCTAssertEqual(ask.pids.filter { !bench.isBenched($0, now: at(0.02)) }, [7])
+        XCTAssertFalse(ask.full)
+        _ = scans.landed(ticket)
+        XCTAssertNil(scans.start(onlyIfWaitedOn: false))
+    }
+
+    func testAHungOwnerCannotRefillItsRetryBudgetWithActivationOrAnOldFrameWrite() {
+        for firstActivation in [0.01, 1.024] {
+            var bench = AXBench()
+            bench.missed(7, age: 500, now: start, windowListTimeout: true)
+            if firstActivation > 1 {
+                // A window-list retry also timed out, then the app finally came forward.
+                XCTAssertEqual(bench.missed(7, age: 500, now: at(0.35), windowListTimeout: true), 5)
+            }
+            XCTAssertTrue(bench.activated(7))
+            let delay = bench.missed(7, age: 500, now: at(firstActivation + 0.25), windowListTimeout: true)
+            let next = firstActivation + 0.25 + delay
+            XCTAssertEqual(next, firstActivation > 1 ? 5.35 : 5.26, accuracy: 0.001)
+            for _ in 0..<100 {
+                bench.answered(7, windowList: false)
+                XCTAssertFalse(bench.activated(7))
+                XCTAssertTrue(bench.isBenched(7, now: at(5)))
+            }
+            XCTAssertFalse(bench.isBenched(7, now: at(next + 0.01)))
+            XCTAssertEqual(bench.missed(7, age: 500, now: at(next + 0.26), windowListTimeout: true), 30)
+            bench.answered(7)
+            XCTAssertFalse(bench.activated(7))
+            XCTAssertLessThan(bench.missed(7, age: 500, now: at(6), windowListTimeout: true), 0.2)
+            bench.keep([8])
+            XCTAssertFalse(bench.activated(7))
+            bench.missed(7, age: nil, now: at(7), windowListTimeout: true)
+            bench.clear()
+            XCTAssertFalse(bench.activated(7))
+        }
+    }
+
+    func testAConcurrentTimeoutCannotHideTheMissingOwnerOrShortenItsWait() {
+        var bench = AXBench()
+        XCTAssertEqual(bench.missed(7, age: 500, now: start), 5)
+        XCTAssertEqual(bench.missed(7, age: 500, now: at(0.1), windowListTimeout: true), 4.9, accuracy: 0.001)
+        XCTAssertTrue(bench.activated(7))
+        XCTAssertEqual(bench.missed(7, age: 500, now: at(1), windowListTimeout: true), 4, accuracy: 0.001)
+        XCTAssertFalse(bench.activated(7))
+        XCTAssertEqual(bench.missed(8, age: 500, now: at(2)), 5)
+        XCTAssertFalse(bench.activated(8))
+    }
+
+    func testOnlyAWindowListTimeoutArmsTheTargetedRecovery() throws {
+        let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
+        XCTAssertTrue(windows.contains("windowListTimeout: call == kAXWindowsAttribute && error == .cannotComplete"))
+        let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let activate = try XCTUnwrap(SourceText.block(after: "func appActivated(", in: code))
+        XCTAssertTrue(activate.contains("if Windows.activated(pid) { retryScan([pid]) }"))
+        let timer = try XCTUnwrap(SourceText.block(after: "private func scheduleRetry()", in: code))
+        XCTAssertTrue(timer.contains("Windows.retryDelay(waiting: lastScan?.unsure ?? [])"))
+        XCTAssertTrue(timer.contains("self.retryScan(ready)"))
+        let retry = try XCTUnwrap(SourceText.block(after: "private func retryScan(", in: code))
+        XCTAssertTrue(retry.contains("if switching { scans.request(full: false, pids: pids) }"))
+        XCTAssertTrue(retry.contains("refresh(full: false, asking: pids, then: nil)"))
+        XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "private func finish()", in: code)).contains("startScan()"))
+    }
+
     func testAMissWhileBenchedIsTheSameHang() {
         var bench = AXBench()
         XCTAssertEqual(bench.missed(7, age: nil, now: at(0)), 5)
