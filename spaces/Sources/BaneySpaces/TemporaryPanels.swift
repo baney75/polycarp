@@ -199,7 +199,8 @@ final class TemporaryPanels {
                 }
             }
         }
-        if result.visible.count > result.editors.count {
+        // With several surfaces the focused editor can be below a toast or another editor.
+        if result.visible.count > 1 || result.visible.count > result.editors.count {
             result.focused = ax.value(kAXFocusedWindowAttribute)
         }
         return result

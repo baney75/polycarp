@@ -329,6 +329,42 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testFocusedEditorBehindToastOrAnotherEditorOwnsOnlyTheFirstCloseTap() throws {
+        for (front, focused, tap, expected): (Int, Int, Double, WindowID?) in [
+            (12, 77, 1.01, 1), (12, 12, 1.01, nil), // Toast or focused Settings.
+            (78, 77, 1.01, 1), (78, 77, 2, nil), (78, 78, 2, 1) // Closed or still focused.
+        ] {
+            let session = Session(same: ==)
+            let editors = front == 12 ? [77] : [78, 77]
+            let note = try XCTUnwrap(session.begin())
+            XCTAssertNotNil(session.observed(visible: [front, 77], editors: editors, for: note, focused: focused))
+            XCTAssertTrue(session.removed(77, closed: true, at: 1))
+            XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: tap), expected)
+            XCTAssertNil(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: tap + 0.01))
+        }
+    }
+
+    func testStartupRemovalBeforeClassificationRejectsOnlyThatEditorUntilRestored() throws {
+        for closed in [false, true] {
+            let session = Session(same: ==)
+            let lookup = try XCTUnwrap(session.begin())
+            XCTAssertFalse(session.removed(77, closed: closed, at: 1))
+            XCTAssertFalse(session.removed(77, closed: closed, at: 1.001))
+            let stale = try XCTUnwrap(session.observed(visible: [77, 78], editors: [77, 78], for: lookup, focused: 77))
+            XCTAssertEqual(stale.map(\.index), [1])
+            let retry = try XCTUnwrap(session.focusChanged())
+            XCTAssertFalse(lookup.valid)
+            XCTAssertNil(session.observed(visible: [77], editors: [77], for: lookup))
+            let next = try XCTUnwrap(session.observed(visible: [78, 77], editors: [78, 77], for: retry, focused: 78))
+            XCTAssertEqual(next.map(\.index), [0])
+            XCTAssertTrue(stale.last?.placement === next.first?.placement)
+            session.opened(77)
+            let restored = try XCTUnwrap(session.observed(visible: [77, 78], editors: [77, 78], for: try XCTUnwrap(session.begin())))
+            XCTAssertEqual(restored.map(\.index), [0, 1])
+            XCTAssertTrue(next.first?.placement === restored.last?.placement)
+        }
+    }
+
     func testSeparateDisplaysRaiseOnlyEditorsCoveredByAnOrdinaryTile() {
         let left = CGRect(x: -1100, y: 50, width: 900, height: 700)
         let right = CGRect(x: 100, y: 50, width: 900, height: 700)
