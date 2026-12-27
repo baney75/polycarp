@@ -189,6 +189,9 @@ final class SteamSwitchTests: XCTestCase {
         XCTAssertTrue(recheck.contains("recheckDirect(direct)") && recheck.components(separatedBy: "afterUnhide(").count == 2)
         XCTAssertTrue(try body("scheduleRetry").contains("self.recheckDirect(job)"))
         XCTAssertTrue(try body("bringHome").contains("DirectParking.restored("))
+        let checkpoint = try body("checkpointParking")
+        let stale = try XCTUnwrap(SourceText.block(after: "guard self.active, self.generation == gen else", in: checkpoint))
+        XCTAssertTrue(stale.contains("self.recoverySnapshot") && stale.contains("current.save(to: Spaces.framesURL)"))
         let direct = try body("parkDirect")
         XCTAssertLessThan(try XCTUnwrap(direct.range(of: "checkpointParking(")).lowerBound, try XCTUnwrap(direct.range(of: "move(ready)")).lowerBound)
     }

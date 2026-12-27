@@ -3156,7 +3156,14 @@ final class Spaces {
             snapshot.save(to: Spaces.framesURL)
             let durable = SavedFrames.load(from: Spaces.framesURL) == snapshot
             DispatchQueue.main.async {
-                guard let self, self.active, self.generation == gen else { return then(false) }
+                guard let self else { return then(false) }
+                guard self.active, self.generation == gen else {
+                    // The superseded snapshot already reached disk. Replace it with
+                    // the latest state, including any newer in-flight recovery record.
+                    let current = self.recoverySnapshot
+                    Spaces.writer.async { current.save(to: Spaces.framesURL) }
+                    return then(false)
+                }
                 for id in adding.keys { self.staging[id] = nil }
                 then(durable)
                 if adding.contains(where: { self.saved.frames[$0.key] != $0.value }) { self.persist() }
