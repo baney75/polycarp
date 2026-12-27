@@ -15,6 +15,10 @@ public enum WindowRecords {
         #if canImport(CPolycarpBlood)
         if native(list, desktop: desktop, visit: visit) { return true }
         #endif
+        #if VERIFY_BLOOD_READER
+        // Only the standalone comparison executable defines this flag.
+        CheckRecords.fallbacks += 1
+        #endif
         return compatible(list, desktop: desktop, visit: visit)
     }
 

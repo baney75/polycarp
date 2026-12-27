@@ -4,6 +4,9 @@ import CoreGraphics
 import Foundation
 
 @main struct CheckRecords {
+    // The comparison executable is single threaded. Count only read() falling back,
+    // not the independent reference decode of the same input.
+    static var fallbacks = 0
     struct Place: Equatable {
         let pid: Int32, shown: Bool, frame: CGRect
     }
@@ -22,6 +25,8 @@ import Foundation
             let b = timed(1, production)
             return (timed(0, original), b)
         }
+        let before = fallbacks
+        defer { precondition(fallbacks == before, "Blood comparison used the Swift fallback") }
         let n = CFArrayGetCount(list)
         var expected: [UInt32: Place] = [:]
         if desktop {
@@ -103,9 +108,11 @@ import Foundation
                 precondition(!WindowRecords.read(partial, desktop: desktop) { _, _, _, _ in preconditionFailure() })
                 precondition(WindowRecords.describe(partial, Place.init) == nil)
             }
+            let before = fallbacks
             var seen = [UInt32]()
             precondition(WindowRecords.read(list, desktop: desktop) { id, _, _, _ in seen.append(id) })
             precondition(seen == [1, 2, UInt32.max, 3])
+            precondition(fallbacks - before == (missing ? 1 : 0))
             if !missing {
                 var times = [[UInt64](), [UInt64]()]
                 compare(list, desktop: desktop, apps: [88], originalFirst: true, times: &times)

@@ -53,7 +53,7 @@ if [ -n "${1:-}" ]; then
   mkdir -p "$app/MacOS" "$app/Frameworks"
   cp -R blood/Bridge "$tmp/Bridge"
   testbin=$app/MacOS/Test
-  swiftc -O -target arm64-apple-macosx13.0 -I "$tmp/Bridge" blood/Mac/WindowRecords.swift blood/Original.swift blood/records-test.swift -o "$testbin"
+  swiftc -O -D VERIFY_BLOOD_READER -target arm64-apple-macosx13.0 -I "$tmp/Bridge" blood/Mac/WindowRecords.swift blood/Original.swift blood/records-test.swift -o "$testbin"
   reader=$app/Frameworks/$lib
   "$testbin" --missing
   echo 'invalid library' > "$reader"
