@@ -945,7 +945,7 @@ final class Spaces {
             guard self.active else { return }
             self.watcher.retry()
             let waiting = (self.lastScan?.unsure ?? []).union(self.leftAway().compactMap { self.windows[$0]?.pid })
-            let ready = waiting.filter(Windows.isResponsive)
+            let ready = waiting.filter(Windows.canList)
             guard !ready.isEmpty else {
                 if !waiting.isEmpty || self.watcher.missing { self.scheduleRetry() }
                 return

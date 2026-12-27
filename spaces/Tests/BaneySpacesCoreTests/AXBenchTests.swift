@@ -32,79 +32,129 @@ final class AXBenchTests: XCTestCase {
         }
     }
 
-    func testOpeningAWindowInARunningAppGetsOneEarlyListing() {
+    private func timeout(_ bench: inout AXBench, _ t: Double, age: Double? = 500) throws -> Double {
+        let request = try XCTUnwrap(bench.beginList(7, now: at(t)))
+        return try XCTUnwrap(bench.missed(7, age: age, now: at(t), windowListTimeout: true, request: request))
+    }
+
+    func testOpeningAWindowInARunningAppGetsOneEarlyListing() throws {
         for age: TimeInterval? in [1, 260_000, nil] {
             var bench = AXBench()
-            let wait = bench.missed(94_011, age: age, now: start, windowListTimeout: true)
-            XCTAssertGreaterThan(wait, 0)
-            let due = bench.retryDelay(now: start, waiting: [94_011])
+            let wait = try timeout(&bench, 0, age: age)
+            let due = bench.retryDelay(now: start, waiting: [7])
             XCTAssertGreaterThan(due, wait)
             XCTAssertLessThan(due, 0.2)
-            XCTAssertEqual(bench.missed(94_011, age: age, now: at(0.05), windowListTimeout: true), wait - 0.05, accuracy: 0.001)
-            XCTAssertFalse(bench.isBenched(94_011, now: at(due)))
-            XCTAssertEqual(bench.retryDelay(now: at(0.9), waiting: [94_011]), 0.01, accuracy: 0.001)
-            XCTAssertEqual(bench.missed(94_011, age: age, now: at(1), windowListTimeout: true), 5)
-            XCTAssertEqual(bench.missed(94_011, age: age, now: at(7), windowListTimeout: true), age == 1 ? 5 : 30)
+            XCTAssertFalse(bench.canList(7, now: at(0.05)))
+            XCTAssertTrue(bench.canList(7, now: at(due)))
+            XCTAssertEqual(try timeout(&bench, 1, age: age), 5)
+            XCTAssertEqual(try timeout(&bench, 7, age: age), age == 1 ? 5 : 30)
         }
     }
 
-    func testActivationWakesOnlyTheMissedOwnerWhileAnotherAppIsStillFrontmost() throws {
-        var bench = AXBench()
-        bench.missed(7, age: 500, now: start, windowListTimeout: true)
-        bench.missed(8, age: 500, now: start)
-        XCTAssertTrue(bench.activated(7))
-        XCTAssertFalse(bench.isBenched(7, now: at(0.01)))
-        XCTAssertTrue(bench.isBenched(8, now: at(0.01)))
-        var scans = ScanRequests<Int>()
-        scans.request(full: false, pids: [7])
-        scans.request(full: false, pids: [7, 8])
-        XCTAssertNil(scans.start(onlyIfWaitedOn: true))
-        let (ticket, ask) = try XCTUnwrap(scans.start(onlyIfWaitedOn: false))
-        XCTAssertEqual(ask.pids.filter { !bench.isBenched($0, now: at(0.02)) }, [7])
-        XCTAssertFalse(ask.full)
-        _ = scans.landed(ticket)
-        XCTAssertNil(scans.start(onlyIfWaitedOn: false))
-    }
-
-    func testAHungOwnerCannotRefillItsRetryBudgetWithActivationOrAnOldFrameWrite() {
-        for firstActivation in [0.01, 1.024] {
-            var bench = AXBench()
-            bench.missed(7, age: 500, now: start, windowListTimeout: true)
-            if firstActivation > 1 {
-                // A window-list retry also timed out, then the app finally came forward.
-                XCTAssertEqual(bench.missed(7, age: 500, now: at(0.35), windowListTimeout: true), 5)
-            }
-            XCTAssertTrue(bench.activated(7))
-            let delay = bench.missed(7, age: 500, now: at(firstActivation + 0.25), windowListTimeout: true)
-            let next = firstActivation + 0.25 + delay
-            XCTAssertEqual(next, firstActivation > 1 ? 5.35 : 5.26, accuracy: 0.001)
-            for _ in 0..<100 {
-                bench.answered(7, windowList: false)
-                XCTAssertFalse(bench.activated(7))
-                XCTAssertTrue(bench.isBenched(7, now: at(5)))
-            }
-            XCTAssertFalse(bench.isBenched(7, now: at(next + 0.01)))
-            XCTAssertEqual(bench.missed(7, age: 500, now: at(next + 0.26), windowListTimeout: true), 30)
-            bench.answered(7)
-            XCTAssertFalse(bench.activated(7))
-            XCTAssertLessThan(bench.missed(7, age: 500, now: at(6), windowListTimeout: true), 0.2)
-            bench.keep([8])
-            XCTAssertFalse(bench.activated(7))
-            bench.missed(7, age: nil, now: at(7), windowListTimeout: true)
-            bench.clear()
-            XCTAssertFalse(bench.activated(7))
-        }
-    }
-
-    func testAConcurrentTimeoutCannotHideTheMissingOwnerOrShortenItsWait() {
+    func testAnExpiredUnrelatedStrikeCannotSpendTheFirstListRetry() throws {
         var bench = AXBench()
         XCTAssertEqual(bench.missed(7, age: 500, now: start), 5)
-        XCTAssertEqual(bench.missed(7, age: 500, now: at(0.1), windowListTimeout: true), 4.9, accuracy: 0.001)
-        XCTAssertTrue(bench.activated(7))
-        XCTAssertEqual(bench.missed(7, age: 500, now: at(1), windowListTimeout: true), 4, accuracy: 0.001)
-        XCTAssertFalse(bench.activated(7))
-        XCTAssertEqual(bench.missed(8, age: 500, now: at(2)), 5)
-        XCTAssertFalse(bench.activated(8))
+        XCTAssertFalse(bench.isBenched(7, now: at(5)))
+        XCTAssertLessThan(try timeout(&bench, 6), 0.2)
+        XCTAssertEqual(try timeout(&bench, 6.1), 30, "the ordinary strike survives the probe")
+    }
+
+    func testOnlyDispatchCanConsumeAnOverdueRetry() throws {
+        var bench = AXBench()
+        let original = try XCTUnwrap(bench.beginList(7, now: start))
+        bench.missed(7, age: 500, now: start, windowListTimeout: true, request: original)
+        // A slow neighbor holds the original scan open past the deadline.
+        for t in [0.05, 0.3] {
+            XCTAssertNil(bench.missed(7, age: 500, now: at(t), windowListTimeout: true))
+            XCTAssertNil(bench.missed(7, age: 500, now: at(t), windowListTimeout: true, request: original))
+        }
+        XCTAssertEqual(bench.retryDelay(now: at(0.9), waiting: [7]), 0.01, accuracy: 0.001)
+        XCTAssertTrue(bench.canList(7, now: at(0.9)))
+        let retry = try XCTUnwrap(bench.beginList(7, now: at(0.91)))
+        XCTAssertNil(bench.beginList(7, now: at(0.92)))
+        XCTAssertNil(bench.missed(7, age: 500, now: at(0.93), windowListTimeout: true))
+        XCTAssertFalse(bench.answered(7, request: original))
+        XCTAssertEqual(bench.missed(7, age: 500, now: at(1.16), windowListTimeout: true, request: retry), 5)
+    }
+
+    func testAListProbeNeverShortensAnUnrelatedWaitInEitherOrder() throws {
+        for listFirst in [true, false] {
+            var bench = AXBench()
+            let original = try XCTUnwrap(bench.beginList(7, now: at(-0.1)))
+            if listFirst { bench.missed(7, age: 500, now: start, windowListTimeout: true, request: original) }
+            XCTAssertEqual(bench.missed(7, age: 500, now: at(0.05)), 5)
+            if !listFirst { bench.missed(7, age: 500, now: at(0.1), windowListTimeout: true, request: original) }
+            XCTAssertLessThan(bench.retryDelay(now: at(0.1), waiting: [7]), 0.2)
+            XCTAssertTrue(bench.isBenched(7, now: at(0.2)))
+            XCTAssertEqual(try timeout(&bench, 0.2), 4.85, accuracy: 0.001)
+            XCTAssertTrue(bench.activated(7))
+            XCTAssertTrue(bench.isBenched(7, now: at(1)))
+            XCTAssertEqual(try timeout(&bench, 1), 4.05, accuracy: 0.001)
+            XCTAssertTrue(bench.isBenched(7, now: at(5)))
+            XCTAssertFalse(bench.isBenched(7, now: at(5.06)))
+        }
+    }
+
+    func testActivationFloodWhileSwitchingAndWhileTheProbeIsInFlight() throws {
+        for late in [false, true] {
+            var bench = AXBench(), scans = ScanRequests<Int>()
+            let original = try XCTUnwrap(bench.beginList(7, now: start))
+            bench.missed(7, age: 500, now: start, windowListTimeout: true, request: original)
+            bench.missed(8, age: 500, now: start)
+            var requests = [0], pending: (scan: Int, request: UInt64, end: Int)?
+            var timer = Int((bench.retryDelay(now: start, waiting: [7]) * 1000).rounded())
+            let activation = late ? 1025 : 10, finish = activation + 200
+            for ms in stride(from: 5, to: 5000, by: 5) {
+                let now = at(Double(ms) / 1000)
+                if let probe = pending, ms == probe.end {
+                    bench.missed(7, age: 500, now: now, windowListTimeout: true, request: probe.request)
+                    _ = scans.landed(probe.scan)
+                    pending = nil
+                }
+                if ms >= activation && bench.activated(7) { scans.request(full: false, pids: [7]) }
+                if ms == timer {
+                    scans.request(full: false, pids: Set([Int32(7), 8].filter { bench.canList($0, now: now) }))
+                    timer = -1
+                }
+                if pending != nil {
+                    XCTAssertFalse(bench.answered(7, request: original))
+                    XCTAssertFalse(bench.answered(7), "a stale frame write")
+                    XCTAssertFalse(bench.canList(7, now: now))
+                }
+                let switching = ms >= activation && ms < finish
+                guard let (ticket, ask) = scans.start(onlyIfWaitedOn: switching) else { continue }
+                XCTAssertFalse(ask.full)
+                XCTAssertEqual(ask.pids, [7])
+                let request = try XCTUnwrap(bench.beginList(7, now: now))
+                requests.append(ms)
+                pending = (ticket, request, ms + 250)
+            }
+            XCTAssertEqual(requests, late ? [0, 100, finish] : [0, finish])
+            XCTAssertNil(scans.pending)
+            XCTAssertTrue(bench.isBenched(7, now: at(5)))
+            XCTAssertEqual(try timeout(&bench, 5.5), 30)
+        }
+    }
+
+    func testWakeQuitAndSuccessfulListResetButStaleAnswersDoNot() throws {
+        for wake in [true, false] {
+            var bench = AXBench()
+            _ = try timeout(&bench, 0)
+            XCTAssertTrue(bench.activated(7))
+            let old = try XCTUnwrap(bench.beginList(7, now: at(0.01)))
+            if wake { bench.clear() } else { bench.keep([8]) }
+            XCTAssertFalse(bench.activated(7))
+            let new = try XCTUnwrap(bench.beginList(7, now: at(0.02)))
+            XCTAssertFalse(bench.answered(7, request: old))
+            XCTAssertNil(bench.missed(7, age: 500, now: at(0.03), windowListTimeout: true, request: old))
+            XCTAssertTrue(bench.answered(7, request: new))
+            XCTAssertLessThan(try timeout(&bench, 0.1), 0.2)
+            XCTAssertTrue(bench.activated(7))
+            let retry = try XCTUnwrap(bench.beginList(7, now: at(0.11)))
+            XCTAssertTrue(bench.answered(7, request: retry))
+            XCTAssertFalse(bench.activated(7))
+            XCTAssertLessThan(try timeout(&bench, 0.2), 0.2)
+        }
     }
 
     func testOnlyAWindowListTimeoutArmsTheTargetedRecovery() throws {
@@ -115,7 +165,12 @@ final class AXBenchTests: XCTestCase {
         XCTAssertTrue(activate.contains("if Windows.activated(pid) { retryScan([pid]) }"))
         let timer = try XCTUnwrap(SourceText.block(after: "private func scheduleRetry()", in: code))
         XCTAssertTrue(timer.contains("Windows.retryDelay(waiting: lastScan?.unsure ?? [])"))
+        XCTAssertTrue(timer.contains("waiting.filter(Windows.canList)"))
         XCTAssertTrue(timer.contains("self.retryScan(ready)"))
+        let scan = try XCTUnwrap(SourceText.block(after: "static func all(asking apps:", in: windows))
+        XCTAssertTrue(scan.contains("guard let attempt = AXCall(listing: pid)"))
+        XCTAssertTrue(scan.contains("attempt.markResponsive(pid)"))
+        XCTAssertTrue(scan.contains("attempt.markUnresponsive(pid,"))
         let retry = try XCTUnwrap(SourceText.block(after: "private func retryScan(", in: code))
         XCTAssertTrue(retry.contains("if switching { scans.request(full: false, pids: pids) }"))
         XCTAssertTrue(retry.contains("refresh(full: false, asking: pids, then: nil)"))
