@@ -225,6 +225,7 @@ public struct Concealment: Equatable {
     public var park: [WindowID]
     /// These owners cannot be hidden even temporarily. Move their windows before releasing the screen hold.
     public var direct: Set<Int32>
+    fileprivate let heldDirect: [WindowID: Int32]
 
     /// `alsoShown` are apps coming back for a window not listed yet (one from the saved layout
     /// whose app hasn't answered): they stay shown, and their other windows are parked.
@@ -232,9 +233,10 @@ public struct Concealment: Equatable {
     /// `alsoHidden` are apps with a window held for a workspace not shown (`UnansweredWindows`): hidden like an app
     /// whose windows are all elsewhere, unless they are kept for a window here.
     public init(plan: SwitchPlan, owner: [WindowID: Int32], alsoShown: Set<Int32> = [], neverHidden: Set<Int32> = [],
-                alsoHidden: Set<Int32> = [], direct: Set<Int32> = []) {
+                alsoHidden: Set<Int32> = [], direct: Set<Int32> = [], heldAway: [WindowID: Int32] = [:]) {
         let shown = Set(plan.show.compactMap { owner[$0] }).union(alsoShown)
         self.direct = direct
+        heldDirect = heldAway.filter { direct.contains($0.value) }
         let kept = shown.union(neverHidden).union(direct)
         showApps = shown
         hideApps = Set(plan.hide.compactMap { owner[$0] }).union(alsoHidden).subtracting(kept)
@@ -253,12 +255,13 @@ public struct DirectParking {
     public let generation: Int
     public private(set) var owners: [WindowID: Int32] = [:]
     public private(set) var waking: Set<Int32>
-    private var attempts = 2
+    private var attempts: [Int32: Int] = [:]
 
     public init(_ how: Concealment, generation: Int, waking: Set<Int32> = [], owner: (WindowID) -> Int32?) {
         self.generation = generation
         self.waking = waking.intersection(how.direct)
         guard !how.direct.isEmpty else { return }
+        owners = how.heldDirect
         for id in how.park {
             if let pid = owner(id), how.direct.contains(pid) { owners[id] = pid }
         }
@@ -270,16 +273,28 @@ public struct DirectParking {
         public fileprivate(set) var homes: [WindowID: CGRect] = [:]
         public fileprivate(set) var blocked: Set<Int32> = []
         fileprivate var busy: Set<Int32> = []
+
+        public mutating func deferWake(_ pid: Int32, busy: Bool) {
+            blocked.insert(pid)
+            if busy { self.busy.insert(pid) }
+        }
     }
 
     /// A hidden split owner can wake only once its away windows are actually
     /// parked. "Not on screen" alone says nothing while the whole app is hidden.
     public func inspect(generation: Int, model: Workspaces, screens: [CGRect],
-                        observe: (WindowID) -> Observation?) -> Decision {
+                        held: (WindowID) -> Int32? = { _ in nil }, observe: (WindowID) -> Observation?) -> Decision {
         var result = Decision()
         guard self.generation == generation else { return result }
         for (id, pid) in owners {
-            guard let n = model.workspace(of: id), !model.isShown(n) else { continue }
+            guard let n = model.workspace(of: id) else {
+                if held(id) == pid {
+                    result.busy.insert(pid)
+                    if waking.contains(pid) { result.blocked.insert(pid) }
+                }
+                continue
+            }
+            guard !model.isShown(n) else { continue }
             guard let w = observe(id), w.pid == pid else {
                 if waking.contains(pid) { result.blocked.insert(pid) }
                 continue
@@ -294,18 +309,17 @@ public struct DirectParking {
         return result
     }
 
-    /// Busy apps already have a backoff. A responsive app that ignores the write
-    /// gets a bounded number of further attempts, never an endless move loop.
-    public func next(_ result: Decision, first: Bool) -> DirectParking? {
+    /// Allow each owner two further corrections after its first recheck. A
+    /// successful move still needs a delayed read: Steam can undo it a frame later.
+    public func next(_ result: Decision, first: Bool, moved: Set<Int32> = []) -> DirectParking? {
         var next = self
         next.waking.formIntersection(result.blocked)
-        // A deferred unhide can put the window back, just like an initial one.
-        if !first && waking == next.waking {
-            var keep = result.busy
-            if attempts > 0 {
-                keep.formUnion(result.homes.keys.compactMap { owners[$0] })
-                keep.formUnion(result.blocked)
-                if !keep.subtracting(result.busy).isEmpty { next.attempts -= 1 }
+        if !first {
+            var keep = result.busy.union(waking.subtracting(next.waking))
+            let verify = moved.union(result.blocked).union(result.homes.keys.compactMap { owners[$0] })
+            for pid in verify.subtracting(keep) where attempts[pid, default: 0] < 2 {
+                next.attempts[pid, default: 0] += 1
+                keep.insert(pid)
             }
             next.owners = owners.filter { keep.contains($0.value) }
             next.waking.formIntersection(keep)

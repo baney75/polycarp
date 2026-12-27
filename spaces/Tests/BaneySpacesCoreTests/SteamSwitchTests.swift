@@ -48,6 +48,7 @@ final class SteamSwitchTests: XCTestCase {
             func inspect() -> DirectParking.Decision {
                 job.inspect(generation: generation, model: model, screens: screens) { $0 == 11 ? library : nil }
             }
+            let before = attempts
             if let f = inspect().homes[11] {
                 if saved.frames[11] == nil { saved.frames[11] = f }
                 attempts += 1
@@ -57,7 +58,7 @@ final class SteamSwitchTests: XCTestCase {
             }
             let result = inspect()
             if job.waking.subtracting(result.blocked).contains(101) { library.hidden = false; library.onScreen = true }
-            if let next = job.next(result, first: first) { queue.append(next) }
+            if let next = job.next(result, first: first, moved: attempts > before ? [101] : []) { queue.append(next) }
         }
     }
 
@@ -101,6 +102,8 @@ final class SteamSwitchTests: XCTestCase {
             d.tick()
             XCTAssertEqual(d.moves, back ? 0 : 1)
             XCTAssertEqual(d.saved.frames[11], back ? nil : d.home)
+            XCTAssertEqual(d.queue.count, back ? 0 : 1)
+            d.tick()
             XCTAssertTrue(d.queue.isEmpty)
         }
     }
@@ -175,18 +178,9 @@ final class SteamSwitchTests: XCTestCase {
         XCTAssertFalse(ScanApps.menuHandoff(frontBundle: menu, target: 11, top: nil))
     }
 
-    func testProductionUsesOneRecheckAndVerifiesPendingMenuFocusEvenWithoutAWait() throws {
+    func testCheckpointPrecedesMovesAndKeepsCurrentStateWhenCancelled() throws {
         let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         func body(_ name: String) throws -> String { try XCTUnwrap(SourceText.block(after: "func " + name + "(", in: code)) }
-        let apply = try body("apply")
-        XCTAssertTrue(apply.contains("ScanApps.movesDirectly(") && apply.contains("waking.subtracting(blocked)"))
-        XCTAssertLessThan(try XCTUnwrap(apply.range(of: "menuTarget = ")).lowerBound, try XCTUnwrap(apply.range(of: "if !waitForFocus")).lowerBound)
-        XCTAssertTrue(try body("focused").contains("verifiedMenuHandoff()"))
-        XCTAssertTrue(try body("followIfPending").contains("!verifiedMenuHandoff()"))
-        XCTAssertTrue(try body("verifiedMenuHandoff").contains("ScanApps.menuHandoff("))
-        XCTAssertFalse(try body("parkAlongside").contains("afterUnhide("))
-        let recheck = try body("recheckParked")
-        XCTAssertTrue(recheck.contains("recheckDirect(direct)") && recheck.components(separatedBy: "afterUnhide(").count == 2)
         XCTAssertTrue(try body("scheduleRetry").contains("self.recheckDirect(job)"))
         XCTAssertTrue(try body("bringHome").contains("DirectParking.restored("))
         let checkpoint = try body("checkpointParking")

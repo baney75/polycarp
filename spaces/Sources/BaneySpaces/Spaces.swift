@@ -932,7 +932,9 @@ final class Spaces {
     private func scheduleRetry() {
         // When the first app that didn't answer may be asked again: within a second for one still starting. A timer
         // already set for later (a hung app's) gives way to the sooner one.
-        let trying = waitingDirect?.owners.values.contains(where: Windows.isResponsive) == true
+        let trying = waitingDirect?.owners.contains { id, pid in
+            !heldWindows.contains(id) && Windows.isResponsive(pid)
+        } == true
         let delay = trying ? ParkRecheck.afterUnhide : Windows.retryDelay()
         let due = Date().addingTimeInterval(delay)
         if let r = retry, r.due.timeIntervalSince(due.addingTimeInterval(0.05)) <= 0 { return }
@@ -942,12 +944,17 @@ final class Spaces {
             self.retry = nil
             guard self.active else { return }
             self.watcher.retry()
+            var waiting = (self.lastScan?.unsure ?? []).union(self.leftAway().compactMap { self.windows[$0]?.pid })
             if let job = self.waitingDirect {
                 if self.switching { return self.scheduleRetry() }
                 self.waitingDirect = nil
-                self.recheckDirect(job)
+                if job.generation == self.generation {
+                    for (id, pid) in job.owners where self.heldWindows.contains(id) && self.pendingLayout[id]?.pid == pid {
+                        waiting.insert(pid)
+                    }
+                    self.recheckDirect(job)
+                }
             }
-            let waiting = (self.lastScan?.unsure ?? []).union(self.leftAway().compactMap { self.windows[$0]?.pid })
             guard waiting.contains(where: Windows.isResponsive) else {
                 if !waiting.isEmpty || self.watcher.missing { self.scheduleRetry() }
                 return
@@ -2412,10 +2419,10 @@ final class Spaces {
             .filter { !$0.isTerminated && ScanApps.movesDirectly($0.bundleIdentifier) }.map(\.processIdentifier))
         let parkedApps = parkedPids().union(direct)
         // An app whose window a switch held for a workspace not shown goes out of sight with that workspace.
-        let heldAway = Set(pendingLayout.values.filter { heldWindows.contains($0.window) && !model.isShown($0.workspace) }.map(\.pid))
+        let heldAway = pendingLayout.filter { heldWindows.contains($0.key) && !model.isShown($0.value.workspace) }.mapValues(\.pid)
         let how = Concealment(plan: plan, owner: TilingProbe.switchOwners(windows.mapValues(\.pid), probe: probe?.pids ?? []),
                               alsoShown: waiting, neverHidden: parkedApps,
-                              alsoHidden: heldAway, direct: direct)
+                              alsoHidden: Set(heldAway.values), direct: direct, heldAway: heldAway)
         // One tiling keeps in the corner stays there.
         for id in plan.show where stowed[id] != nil { saved.frames[id] = nil }
         let home = plan.show.compactMap { id -> (Window, CGRect)? in
@@ -2774,7 +2781,10 @@ final class Spaces {
     private func inspectDirect(_ job: DirectParking, screens: [CGRect],
                                places: [WindowID: WindowMoves.Place]? = nil) -> DirectParking.Decision {
         let seen = places ?? WindowMoves.places(of: Set(job.owners.keys))
-        return job.inspect(generation: generation, model: model, screens: screens) { id in
+        return job.inspect(generation: generation, model: model, screens: screens, held: { id in
+            guard heldWindows.contains(id), let entry = pendingLayout[id], !model.isShown(entry.workspace) else { return nil }
+            return entry.pid
+        }) { id in
             guard let w = windows[id], let app = NSRunningApplication(processIdentifier: w.pid) else { return nil }
             return (w.pid, seen[id]?.bounds, seen[id]?.onScreen == true, app.isHidden,
                     isMinimized(id) || minimizedJustNow(id), Windows.isResponsive(w.pid))
@@ -2806,21 +2816,38 @@ final class Spaces {
     private func recheckDirect(_ job: DirectParking) {
         guard job.generation == generation, active else { return }
         let screens = Windows.screens()
-        var moved = false
+        var moved = Set<pid_t>()
         parkDirect(job, screens: screens, move: { ready in
             if !ready.isEmpty {
                 WindowMoves.move(ready, to: Geometry.hidingSpot(screens: screens))
-                moved = true
+                moved = Set(ready.map(\.pid))
             }
         }) { [self] result in
             guard job.generation == generation, active else { return }
+            var checked = result
+            var changed = !moved.isEmpty
             let waking = job.waking.subtracting(result.blocked)
-            for pid in waking where model.visibleWindows.contains(where: { windows[$0]?.pid == pid }) {
+            for pid in waking {
+                // The initial home pass could not reach this hidden owner. Check
+                // every destination again before exposing any of its windows.
+                let shown = model.visibleWindows.compactMap { windows[$0] }.filter { $0.pid == pid }
+                guard !shown.isEmpty else { continue }
+                for w in shown where !isMinimized(w.id) && !minimizedJustNow(w.id) {
+                    guard let frame = saved.frames[w.id] else { continue }
+                    guard Windows.isResponsive(pid), restore(w, to: frame, screens: screens) else {
+                        checked.deferWake(pid, busy: !Windows.isResponsive(pid))
+                        break
+                    }
+                    saved.frames[w.id] = nil
+                    changed = true
+                }
+                guard !checked.blocked.contains(pid) else { continue }
                 if let app = NSRunningApplication(processIdentifier: pid), app.isHidden { app.unhide() }
                 saved.hiddenApps.remove(pid)
+                changed = true
             }
-            if moved || !waking.isEmpty { persist() }
-            waitingDirect = job.next(result, first: false)
+            if changed { persist() }
+            waitingDirect = job.next(checked, first: false, moved: moved)
             if waitingDirect != nil { scheduleRetry() }
         }
     }
@@ -2855,8 +2882,16 @@ final class Spaces {
         }
         guard !job.owners.isEmpty else { move([]); return then([]) }
         parkDirect(job, screens: screens, places: places, move: move) { [self] result in
-            if active, generation == job.generation { directAfterUnhide = job.next(result, first: true) }
-            then(result.blocked)
+            guard active, generation == job.generation else { return then(result.blocked) }
+            var checked = result
+            if !job.waking.isEmpty {
+                for id in model.visibleWindows where saved.frames[id] != nil {
+                    guard let w = windows[id], job.waking.contains(w.pid), !isMinimized(id), !minimizedJustNow(id) else { continue }
+                    checked.deferWake(w.pid, busy: !Windows.isResponsive(w.pid))
+                }
+            }
+            directAfterUnhide = job.next(checked, first: true)
+            then(checked.blocked)
         }
     }
 
