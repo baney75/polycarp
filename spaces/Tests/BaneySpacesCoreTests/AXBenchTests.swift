@@ -157,6 +157,31 @@ final class AXBenchTests: XCTestCase {
         }
     }
 
+    func testRefusedProbeRetiresTimeoutAndDeferredActivation() throws {
+        for before in [true, false] {
+            var bench = AXBench()
+            _ = try timeout(&bench, 0)
+            let retry = try XCTUnwrap(bench.beginList(7, now: at(0.1)))
+            if before { XCTAssertFalse(bench.activated(7)) }
+            XCTAssertEqual(bench.missed(7, age: 500, now: at(0.2), windowListTimeout: false, request: retry), 5)
+            XCTAssertFalse(bench.activated(7))
+            XCTAssertNil(bench.beginList(7, now: at(0.21)))
+            XCTAssertNil(bench.beginList(7, now: at(5.19)))
+            XCTAssertNotNil(bench.beginList(7, now: at(5.21)))
+        }
+    }
+
+    func testUntrackedFocusLookupCannotSpinAfterAnUnticketedTimeout() throws {
+        var bench = AXBench()
+        XCTAssertNotNil(bench.missed(7, age: 500, now: start, windowListTimeout: true))
+        XCTAssertFalse(bench.isBenched(7, now: at(0.15)))
+        XCTAssertEqual(bench.missed(7, age: 500, now: at(0.2), windowListTimeout: true), 5)
+        XCTAssertTrue(bench.isBenched(7, now: at(0.3)))
+        let retry = try XCTUnwrap(bench.beginList(7, now: at(0.3)))
+        XCTAssertTrue(bench.answered(7, request: retry))
+        XCTAssertFalse(bench.isBenched(7, now: at(0.4)))
+    }
+
     func testActivationsCannotResetARefusedListOrOtherOrdinaryErrors() throws {
         var bench = AXBench()
         for (start, delay) in [(0.0, 5.0), (5.0, 30.0), (35.0, 120.0)] {

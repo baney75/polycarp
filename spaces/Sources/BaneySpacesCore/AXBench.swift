@@ -51,6 +51,7 @@ public struct AXBench: Equatable, Sendable {
     private struct ListMiss: Equatable, Sendable {
         var due: Date?
         var activated = false
+        var fromLookup = false
     }
     private var lists: [Int32: ListMiss] = [:]
     private var inFlight: [Int32: UInt64] = [:]
@@ -102,11 +103,19 @@ public struct AXBench: Equatable, Sendable {
         if let request {
             guard inFlight[pid] == request else { return nil }
             inFlight[pid] = nil
+            // A definite refusal ends the timeout episode, including an activation
+            // queued while this request was still in flight.
+            if !windowListTimeout { lists[pid] = nil }
         }
         if windowListTimeout {
             if lists[pid] == nil {
-                lists[pid] = ListMiss(due: now.addingTimeInterval(UnplacedWindows.firstRetry))
+                lists[pid] = ListMiss(due: now.addingTimeInterval(UnplacedWindows.firstRetry), fromLookup: request == nil)
                 return UnplacedWindows.firstRetry
+            }
+            // A focus lookup may be the only caller. Back off further lookups
+            // without consuming the targeted retry reserved for a ticketed list.
+            if request == nil, let state = lists[pid], state.fromLookup, let due = state.due, due.timeIntervalSince(now) <= 0 {
+                return backOff(pid, age: age, now: now, listOnly: true)
             }
             // A first timeout from another read can have armed a prompt retry
             // during this scan. An activation during a probe still counts its failure.
