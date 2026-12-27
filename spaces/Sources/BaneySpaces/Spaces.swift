@@ -18,7 +18,9 @@ final class Spaces {
     private func updateGate() { Window.gate.set(shut: switching && !parking) }
     /// Last WindowServer snapshot captured by `refresh`, reused by `fullScreen(among:)` and `scanStart`.
     private var lastSnapshot: Windows.Snapshot?
-    private var startupRetry: DispatchWorkItem?
+    // Absence of a scheduled retry does not imply a layout was restored.
+    private enum Acquisition { case suspended, reading, waiting(DispatchWorkItem, remaining: Int), exhausted, ready }
+    private var acquisition = Acquisition.suspended
     private var reusableSnapshot: (snap: Windows.Snapshot, pids: Set<pid_t>)?
     /// Windows that sent `kAXUIElementDestroyed`; pruned with `snap.alive` so closed Ghostty/Music windows kept by the
     /// window server never enter `dormant` and block R-TS8 close-fill as false hidden tabs.
@@ -215,18 +217,33 @@ final class Spaces {
     /// any other window that is mostly off screen (another window manager's leftovers, an
     /// unplugged display) is centered.
     func start() {
-        if startupRetry == nil { saved.hiddenApps.forEach(startup.unhide) }
-        startupRetry?.cancel()
+        let retries: Int
+        switch acquisition {
+        case let .waiting(work, remaining):
+            work.cancel()
+            retries = remaining
+        case .suspended:
+            saved.hiddenApps.forEach(startup.unhide)
+            retries = 3
+        case .exhausted:
+            retries = 3
+        case .reading, .ready:
+            return
+        }
+        acquisition = .reading
         active = true
-        // A missing WindowServer response at login must not replace a saved layout with an empty one.
         guard refreshNow() else {
             active = false
+            guard retries > 0 else {
+                acquisition = .exhausted
+                Trace.log("startup: WindowServer unavailable, keeping saved layout until wake or restart")
+                return
+            }
             let retry = DispatchWorkItem { [weak self] in self?.start() }
-            startupRetry = retry
+            acquisition = .waiting(retry, remaining: retries - 1)
             startup.retry(retry)
             return
         }
-        startupRetry = nil
         let screens = Windows.screens()
         var unreached: [WindowID: CGRect] = [:]
         let server = Windows.serverWindows()
@@ -257,6 +274,7 @@ final class Spaces {
             pendingLayout = Dictionary(uniqueKeysWithValues: layout.entries
                 .filter { model.workspace(of: $0.window) == nil && server[$0.window]?.pid == $0.pid }.map { ($0.window, $0) })
         }
+        acquisition = .ready
         persist()
         startup.resume(self)
     }
@@ -264,8 +282,8 @@ final class Spaces {
     /// Puts every window back and stops managing them, for when macOS withdraws permission.
     /// `start()` picks up again.
     func suspend() {
-        startupRetry?.cancel()
-        startupRetry = nil
+        if case .waiting(let work, _) = acquisition { work.cancel() }
+        defer { acquisition = .suspended }
         guard active else { return }
         restoreAll()
         active = false
@@ -1938,7 +1956,8 @@ final class Spaces {
     /// Puts every hidden window back on screen. Runs on quit, so BaneySpaces never strands a
     /// window. A window it can't reach right now keeps its saved frame for the next launch.
     func restoreAll() {
-        if let startupRetry { startupRetry.cancel(); return }
+        if case .waiting(let work, _) = acquisition { work.cancel() }
+        guard case .ready = acquisition else { return }
         // Quitting or losing permission: every parked window must be reached before Polycarp lets go.
         _ = refreshNow()
         let screens = Windows.screens()
@@ -1960,6 +1979,7 @@ final class Spaces {
     func didWake() {
         Windows.clearBench()
         RunningApps.invalidate()
+        if case .exhausted = acquisition { start(); return }
         Trace.log("wake: every app asked again; workspace \(model.current) applied again")
         guard active else { return }
         if !switching { refresh(full: true) }
@@ -3075,12 +3095,23 @@ final class Spaces {
 
     /// A window goes to the workspace display `d` shows. `placing` also moves it there, which a tiled workspace does itself.
     func send(_ id: WindowID, to d: DisplayKey, placing: Bool) -> Bool {
-        guard active, !switching, let w = windows[id], let n = model.shown[d], model.moved(id, to: d) else { return false }
-        if placing, let f = WindowMoves.bounds(of: [id])?[id] {
-            w.place(onDisplayOf(n, f), currentSize: f.size)
+        guard active, !switching, let w = windows[id] else { return false }
+        return send(id, to: d, placing: placing, appName: w.appName, frame: { WindowMoves.bounds(of: [id])?[id] }) {
+            w.place($0, currentSize: $1)
+        }
+    }
+
+    /// A failed geometry read must leave both physical placement and workspace ownership unchanged.
+    func send(_ id: WindowID, to d: DisplayKey, placing: Bool, appName: String, frame: () -> CGRect?,
+              place: (CGRect, CGSize) -> Void) -> Bool {
+        guard let n = model.shown[d] else { return false }
+        let bounds = placing ? frame() : nil
+        guard !placing || bounds != nil, model.moved(id, to: d) else { return false }
+        if let f = bounds {
+            place(onDisplayOf(n, f), f.size)
             seenOn[id] = d
         }
-        Trace.log("window \(id) of \(w.appName) sent to the display showing \(n)")
+        Trace.log("window \(id) of \(appName) sent to the display showing \(n)")
         persist()
         onChange?()
         return true
@@ -3158,7 +3189,7 @@ final class Spaces {
     /// Saves the parked-window record and state.json. The snapshot is taken here; the disk
     /// writes happen off the main thread so they never delay a switch.
     func persist() {
-        guard startupRetry == nil else { return }
+        guard case .ready = acquisition else { return }
         let frames = recoverySnapshot
         // state.json is for scripts and checks: the current workspace and where each window lives.
         let state: [String: Any] = [

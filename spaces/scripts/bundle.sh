@@ -41,11 +41,31 @@ fi
 # Only the arm64 release needs Blood. SwiftPM also supports an offline Swift-only build.
 READER="$APP/Contents/Frameworks/libPolycarpBlood.dylib"
 if [ "${BANEYSPACES_ARM64_ONLY:-}" = 1 ] && [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
-  BLOOD_IDENT="$IDENT" scripts/build-blood.sh
+  # A successful builder must supply this invocation's complete output, even on a warm checkout.
+  stage=$(mktemp -d "$PWD/build/reader.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  BLOOD_IDENT="$IDENT" scripts/build-blood.sh --stage "$stage"
+  files=(libPolycarpBlood.dylib PolycarpBlood.h LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt)
+  for file in "${files[@]}"; do
+    [ -f "$stage/$file" ] && [ -s "$stage/$file" ] && [ ! -L "$stage/$file" ] || {
+      echo "bundle: missing or invalid Blood output: $file" >&2; exit 1
+    }
+  done
+  mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses/Blood" blood/lib
+  cp "$stage/libPolycarpBlood.dylib" "$READER"
+  cp "$stage/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$APP/Contents/Resources/licenses/Blood/"
+  pin=$(sed -n 's/^#define POLYCARP_BLOOD_CDHASH "\([0-9a-f]*\)"$/\1/p' "$stage/PolycarpBlood.h")
+  [[ "$pin" =~ ^[0-9a-f]{40}$ ]] && [ "$(lipo -archs "$READER")" = arm64 ] || {
+    echo "bundle: invalid Blood pin or architecture" >&2; exit 1
+  }
+  codesign --verify --strict -R="identifier \"$BUNDLE_ID.blood\" and cdhash H\"$pin\"" "$READER"
+  exports=$(nm -gU "$READER")
+  for symbol in polycarp_windows blood_last_trap_code; do
+    grep -Eq " T _${symbol}$" <<< "$exports" || { echo "bundle: missing Blood export: $symbol" >&2; exit 1; }
+  done
+  # SwiftPM imports the generated header from blood/lib through the module map.
+  for file in "${files[@]}"; do mv -f "$stage/$file" blood/lib/; done
   export POLYCARP_BLOOD=1
-  mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses/Blood"
-  cp blood/lib/libPolycarpBlood.dylib "$READER"
-  cp blood/lib/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$APP/Contents/Resources/licenses/Blood/"
 else
   export POLYCARP_BLOOD=0
 fi
@@ -56,6 +76,11 @@ swift build -c release "${ARCHS[@]}"
 BIN=$(swift build -c release "${ARCHS[@]}" --show-bin-path)/BaneySpaces
 scripts/check-date-imports.sh "$BIN" "$(dirname "$BIN")/baneyspaces-cli"
 cp "$BIN" "$APP/Contents/MacOS/$EXECUTABLE"
+if [ "$POLYCARP_BLOOD" = 1 ]; then
+  LC_ALL=C grep -aFq "$pin" "$APP/Contents/MacOS/$EXECUTABLE" || {
+    echo "bundle: app does not contain the staged Blood pin" >&2; exit 1
+  }
+fi
 # The session engine's command, polycarp-spaces (baneyspaces and ghostdeck are links to it, made at install).
 # It lives in Resources, not MacOS, so it is never mistaken for the app's own executable.
 cp "$(dirname "$BIN")/baneyspaces-cli" "$APP/Contents/Resources/bin/$CLI_NAME"

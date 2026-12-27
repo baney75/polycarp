@@ -2,7 +2,12 @@
 # Build the Apple silicon window reader. --check also exercises the app's loader without a desktop.
 # --live adds paired WindowServer measurements on a logged-in Mac. Nothing is installed.
 set -euo pipefail
-case "${1:-}" in ""|--check|--live) ;; *) echo "usage: $0 [--check|--live]" >&2; exit 2 ;; esac
+output=blood/lib
+case "${1:-}" in
+  ""|--check|--live) ;;
+  --stage) output=${2:?missing staging directory}; set -- ;;
+  *) echo "usage: $0 [--check|--live|--stage DIR]" >&2; exit 2 ;;
+esac
 [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || {
   echo "Blood needs Apple silicon and macOS 15 or later" >&2; exit 1
 }
@@ -84,5 +89,5 @@ PYCODE
   cp "$tmp/lib/$lib" "$reader"
   "$testbin" "$1"
 fi
-mkdir -p blood/lib
-cp "$tmp/lib/"* blood/lib/
+mkdir -p "$output"
+cp "$tmp/lib/"* "$output/"

@@ -124,6 +124,62 @@ final class FailedWindowReadTests: XCTestCase {
         XCTAssertEqual(WindowMoves.bounds(of: []) { _ in XCTFail("no request needed"); return nil }, [:])
     }
 
+    func testDisplayTransferCommitsOnlyAfterRequiredRead() {
+        var writes = 0, changes = 0, reads = 0, placements = 0
+        let hooks = Spaces.Startup(layout: { nil }, resume: { _ in })
+        let spaces = Spaces(saved: SavedFrames(), startup: hooks, store: { _, _, _ in writes += 1 }) { _ in
+            WindowRecords.snapshot([] as CFArray, apps: [])
+        }
+        spaces.start()
+        spaces.model.sync(seen: [1], alive: [1])
+        spaces.model.displays(["main", "second"])
+        spaces.onChange = { changes += 1 }
+        func send(_ target: DisplayKey, placing: Bool, frame: CGRect?) -> Bool {
+            spaces.send(1, to: target, placing: placing, appName: "Fixture", frame: { reads += 1; return frame }) { _, _ in
+                placements += 1
+            }
+        }
+        XCTAssertFalse(send("second", placing: true, frame: nil))
+        XCTAssertEqual(spaces.model.workspace(of: 1), 1)
+        XCTAssertEqual([reads, placements, writes, changes], [1, 0, 1, 0])
+        XCTAssertTrue(send("second", placing: true, frame: CGRect(x: 1, y: 2, width: 400, height: 300)))
+        XCTAssertEqual(spaces.model.workspace(of: 1), 2)
+        XCTAssertTrue(send("main", placing: false, frame: nil))
+        XCTAssertEqual(spaces.model.workspace(of: 1), 1)
+        XCTAssertEqual([reads, placements, writes, changes], [2, 1, 3, 2])
+    }
+
+    func testPermanentOutageStopsRetryingUntilWake() throws {
+        var saved = SavedFrames()
+        saved.hiddenApps = [42]
+        saved.frames[1] = CGRect(x: 3, y: 5, width: 100, height: 90)
+        var queue = [DispatchWorkItem](), reads = 0, writes = 0, unhides = 0, resumes = 0
+        var available = false
+        let hooks = Spaces.Startup(unhide: { _ in unhides += 1 }, retry: { queue.append($0) },
+                                   layout: { nil }, resume: { _ in resumes += 1 })
+        let spaces = Spaces(saved: saved, startup: hooks, store: { _, _, _ in writes += 1 }) { _ in
+            reads += 1
+            return WindowRecords.snapshot(available ? [] as CFArray : nil, apps: [])
+        }
+        spaces.start()
+        for _ in 0..<3 { try XCTUnwrap(queue.popLast()).perform() }
+        XCTAssertEqual(reads, 4)
+        XCTAssertTrue(queue.isEmpty)
+        XCTAssertFalse(spaces.active)
+        spaces.persist()
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(unhides, 1)
+        XCTAssertEqual(spaces.saved, saved)
+        available = true
+        spaces.didWake()
+        XCTAssertTrue(spaces.active)
+        XCTAssertEqual(reads, 5)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(resumes, 1)
+        XCTAssertEqual(unhides, 1)
+        XCTAssertTrue(queue.isEmpty)
+    }
+
     func testStartupRecoversOnceAndNeverPersistsTheOutage() throws {
         var saved = SavedFrames()
         saved.hiddenApps = [42]
@@ -163,6 +219,10 @@ final class FailedWindowReadTests: XCTestCase {
         let cancelled = try XCTUnwrap(retries.popLast())
         XCTAssertTrue(cancelled.isCancelled)
         cancelled.perform()
+        suspended.persist()
+        suspended.restoreAll()
+        suspended.didWake()
+        XCTAssertTrue(retries.isEmpty)
         XCTAssertEqual(reads, 4)
         XCTAssertEqual(suspended.saved, saved)
         XCTAssertFalse(suspended.active)
