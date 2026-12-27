@@ -84,6 +84,8 @@ public enum TemporaryPanel {
         private var phase = Phase.idle
         private var foremost: Element?
         private var closedAt: Double?
+        // A tap consumes focus attribution, but must not cancel pending positioning.
+        private var consumedPass: Int?
 
         public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
         public var holding: Bool { !placements.isEmpty }
@@ -135,7 +137,7 @@ public enum TemporaryPanel {
             func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
             func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
             retired.removeAll { old in
-                old.pass != lookup.pass && !unknown(old.element) && !known(old.element)
+                old.pass != lookup.pass && !shown(old.element) && !unknown(old.element) && !known(old.element)
             }
             func removed(_ e: Element) -> Bool { retired.contains { same($0.element, e) } }
             // Existing windows at startup never sent a creation note. After a
@@ -157,7 +159,7 @@ public enum TemporaryPanel {
             guard let front = visible.first else { return nil }
             // Stacking alone cannot tell a nonactivating toast from a focus choice.
             let confirmed = focused.flatMap { shown($0) && !removed($0) ? $0 : nil }
-            if let confirmed {
+            if let confirmed, lookup.pass != consumedPass {
                 // A visible focus choice ends the previous close fallback, even for
                 // an incomplete or dismissed window. Preserve an existing editor.
                 foremost = placements.first { same($0.element, confirmed) }?.element
@@ -242,7 +244,7 @@ public enum TemporaryPanel {
             guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else { return nil }
             pending.removeAll { same($0, element) }
             phase = .presented
-            if foremost {
+            if foremost, lookup.pass != consumedPass {
                 self.foremost = element
                 closedAt = nil
             }
@@ -254,6 +256,7 @@ public enum TemporaryPanel {
 
         /// Consume a stale accessory activation only on the first tap following this editor.
         public func switchFrom(front: WindowID?, ownerActive: Bool, underneath: WindowID?, at time: Double) -> WindowID? {
+            consumedPass = gate.pass
             defer { forgetFront() }
             let recent = closedAt.map { time >= $0 && time - $0 < WindowSwitchOrder.landing } ?? false
             return front ?? (ownerActive && ((holding && foremost != nil) || recent) ? underneath : nil)

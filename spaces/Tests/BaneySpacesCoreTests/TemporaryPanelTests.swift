@@ -141,8 +141,9 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertEqual(tap(8.01), 2, "A toast never took focus")
         XCTAssertEqual(tap(8.02), 1, "Consumed")
         try close(at: 9)
+        // Settings is a different AX element from the toast destroyed above.
         let note = try XCTUnwrap(session.focusChanged())
-        XCTAssertNil(session.observed(visible: [12], editors: [], for: note, focused: 12, at: 9.005))
+        XCTAssertNil(session.observed(visible: [13], editors: [], for: note, focused: 13, at: 9.005))
         XCTAssertEqual(tap(9.01), 1, "Settings actually took focus")
     }
 
@@ -528,6 +529,38 @@ final class TemporaryPanelTests: XCTestCase {
             let note = try XCTUnwrap(session.focusChanged())
             XCTAssertNil(session.observed(visible: [12], editors: [], for: note, focused: competing ? 12 : nil, at: 1.005))
             XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), competing ? nil : 1)
+        }
+    }
+
+    func testTapBeforeDelayedSnapshotCannotRearmTheSameClose() throws {
+        for focus: Int? in [nil, 77] {
+            let s = Session(same: ==)
+            let original = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+            let pending = try XCTUnwrap(s.focusChanged())
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1), 1)
+            let late = try XCTUnwrap(s.observed(visible: [77], editors: [77], for: pending, focused: focus))
+            XCTAssertTrue(late[0].placement === original)
+            XCTAssertTrue(s.removed(77, closed: true, at: 1.01))
+            XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+            s.opened(78)
+            let next = try XCTUnwrap(s.begin())
+            XCTAssertNotNil(s.observed(visible: [78], editors: [78], for: next))
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.03), 1)
+        }
+    }
+
+    func testDestroyedToastCannotClaimFocusInLaterCompleteSnapshots() throws {
+        for reopen in [false, true] {
+            let s = Session(same: ==)
+            XCTAssertNotNil(s.accept(77, foremost: true, for: try XCTUnwrap(s.begin())))
+            s.removed(77, closed: true, at: 1)
+            s.opened(12)
+            s.removed(12, closed: true, at: 1.001)
+            if reopen { s.opened(12) }
+            let late = try XCTUnwrap(s.focusChanged())
+            XCTAssertNil(s.observed(visible: [12], editors: [], for: late, focused: 12, at: 1.002))
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), reopen ? nil : 1)
+            XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
         }
     }
 
