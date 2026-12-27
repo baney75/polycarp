@@ -74,6 +74,7 @@ public enum TemporaryPanel {
         private let gate = WriteGate()
         private var placements: [(element: Element, placement: Placement)] = []
         private var pending: [Element] = []
+        private var watched: [Element] = []
         // A stale owner snapshot may still list a window after its removal.
         private var retired: [(element: Element, pass: Int)] = []
         private enum Discovery { case startup, retired, dismissed }
@@ -86,6 +87,7 @@ public enum TemporaryPanel {
 
         public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
         public var holding: Bool { !placements.isEmpty }
+        public func watches(_ element: Element) -> Bool { watched.contains { same($0, element) } }
 
         public func clear(restart: Bool = false) {
             gate.cut()
@@ -93,6 +95,7 @@ public enum TemporaryPanel {
             phase = .idle
             placements.removeAll()
             pending.removeAll()
+            watched.removeAll()
             retired.removeAll()
             forgetFront()
         }
@@ -150,6 +153,7 @@ public enum TemporaryPanel {
                 return true
             }
             pending.removeAll { shown($0) && !unknown($0) && !known($0) }
+            watched.removeAll()
             guard let front = visible.first else { return nil }
             // Stacking alone cannot tell a nonactivating toast from a focus choice.
             let confirmed = focused.flatMap { shown($0) && !removed($0) ? $0 : nil }
@@ -164,24 +168,33 @@ public enum TemporaryPanel {
                 guard let placement = accept(element, foremost: foremost, for: lookup) else { return nil }
                 return (index, placement)
             }
+            // Watch the editors and owner surfaces above them. A nonactivating
+            // toast can uncover an ordinary tile without changing focus.
+            if let last = visible.lastIndex(where: { e in placements.contains { same($0.element, e) } }) {
+                watched = visible[...last].filter { !removed($0) }
+            }
             return accepted.isEmpty ? nil : accepted
         }
 
-        /// An overlapping editor can uncover a tile without a focus notification.
-        /// A lookup already in progress will check the live stack before raising.
-        public func refreshAfterRemoval(_ element: Element, closed: Bool, at time: Double) -> Inspection? {
-            guard removed(element, closed: closed, at: time), holding, phase != .inspecting else { return nil }
-            return begin()
+        /// A queued presentation will read the live stack. Otherwise recheck
+        /// behind any active writes without invalidating the surviving editors.
+        public func refreshAfterRemoval(_ element: Element, closed: Bool, at time: Double,
+                                        presentationQueued: Bool = false) -> Inspection? {
+            guard removed(element, closed: closed, at: time), holding,
+                  phase != .inspecting, !presentationQueued else { return nil }
+            phase = .inspecting
+            return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
         }
 
         /// Keep a replacement's discovery alive when its predecessor closes.
         @discardableResult
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
-            let wasHeld = placements.contains { same($0.element, element) }
+            let affected = watches(element) || placements.contains { same($0.element, element) }
             let wasPending = pending.contains { same($0, element) }
             let wasFront = foremost.map { same($0, element) } == true
             // Startup can capture a window that has never sent a creation notification.
-            guard phase == .inspecting || wasHeld || wasPending || wasFront else { return false }
+            guard phase == .inspecting || affected || wasPending || wasFront else { return false }
+            watched.removeAll { same($0, element) }
             if wasFront {
                 closedAt = closed ? time : nil
                 foremost = nil
@@ -200,7 +213,7 @@ public enum TemporaryPanel {
                 phase = .idle
                 if discovery == .startup { discovery = .retired }
             }
-            return wasHeld
+            return affected
         }
 
         public struct Inspection {

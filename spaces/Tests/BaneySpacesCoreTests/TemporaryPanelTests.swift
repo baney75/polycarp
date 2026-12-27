@@ -202,6 +202,55 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertFalse(next[1].placement.valid)
     }
 
+    func testObservedToastRemovalRefreshesTheBlockedEditorOnlyOnce() throws {
+        for closed in [true, false] {
+            let s = Session(same: ==)
+            let first = try XCTUnwrap(s.observed(visible: [12, 77, 13], editors: [77], for: try XCTUnwrap(s.begin())))
+            first[0].placement.centerOnce { true }
+            XCTAssertTrue(s.watches(12) && s.watches(77))
+            XCTAssertFalse(s.watches(13), "the trailing surface cannot cover the editor")
+            XCTAssertNil(s.refreshAfterRemoval(13, closed: closed, at: 1))
+            let refresh = try XCTUnwrap(s.refreshAfterRemoval(12, closed: closed, at: 1.01))
+            XCTAssertFalse(s.watches(12))
+            XCTAssertNil(s.refreshAfterRemoval(12, closed: closed, at: 1.02))
+            let next = try XCTUnwrap(s.observed(visible: [77], editors: [77], for: refresh))
+            XCTAssertTrue(next[0].placement === first[0].placement)
+            next[0].placement.centerOnce { XCTFail("uncovering never recenters a drag"); return true }
+            s.clear()
+            XCTAssertNil(s.refreshAfterRemoval(12, closed: true, at: 2))
+            XCTAssertFalse(refresh.valid)
+        }
+    }
+
+    func testQueuedPresentationAbsorbsRemovalAndStillHonorsWorkspaceClear() throws {
+        let s = Session(same: ==)
+        let accepted = try XCTUnwrap(s.begin())
+        let pair = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: accepted))
+        XCTAssertNil(s.refreshAfterRemoval(77, closed: true, at: 1, presentationQueued: true))
+        XCTAssertFalse(pair[0].placement.valid)
+        XCTAssertTrue(accepted.valid && pair[1].placement.valid)
+        s.clear()
+        XCTAssertFalse(s.watches(78))
+        XCTAssertFalse(accepted.valid)
+        XCTAssertNil(s.focusChanged())
+    }
+
+    func testRemovalRefreshTimeoutKeepsTheAcceptedReplacementUntilSuperseded() throws {
+        for close in [true, false] {
+            let s = Session(same: ==)
+            let accepted = try XCTUnwrap(s.begin())
+            let pair = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: accepted))
+            let refresh = try XCTUnwrap(s.refreshAfterRemoval(77, closed: close, at: 1))
+            XCTAssertFalse(pair[0].placement.valid)
+            XCTAssertTrue(accepted.valid && pair[1].placement.valid)
+            XCTAssertNil(s.observed(visible: nil, editors: [], for: refresh))
+            XCTAssertTrue(accepted.valid && pair[1].placement.valid)
+            if close { s.clear() } else { XCTAssertNotNil(s.focusChanged()) }
+            XCTAssertFalse(accepted.valid)
+            XCTAssertFalse(refresh.valid)
+        }
+    }
+
     func testRemovingAnOverlappingEditorRefreshesOnlyTheSurvivor() throws {
         for closed in [true, false] {
             let s = Session(same: ==)

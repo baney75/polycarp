@@ -6,6 +6,7 @@ import BaneySpacesCore
 final class TemporaryPanels {
     private let session = TemporaryPanel.Session<AXUIElement>(same: { CFEqual($0, $1) })
     private let queue = DispatchQueue(label: "polycarp.capture", qos: .userInitiated)
+    private var queuedPresentation: WriteGate?
     private var launch: NSObjectProtocol?
     private var app: NSRunningApplication?
     private var unhide: NSObjectProtocol?
@@ -20,7 +21,8 @@ final class TemporaryPanels {
             inspect()
         case .destroyed, .minimized:
             let now = ProcessInfo.processInfo.systemUptime
-            if let lookup = session.refreshAfterRemoval(element, closed: note == .destroyed, at: now) {
+            let queued = queuedPresentation?.open(0) == true
+            if let lookup = session.refreshAfterRemoval(element, closed: note == .destroyed, at: now, presentationQueued: queued) {
                 inspect(lookup)
             } else if !session.holding { watcher.watchWindows([]) }
         }
@@ -108,12 +110,16 @@ final class TemporaryPanels {
             DispatchQueue.main.async { [weak self] in
                 guard let self, lookup.valid else { return }
                 let editors = snapshot?.editors ?? []
-                let presentations = session.observed(visible: snapshot?.visible, editors: editors.map(\.element),
+                let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
                                                      for: lookup, unresolved: snapshot?.unresolved ?? [], focused: snapshot?.focused)
-                guard snapshot != nil else { return }
-                watcher.watchWindows(editors.map { (pid, $0.id, $0.element) })
+                guard let snapshot else { return }
+                let watched = snapshot.visible.filter { self.session.watches($0.element) }
+                watcher.watchWindows(watched.map { (pid, $0.id, $0.element) })
                 guard let presentations else { return }
+                let queued = WriteGate()
+                queuedPresentation = queued
                 queue.async {
+                    queued.cut()
                     for (index, placement) in presentations {
                         Self.present(editors[index], areas: areas, placement: placement, managed: managed,
                                      valid: { lookup.valid && placement.valid })
@@ -164,7 +170,7 @@ final class TemporaryPanels {
 
     /// nil means the observation did not finish. An empty, successful list is different.
     private struct Snapshot {
-        var visible: [AXUIElement] = []
+        var visible: [Window] = []
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
         var focused: AXUIElement?
@@ -185,7 +191,8 @@ final class TemporaryPanels {
         }
         for id in WindowStack(sample) {
             guard let element = byID[id] else { continue }
-            result.visible.append(element)
+            let window = Window(id: id, element: element, pid: pid, appName: "Yapshot")
+            result.visible.append(window)
             func text(_ attribute: String) -> String? {
                 TemporaryPanel.identifyingText(element.string(attribute))
             }
@@ -200,7 +207,7 @@ final class TemporaryPanels {
                 result.unresolved.append(element); continue
             }
             if !modal.boolValue, !minimized.boolValue, !element.bool("AXFullScreen") {
-                result.editors.append(Window(id: id, element: element, pid: pid, appName: "Yapshot"))
+                result.editors.append(window)
             }
         }
         // With several surfaces the focused editor can be below a toast or another editor.
