@@ -140,7 +140,7 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertEqual(tap(8.01), 1)
         try close(at: 9)
         let note = try XCTUnwrap(session.focusChanged())
-        XCTAssertNil(session.observed(visible: [12], editors: [], for: note))
+        XCTAssertNil(session.observed(visible: [12], editors: [], for: note, at: 1))
         XCTAssertEqual(tap(9.01), 1, "Settings actually took focus")
     }
 
@@ -150,15 +150,63 @@ final class TemporaryPanelTests: XCTestCase {
             XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
             if focusFirst {
                 let note = try XCTUnwrap(session.focusChanged())
-                XCTAssertNil(session.observed(visible: [], editors: [], for: note))
+                XCTAssertNil(session.observed(visible: [], editors: [], for: note, at: 1))
             }
             session.removed(77, closed: true, at: 1)
             if !focusFirst {
                 let note = try XCTUnwrap(session.focusChanged())
-                XCTAssertNil(session.observed(visible: [], editors: [], for: note))
+                XCTAssertNil(session.observed(visible: [], editors: [], for: note, at: 1))
             }
             XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1)
         }
+    }
+
+    func testClosingOlderEditorDoesNotCancelReplacementPresentation() throws {
+        let session = Session(same: ==)
+        XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+        session.opened(78)
+        let pass = try XCTUnwrap(session.begin())
+        XCTAssertNotNil(session.observed(visible: [78, 77], editors: [78, 77], for: pass))
+        XCTAssertTrue(session.removed(77, closed: true, at: 1))
+        XCTAssertTrue(pass.valid)
+        XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2), 1)
+    }
+
+    func testTapBetweenDisappearanceAndDestructionIsConsumedOnlyOnce() throws {
+        let session = Session(same: ==)
+        XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+        XCTAssertNil(session.observed(visible: [], editors: [], for: try XCTUnwrap(session.focusChanged())))
+        let now = ProcessInfo.processInfo.systemUptime
+        XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: now), 1)
+        session.removed(77, closed: true, at: now + 0.01)
+        XCTAssertNil(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: now + 0.02))
+    }
+
+    func testPartialOwnerListKeepsIndependentPlacementsAndCancelsOnlyTheClosedEditor() throws {
+        let session = Session(same: ==)
+        let first = try XCTUnwrap(session.observed(visible: [77, 78], editors: [77, 78], for: try XCTUnwrap(session.begin())))
+        XCTAssertEqual(first.map(\.index), [0, 1])
+        for item in first { item.placement.centerOnce { true } }
+        let partial = try XCTUnwrap(session.observed(visible: [77, 79], editors: [77, 79],
+                                                     for: try XCTUnwrap(session.begin()), unresolved: [78, 80]))
+        XCTAssertEqual(partial.map(\.index), [0, 1])
+        let pass = try XCTUnwrap(session.begin())
+        let next = try XCTUnwrap(session.observed(visible: [78, 77], editors: [78, 77], for: pass))
+        XCTAssertFalse(partial[1].placement.valid)
+        for item in next { item.placement.centerOnce { XCTFail("A drag must persist on either display"); return true } }
+        session.removed(77, closed: true, at: 1)
+        XCTAssertTrue(pass.valid)
+        XCTAssertTrue(next[0].placement.valid)
+        XCTAssertFalse(next[1].placement.valid)
+    }
+
+    func testAllEditorsHavePlacementsBeforeAnotherFocusNote() throws {
+        let session = Session(same: ==)
+        let pass = try XCTUnwrap(session.begin())
+        XCTAssertNotNil(session.observed(visible: [77, 78], editors: [77, 78], for: pass))
+        XCTAssertTrue(session.removed(78, closed: true, at: 1))
+        XCTAssertTrue(pass.valid)
+        XCTAssertTrue(session.holding)
     }
 
     func testEditorAndToastCanArriveInEitherOrderAfterSwitch() throws {

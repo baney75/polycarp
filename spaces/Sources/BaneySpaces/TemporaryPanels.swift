@@ -106,26 +106,30 @@ final class TemporaryPanels {
             DispatchQueue.main.async { [weak self] in
                 guard let self, lookup.valid else { return }
                 let editors = snapshot?.editors ?? []
-                let presentation = session.observed(visible: snapshot?.visible, editors: editors.map(\.element), for: lookup)
+                let presentations = session.observed(visible: snapshot?.visible, editors: editors.map(\.element),
+                                                     for: lookup, unresolved: snapshot?.unresolved ?? [])
                 guard snapshot != nil else { return }
                 watcher.watchWindows(editors.map { (pid, $0.id, $0.element) })
-                guard let (index, placement) = presentation else { return }
-                let editor = editors[index]
+                guard let presentations else { return }
                 queue.async {
-                    Self.present(editor, areas: areas, placement: placement, managed: managed, valid: { lookup.valid })
+                    for (index, placement) in presentations {
+                        Self.present(editors[index], areas: areas, placement: placement, managed: managed,
+                                     raise: index == 0, valid: { lookup.valid && placement.valid })
+                    }
                 }
             }
         }
     }
 
     private static func present(_ editor: Window, areas: [CGRect], placement: TemporaryPanel.Placement,
-                                managed: [WindowID: Window], valid: () -> Bool) {
+                                managed: [WindowID: Window], raise: Bool, valid: () -> Bool) {
         guard valid() else { return }
         placement.centerOnce {
             guard let frame = editor.frame, let point = TemporaryPanel.center(frame, areas: areas),
                   valid(), stack().contains(editor.id), valid() else { return false }
             return point == frame.origin || editor.element.set(kAXPositionAttribute, point, .cgPoint) == .success
         }
+        guard raise, valid() else { return }
         let before = stack()
         guard valid(), TemporaryPanel.mayRaise(editor.id, stack: before, tile: { id in
             guard valid(), let w = managed[id], w.temporaryForTiling == false else { return nil }
@@ -154,6 +158,7 @@ final class TemporaryPanels {
     private struct Snapshot {
         var visible: [AXUIElement] = []
         var editors: [Window] = []
+        var unresolved: [AXUIElement] = []
     }
 
     private static func snapshot(_ pid: pid_t) -> Snapshot? {
@@ -162,21 +167,25 @@ final class TemporaryPanels {
         guard let list: [AXUIElement] = ax.value(kAXWindowsAttribute),
               let sample = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID),
               let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
+        var result = Snapshot()
         var byID = [WindowID: AXUIElement]()
         for element in list {
             AXUIElementSetMessagingTimeout(element, 0.1)
-            guard let id = element.windowID else { return nil }
+            guard let id = element.windowID else { result.unresolved.append(element); continue }
             byID[id] = element
         }
-        var result = Snapshot()
         for id in WindowStack(sample) {
             guard let element = byID[id] else { continue }
             result.visible.append(element)
-            guard let role = element.string(kAXRoleAttribute), let subrole = element.string(kAXSubroleAttribute) else { return nil }
+            guard let role = element.string(kAXRoleAttribute), let subrole = element.string(kAXSubroleAttribute) else {
+                result.unresolved.append(element); continue
+            }
             if role == kAXWindowRole, subrole == kAXSystemDialogSubrole {
                 guard let title = element.string(kAXTitleAttribute),
                       let modal: NSNumber = element.value(kAXModalAttribute),
-                      let minimized: NSNumber = element.value(kAXMinimizedAttribute) else { return nil }
+                      let minimized: NSNumber = element.value(kAXMinimizedAttribute) else {
+                    result.unresolved.append(element); continue
+                }
                 if TemporaryPanel.isEditor(owner: owner, title: title), !modal.boolValue, !minimized.boolValue,
                    !element.bool("AXFullScreen") {
                     result.editors.append(Window(id: id, element: element, pid: pid, appName: "Yapshot"))

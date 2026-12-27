@@ -43,9 +43,12 @@ public enum TemporaryPanel {
     /// One instance per editor lifetime, used only on the serial presentation queue.
     /// An inspection arriving during a successful write cannot undo the acknowledgement.
     public final class Placement {
+        private let lifetime = WriteGate()
+        public var valid: Bool { lifetime.open(0) }
+        fileprivate func cancel() { lifetime.cut() }
         private var centered = false
         public func centerOnce(_ write: () -> Bool) {
-            if !centered { centered = write() }
+            if valid && !centered { centered = write() }
         }
     }
 
@@ -57,7 +60,7 @@ public enum TemporaryPanel {
         private var placements: [(element: Element, placement: Placement)] = []
         private var pending: [Element] = []
         private var blocked = false
-        private var presenting: Int?
+        private var presentedPass: Int?
         private var foremost: Element?
         private var closedAt: Double?
 
@@ -90,20 +93,36 @@ public enum TemporaryPanel {
             if !pending.contains(where: { same($0, element) }) { pending.append(element) }
         }
 
-        /// nil is an inconclusive read. A complete observation can retire missing editors
-        /// and rule out unrelated creations without forgetting another editor's placement.
-        public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection) -> (Int, Placement)? {
+        /// A complete observation can retire missing editors. An incomplete one can
+        /// still place verified editors, without losing a drag or classifying a toast.
+        public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection,
+                             unresolved: [Element] = [], at time: Double = ProcessInfo.processInfo.systemUptime)
+            -> [(index: Int, placement: Placement)]? {
             guard lookup.valid, let visible else { return nil }
-            placements.removeAll { old in !editors.contains { same(old.element, $0) } }
+            func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
+            func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
+            if let prior = foremost, !unknown(prior), !known(prior) {
+                foremost = nil
+                closedAt = time
+            }
+            placements.removeAll { old in
+                guard !unknown(old.element), !known(old.element) else { return false }
+                old.placement.cancel()
+                return true
+            }
             pending.removeAll { new in
-                visible.contains { same(new, $0) } && !editors.contains { same(new, $0) }
+                visible.contains { same(new, $0) } && !unknown(new) && !known(new)
             }
             guard let front = visible.first else { return nil }
-            for (index, element) in editors.enumerated() {
-                if let placement = accept(element, foremost: same(front, element), for: lookup) { return (index, placement) }
+            let accepted = editors.enumerated().compactMap { index, element -> (Int, Placement)? in
+                guard let placement = accept(element, foremost: false, for: lookup) else { return nil }
+                return (index, placement)
             }
-            forgetFront()
-            return nil
+            if !unknown(front) {
+                forgetFront()
+                if accepted.contains(where: { same(editors[$0.0], front) }) { foremost = front }
+            }
+            return accepted.isEmpty ? nil : accepted
         }
 
         /// Keep a replacement's discovery alive when its predecessor closes.
@@ -118,10 +137,13 @@ public enum TemporaryPanel {
                 foremost = nil
             }
             pending.removeAll { same($0, element) }
-            placements.removeAll { same($0.element, element) }
-            // An unclassified toast may coexist with a presentation. Only a lookup, never
-            // a write for the disappearing editor, may survive its removal.
-            if pending.isEmpty || presenting == gate.pass { gate.cut() }
+            placements.removeAll { old in
+                guard same(old.element, element) else { return false }
+                old.placement.cancel()
+                return true
+            }
+            // Cancel just this editor. Another presentation can share its inspection.
+            if !holding && (pending.isEmpty || presentedPass == gate.pass) { gate.cut() }
             if wasHeld || wasFront { blocked = true }
             return wasHeld
         }
@@ -146,7 +168,7 @@ public enum TemporaryPanel {
                 return nil
             }
             pending.removeAll { same($0, element) }
-            presenting = lookup.pass
+            presentedPass = lookup.pass
             self.foremost = foremost ? element : nil
             closedAt = nil
             if let existing { return existing.placement }
