@@ -76,6 +76,6 @@ extension WindowMoves {
 
     /// `bounds(of:)`, with whether each window is drawn on the desktop macOS shows now.
     static func places(of ids: Set<WindowID>) -> [WindowID: Place] {
-        describe(ids) { w, bounds in Place(bounds: bounds, onScreen: (w[kCGWindowIsOnscreen as String] as? Bool) == true) }
+        describe(ids) { shown, bounds in Place(bounds: bounds, onScreen: shown) }
     }
 }

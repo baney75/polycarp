@@ -1,3 +1,4 @@
+import WindowRecords
 import AppKit
 import ApplicationServices
 import BaneySpacesCore
@@ -539,34 +540,28 @@ enum Windows {
     /// `outsiders` are the apps outside `apps` (Polycarp aside) drawing an app-level window on screen: one may have turned
     /// regular since `apps` was read (`ScanApps.listStale`).
     static func snapshot(apps: Set<pid_t>) -> Snapshot {
-        let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as NSArray? ?? []
+        let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID)
         var alive = Set<WindowID>(), appWindows = Set<WindowID>(), owners = Set<pid_t>(), offscreen: [WindowID: pid_t] = [:], onScreen: [WindowID: pid_t] = [:]
         var outsiders = Set<pid_t>()
         var bounds: [WindowID: CGRect] = [:]
         let me = getpid()
-        for row in info {
-            guard let w = row as? NSDictionary,
-                  let id = (w.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value else { continue }
+        let complete = WindowRecords.read(info, desktop: true) { id, owner, shown, frame in
             alive.insert(id)
-            guard (w.object(forKey: kCGWindowLayer) as? NSNumber)?.intValue == 0,
-                  let pid = (w.object(forKey: kCGWindowOwnerPID) as? NSNumber)?.int32Value else { continue }
-            let shown = (w.object(forKey: kCGWindowIsOnscreen) as? NSNumber)?.boolValue == true
+            guard let pid = owner else { return }
             guard apps.contains(pid) else {
                 if shown, pid != me { outsiders.insert(pid) }
-                continue
+                return
             }
             appWindows.insert(id)
             owners.insert(pid)
-            if let b = (w.object(forKey: kCGWindowBounds) as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) {
-                bounds[id] = b
-            }
-            if !shown { offscreen[id] = pid } else { onScreen[id] = pid }
+            if let frame { bounds[id] = frame }
+            if shown { onScreen[id] = pid } else { offscreen[id] = pid }
         }
-        return (alive, appWindows, owners, offscreen, onScreen, outsiders, bounds)
+        return (alive, appWindows, owners, offscreen, onScreen, outsiders, bounds, complete)
     }
 
     typealias Snapshot = (alive: Set<WindowID>, appWindows: Set<WindowID>, owners: Set<pid_t>, offscreen: [WindowID: pid_t],
-                          onScreen: [WindowID: pid_t], outsiders: Set<pid_t>, bounds: [WindowID: CGRect])
+                          onScreen: [WindowID: pid_t], outsiders: Set<pid_t>, bounds: [WindowID: CGRect], complete: Bool)
 
     /// Whether a window is on no macOS desktop at all, or on one a display is showing. A window
     /// the app closed but kept (Ghostty keeps every one; so does Music), or a tab behind

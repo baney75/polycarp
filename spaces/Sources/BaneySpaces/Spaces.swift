@@ -18,6 +18,7 @@ final class Spaces {
     private func updateGate() { Window.gate.set(shut: switching && !parking) }
     /// Last WindowServer snapshot captured by `refresh`, reused by `fullScreen(among:)` and `scanStart`.
     private var lastSnapshot: Windows.Snapshot?
+    private var startupRetry: DispatchWorkItem?
     private var reusableSnapshot: (snap: Windows.Snapshot, pids: Set<pid_t>)?
     /// Windows that sent `kAXUIElementDestroyed`; pruned with `snap.alive` so closed Ghostty/Music windows kept by the
     /// window server never enter `dormant` and block R-TS8 close-fill as false hidden tabs.
@@ -194,9 +195,18 @@ final class Spaces {
     /// any other window that is mostly off screen (another window manager's leftovers, an
     /// unplugged display) is centered.
     func start() {
+        startupRetry?.cancel()
+        startupRetry = nil
         active = true
         for pid in saved.hiddenApps { NSRunningApplication(processIdentifier: pid)?.unhide() }
-        refreshNow()
+        // A missing WindowServer response at login must not replace a saved layout with an empty one.
+        guard refreshNow() else {
+            active = false
+            let retry = DispatchWorkItem { [weak self] in self?.start() }
+            startupRetry = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: retry)
+            return
+        }
         let screens = Windows.screens()
         var unreached: [WindowID: CGRect] = [:]
         let server = Windows.serverWindows()
@@ -235,6 +245,8 @@ final class Spaces {
     /// Puts every window back and stops managing them, for when macOS withdraws permission.
     /// `start()` picks up again.
     func suspend() {
+        startupRetry?.cancel()
+        startupRetry = nil
         guard active else { return }
         restoreAll()
         active = false
@@ -283,6 +295,7 @@ final class Spaces {
                 snap = Windows.snapshot(apps: pids)
             }
         }
+        guard snap.complete else { body?(); return }
         outsiders = snap.outsiders
         seenOnScreen = snap.onScreen
         lastSnapshot = snap
@@ -338,13 +351,14 @@ final class Spaces {
         let ask: Set<pid_t>
     }
 
-    private func scanStart(full: Bool, extra: Set<pid_t>) -> ScanStart {
+    private func scanStart(full: Bool, extra: Set<pid_t>) -> ScanStart? {
         let reused = full ? nil : reusableSnapshot
         reusableSnapshot = nil
         if full { RunningApps.invalidate() }
         let pidsNow = reused?.pids ?? scanApps()
         Windows.keepBench(pidsNow)
         let snap = reused?.snap ?? Windows.snapshot(apps: pidsNow)
+        guard snap.complete else { return nil }
         outsiders = snap.outsiders
         lastSnapshot = snap
         // Only apps that own a window are asked. A running app with no windows is often frozen by
@@ -362,7 +376,11 @@ final class Spaces {
     /// windows are on the move, so any other answer would be thrown away.
     private func startScan() {
         guard active, let (ticket, ask) = scans.start(onlyIfWaitedOn: switching) else { return }
-        let plan = scanStart(full: ask.full, extra: ask.pids)
+        guard let plan = scanStart(full: ask.full, extra: ask.pids) else {
+            // A failed WindowServer call must neither erase the last scan nor wedge a waiting switch.
+            for run in scans.landed(ticket) { run() }
+            return
+        }
         scanning = plan
         let kind = clock.scan, mid = switching
         Spaces.scanQueue.async { [weak self] in
@@ -402,14 +420,15 @@ final class Spaces {
 
     /// Launch, quit and lost permission only: every app asked, with the main thread waiting. `start` places every
     /// window before the first switch, and `restoreAll` must reach every parked window before Polycarp lets go.
-    private func refreshNow() {
-        let plan = scanStart(full: true, extra: [])
+    private func refreshNow() -> Bool {
+        guard let plan = scanStart(full: true, extra: []) else { return false }
         let started = ProcessInfo.processInfo.systemUptime
         let fresh = Windows.all(asking: plan.ask)
         let missed = plan.ask.filter { fresh[$0]?.answered != true }.map { NSRunningApplication(processIdentifier: $0)?.localizedName ?? "pid \($0)" }
         if let line = ScanCheck.slowScanLine(seconds: ProcessInfo.processInfo.systemUptime - started, kind: lastScan == nil ? "first" : "full",
                                               switching: switching, missed: missed, onMain: true) { Trace.log(line) }
         applyScan(plan, fresh: fresh)
+        return true
     }
 
     /// Titles change with every tab and never show in the window server's list, so the dock and the overview read
@@ -1893,8 +1912,9 @@ final class Spaces {
     /// Puts every hidden window back on screen. Runs on quit, so BaneySpaces never strands a
     /// window. A window it can't reach right now keeps its saved frame for the next launch.
     func restoreAll() {
+        if let startupRetry { startupRetry.cancel(); return }
         // Quitting or losing permission: every parked window must be reached before Polycarp lets go.
-        refreshNow()
+        _ = refreshNow()
         let screens = Windows.screens()
         for (id, frame) in saved.frames {
             guard let w = windows[id], restore(w, to: frame, screens: screens) else { continue }
@@ -3028,6 +3048,7 @@ final class Spaces {
     /// Saves the parked-window record and state.json. The snapshot is taken here; the disk
     /// writes happen off the main thread so they never delay a switch.
     func persist() {
+        guard startupRetry == nil else { return }
         let frames = saved
         // state.json is for scripts and checks: the current workspace and where each window lives.
         let state: [String: Any] = [

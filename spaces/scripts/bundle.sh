@@ -25,6 +25,19 @@ else
   echo "terminal not built: universal and Intel builds leave it out (libghostty is built for Apple silicon only)" >&2
 fi
 
+# Only the arm64 release needs Blood. SwiftPM also supports an offline Swift-only build.
+READER="$APP/Contents/Frameworks/libPolycarpBlood.dylib"
+if [ "${BANEYSPACES_ARM64_ONLY:-}" = 1 ] && [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
+  scripts/build-blood.sh
+  export POLYCARP_BLOOD=1
+  mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses/Blood"
+  cp blood/lib/libPolycarpBlood.dylib "$READER"
+  cp blood/lib/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$APP/Contents/Resources/licenses/Blood/"
+else
+  [ "${POLYCARP_RELEASE:-}" != 1 ] || { echo "bundle: releases need Apple silicon and macOS 15 or later" >&2; exit 1; }
+  export POLYCARP_BLOOD=0
+fi
+
 ARCHS=(--arch arm64)
 if xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 && [ "${BANEYSPACES_ARM64_ONLY:-}" != 1 ]; then ARCHS+=(--arch x86_64); fi
 swift build -c release "${ARCHS[@]}"
@@ -104,6 +117,7 @@ if [ "${BANEYSPACES_ADHOC:-}" != 1 ] && IDENT=$(scripts/signing-identity.sh 2>/d
   codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.cli" "$APP/Contents/Resources/bin/$CLI_NAME"
   codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.command" "$APP/Contents/Resources/bin/polycarp"
   codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.browser-launcher" "$APP/Contents/Resources/make-browser/launcher"
+  if [ "$POLYCARP_BLOOD" = 1 ]; then codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.blood" "$READER"; fi
   codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID" --entitlements Resources/Polycarp.entitlements "$APP"
 else
   # A channel build in CI never falls back to ad-hoc: its identity was named, so failing to use it is the error.
@@ -113,6 +127,7 @@ else
   codesign --force --sign - --identifier "$BUNDLE_ID.cli" "$APP/Contents/Resources/bin/$CLI_NAME"
   codesign --force --sign - --identifier "$BUNDLE_ID.command" "$APP/Contents/Resources/bin/polycarp"
   codesign --force --sign - --identifier "$BUNDLE_ID.browser-launcher" "$APP/Contents/Resources/make-browser/launcher"
+  if [ "$POLYCARP_BLOOD" = 1 ]; then codesign --force --sign - --identifier "$BUNDLE_ID.blood" "$READER"; fi
   codesign --force --sign - --identifier "$BUNDLE_ID" --entitlements Resources/Polycarp.entitlements "$APP"
 fi
 codesign --verify --deep --strict "$APP"
