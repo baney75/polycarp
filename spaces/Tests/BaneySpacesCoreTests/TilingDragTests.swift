@@ -34,6 +34,29 @@ final class TilingDragTests: XCTestCase {
         XCTAssertEqual(end(next, floating: float), .float)
     }
 
+    func testStationaryPreviewAndReleaseAgreeAfterShortcut() {
+        let moved = frame.offsetBy(dx: 40, dy: 0)
+        let ordinary = TileDropTarget(frame: frame, intent: .swap)
+        let floating = TileDropTarget(frame: moved, intent: .float)
+        var d = drag(moved)
+        XCTAssertEqual(d.preview(.shift, flags: .shift, drop: ordinary), floating)
+        XCTAssertEqual(d.preview(.shift, flags: [.shift, .command], drop: ordinary), ordinary)
+        XCTAssertEqual(d.preview(.shift, flags: .shift, drop: ordinary), ordinary)
+        let afterChord = d.wantsFloat(.shift, flags: .shift)
+        XCTAssertEqual(end(d, floating: afterChord), .drop(p))
+        XCTAssertNil(d.preview(.shift, flags: [], drop: nil))
+        XCTAssertEqual(d.preview(.shift, flags: .shift, drop: ordinary), floating)
+        d.saw(nil)
+        XCTAssertNil(d.preview(.shift, flags: .shift, drop: ordinary))
+        d.saw(moved)
+        XCTAssertNil(d.preview(.shift, flags: [], drop: ordinary))
+        var cancelled = drag(moved)
+        cancelled.cancelled = true
+        XCTAssertNil(cancelled.preview(.shift, flags: .shift, drop: ordinary))
+        var resize = drag(frame.insetBy(dx: 4, dy: 0))
+        XCTAssertNil(resize.preview(.shift, flags: .shift, drop: ordinary))
+    }
+
     func testOnlyConfiguredModifierAloneFloats() {
         let keys: [(Surfaces.Tiling.FloatModifier, NSEvent.ModifierFlags)] =
             [(.shift, .shift), (.control, .control), (.option, .option), (.command, .command)]

@@ -29,10 +29,15 @@ extension Tiling {
             return
         }
         if was != .moving { watchEscape(); drawStrips() }
-        guard let frame, !d.cancelled else { return outline.hide() }
-        if floatKeyDown(NSEvent.modifierFlags) { return outline.show(TileDropTarget(frame: frame, intent: .float)) }
-        guard let to = engine.dropTarget(id, at: point) else { return outline.hide() }
-        outline.show(to)
+        preview(at: point, flags: NSEvent.modifierFlags)
+    }
+
+    private func preview(at point: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard !dragLetGo, drag?.phase == .moving, let id = drag?.window else { return }
+        let modifier = SurfacesStore.shared.current.tiling.floatModifier
+        guard let target = drag?.preview(modifier, flags: flags, drop: engine.dropTarget(id, at: point))
+        else { return outline.hide() }
+        outline.show(target)
     }
 
     func letGo(_ id: WindowID, at point: CGPoint?, taken: Bool) {
@@ -91,9 +96,10 @@ extension Tiling {
     private func watchEscape() {
         guard escape == nil else { return }
         escape = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in
-            _ = self?.floatKeyDown(e.modifierFlags)
-            guard e.type == .keyDown else { return }
-            guard e.keyCode == 53 else { return }
+            guard e.type == .keyDown, e.keyCode == 53 else {
+                self?.preview(at: TopDragWatcher.cursor, flags: e.modifierFlags)
+                return
+            }
             self?.drag?.cancelled = true
             self?.outline.hide()
         }

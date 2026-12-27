@@ -36,6 +36,15 @@ public struct TilingDrag: Equatable, Sendable {
     // The float key may also be part of a shortcut (Shift-Command-S captures the screen).
     // Releasing Command first must not turn the remaining Shift into a float.
     private var chord = false
+    private var previewFrame: CGRect?
+
+    /// Pointer samples and key events redraw the same target. A modifier change does not
+    /// need another window-server read or a mouse move to invalidate the old cue.
+    public mutating func preview(_ modifier: Surfaces.Tiling.FloatModifier, flags: NSEvent.ModifierFlags,
+                                 drop: @autoclosure () -> TileDropTarget?) -> TileDropTarget? {
+        guard phase == .moving, !covered, !cancelled, let previewFrame else { return nil }
+        return wantsFloat(modifier, flags: flags) ? TileDropTarget(frame: previewFrame, intent: .float) : drop()
+    }
 
     public mutating func wantsFloat(_ modifier: Surfaces.Tiling.FloatModifier, flags: NSEvent.ModifierFlags) -> Bool {
         let key: NSEvent.ModifierFlags
@@ -54,6 +63,7 @@ public struct TilingDrag: Equatable, Sendable {
     /// Where the window is now. The first change says what the drag is, and it stays that: a window that is moved may
     /// change size on the way (one filled shrinks), and an edge pulled on the left moves the window too.
     public mutating func saw(_ frame: CGRect?) {
+        previewFrame = frame
         if frame == nil, phase == .moving { covered = true }
         guard let frame, phase == .still else { return }
         if abs(frame.width - press.width) > 1 || abs(frame.height - press.height) > 1 { phase = .resizing }
