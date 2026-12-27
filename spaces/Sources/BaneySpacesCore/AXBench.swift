@@ -41,7 +41,11 @@ public struct AXBench: Equatable, Sendable {
     /// This bench's waits (`hung` unless its reads are cheap enough to ask sooner).
     private let waits: [TimeInterval]
     private var strikes: [Int32: Int] = [:]
-    private var until: [Int32: Date] = [:]
+    private struct Backoff: Equatable, Sendable {
+        let until: Date
+        var listOnly: Bool
+    }
+    private var backoffs: [Int32: Backoff] = [:]
     // A list retry is permission for one background AXWindows call only. It never
     // removes or replaces the deadline for frame writes and other AX operations.
     private struct ListMiss: Equatable, Sendable {
@@ -57,13 +61,14 @@ public struct AXBench: Equatable, Sendable {
     /// Check without consuming a retry. A switch or an older scan can still delay dispatch.
     public func canList(_ pid: Int32, now: Date) -> Bool {
         guard inFlight[pid] == nil else { return false }
-        return (lists[pid]?.due ?? until[pid] ?? .distantPast).timeIntervalSince(now) <= 0
+        return (lists[pid]?.due ?? backoffs[pid]?.until ?? .distantPast).timeIntervalSince(now) <= 0
     }
 
     /// Claim the retry immediately before the AX call. An answer from before wake
     /// or process exit must never complete a newer attempt for the same PID.
     public mutating func beginList(_ pid: Int32, now: Date) -> UInt64? {
         guard canList(pid, now: now) else { return nil }
+        if let wait = backoffs[pid], wait.until.timeIntervalSince(now) <= 0 { backoffs[pid] = nil }
         serial &+= 1
         inFlight[pid] = serial
         lists[pid]?.due = nil
@@ -73,12 +78,19 @@ public struct AXBench: Equatable, Sendable {
     /// Ordinary failures use the process backoff, even during a pending list retry.
     @discardableResult
     public mutating func missed(_ pid: Int32, age: TimeInterval?, now: Date) -> TimeInterval {
-        if let t = until[pid], t > now { return t.timeIntervalSince(now) }
+        backOff(pid, age: age, now: now, listOnly: false)
+    }
+
+    private mutating func backOff(_ pid: Int32, age: TimeInterval?, now: Date, listOnly: Bool) -> TimeInterval {
+        if let wait = backoffs[pid], wait.until > now {
+            if !listOnly { backoffs[pid]?.listOnly = false }
+            return wait.until.timeIntervalSince(now)
+        }
         let young = age.map { $0 >= 0 && $0 < Self.starting } ?? false
         let n = young ? 0 : strikes[pid, default: 0]
         if !young { strikes[pid] = n + 1 }
         let delay = waits[min(n, waits.count - 1)]
-        until[pid] = now.addingTimeInterval(delay)
+        backoffs[pid] = Backoff(until: now.addingTimeInterval(delay), listOnly: listOnly)
         return delay
     }
 
@@ -96,17 +108,20 @@ public struct AXBench: Equatable, Sendable {
                 lists[pid] = ListMiss(due: now.addingTimeInterval(UnplacedWindows.firstRetry))
                 return UnplacedWindows.firstRetry
             }
-            if request == nil || lists[pid]?.due != nil { return nil }
+            // A first timeout from another read can have armed a prompt retry
+            // during this scan. An activation during a probe still counts its failure.
+            guard request != nil, lists[pid]?.due == nil || lists[pid]?.activated == true else { return nil }
         }
-        return missed(pid, age: age, now: now)
+        return backOff(pid, age: age, now: now, listOnly: windowListTimeout)
     }
 
     /// Activation can arrive before the frontmost PID changes. Ask its owner explicitly.
     public mutating func activated(_ pid: Int32) -> Bool {
-        guard let state = lists[pid] else { answered(pid); return false }
-        guard !state.activated, inFlight[pid] == nil else { return false }
+        guard let state = lists[pid], !state.activated else { return false }
+        // A running scan already owns the queue. A success discards this request.
+        // A miss leaves it due for scheduleRetry() as soon as the scan lands.
         lists[pid] = ListMiss(due: .distantPast, activated: true)
-        return true
+        return inFlight[pid] == nil
     }
 
     /// A successful frame write alone cannot vouch for a missing window list.
@@ -116,29 +131,32 @@ public struct AXBench: Equatable, Sendable {
             guard inFlight[pid] == request else { return false }
             inFlight[pid] = nil
             lists[pid] = nil
-        } else if lists[pid] != nil { return false }
+            // A targeted list probe can succeed while an unrelated AX call is
+            // still backing off. Keep its deadline and strike count intact.
+            if backoffs[pid]?.listOnly == false { return true }
+        } else if lists[pid] != nil || backoffs[pid] != nil { return false }
         strikes[pid] = nil
-        until[pid] = nil
+        backoffs[pid] = nil
         return true
     }
 
     /// Whether to leave the app alone now.
     public mutating func isBenched(_ pid: Int32, now: Date) -> Bool {
         if let list = lists[pid], inFlight[pid] != nil || list.due.map({ $0 > now }) == true { return true }
-        guard let t = until[pid] else { return false }
-        if t.timeIntervalSince(now) <= 0 { until[pid] = nil; return false }
+        guard let t = backoffs[pid]?.until else { return false }
+        if t.timeIntervalSince(now) <= 0 { backoffs[pid] = nil; return false }
         return true
     }
 
     /// When the first benched app may be asked again.
-    public func nextReturn(after now: Date) -> Date? { until.values.filter { $0 > now }.min() }
+    public func nextReturn(after now: Date) -> Date? { backoffs.values.lazy.map(\.until).filter { $0 > now }.min() }
 
     /// A pending list retry can beat the ordinary timer floor. Other calls keep the original limits.
     public func retryDelay(now: Date, waiting: Set<Int32> = [], floor: TimeInterval = 0.3, ceiling: TimeInterval = 5.5) -> TimeInterval {
         var delay = nextReturn(after: now).map { min(ceiling, max(floor, $0.timeIntervalSince(now) + 0.05)) } ?? ceiling
         // A slow neighbor may have kept the scan in flight past this owner's deadline.
         for pid in waiting where lists[pid] != nil && inFlight[pid] == nil {
-            let remaining = (lists[pid]?.due ?? until[pid])?.timeIntervalSince(now) ?? 0
+            let remaining = (lists[pid]?.due ?? backoffs[pid]?.until)?.timeIntervalSince(now) ?? 0
             delay = min(delay, max(0, remaining) + 0.01)
         }
         return delay
@@ -147,7 +165,7 @@ public struct AXBench: Equatable, Sendable {
     /// Every app asked again at once: after the Mac wakes, an app that missed while it slept isn't hung (`Spaces.didWake`).
     public mutating func clear() {
         strikes = [:]
-        until = [:]
+        backoffs = [:]
         lists = [:]
         inFlight = [:]
     }
@@ -155,7 +173,7 @@ public struct AXBench: Equatable, Sendable {
     /// Forgets apps that quit.
     public mutating func keep(_ alive: Set<Int32>) {
         strikes = strikes.filter { alive.contains($0.key) }
-        until = until.filter { alive.contains($0.key) }
+        backoffs = backoffs.filter { alive.contains($0.key) }
         lists = lists.filter { alive.contains($0.key) }
         inFlight = inFlight.filter { alive.contains($0.key) }
     }
