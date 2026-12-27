@@ -47,9 +47,12 @@ enum WindowMoves {
     }
 
     static func states(of windows: [Window]) -> [WindowID: State] {
+        let server = bounds(of: Set(windows.map(\.id)))
         let read = Lanes.map(windows, by: \.pid) { w in
             let minimized = w.isMinimized
-            return (w.id, State(minimized: minimized, frame: minimized ? nil : w.frame))
+            let frame = ScanCheck.parkingFrame(minimized: minimized, responsive: Windows.isResponsive(w.pid),
+                                               bounds: server[w.id], fallback: w.frame)
+            return (w.id, State(minimized: minimized, frame: frame))
         }
         return Dictionary(read) { $1 }
     }

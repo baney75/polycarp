@@ -45,6 +45,18 @@ public struct AppSpec: Equatable, Sendable, Codable {
 /// The apps BaneySpaces wraps without being told. Anything else can be added by bundle ID in
 /// `~/.config/baneyspaces/session.json`, and the default browser joins automatically.
 public enum Catalog {
+    public static let steamHost = "com.valvesoftware.steam.helper"
+
+    /// A background worker can carry the same bundle ID as the interactive app.
+    /// It must neither take the script adapter nor receive a window observer.
+    public static func instances(_ copies: [(pid: Int32, prohibited: Bool, launched: Date)],
+                                 scripted: Int32?) -> [Int32: Bool] {
+        let eligible = copies.filter { !$0.prohibited }
+        let first = scripted.flatMap { id in eligible.contains { $0.pid == id } ? id : nil }
+            ?? eligible.min { $0.launched < $1.launched }?.pid
+        return Dictionary(eligible.map { ($0.pid, $0.pid == first) }, uniquingKeysWith: { a, _ in a })
+    }
+
     /// A browser: one of the known ones or the default browser. Brought forward with no window here, it is
     /// opening a link in a window it already has, so following it waits for no new window (R-F4). A new window it opens for the link
     /// shows on the workspace you were taken to.
@@ -69,6 +81,7 @@ public enum Catalog {
         AppSpec(bundleID: "com.openai.chat", name: "ChatGPT", role: .agent, adapter: .windows),
         AppSpec(bundleID: "com.t3tools.t3code", name: "T3 Code", role: .agent, adapter: .windows),
         AppSpec(bundleID: "com.anysphere.sand", name: "Grok Bot", role: .agent, adapter: .windows),
+        AppSpec(bundleID: steamHost, name: "Steam", role: .other, adapter: .windows),
         AppSpec(bundleID: "com.apple.ScreenContinuity", name: "iPhone Mirroring", role: .device, adapter: .windows),
         AppSpec(bundleID: "com.apple.dt.Devices", name: "Device Hub", role: .device, adapter: .windows),
         AppSpec(bundleID: "com.todesktop.230313mzl4w4u92", name: "Cursor", role: .agent, adapter: .windows),

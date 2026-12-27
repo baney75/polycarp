@@ -2,6 +2,54 @@ import XCTest
 @testable import BaneySpacesCore
 
 final class ScanCheckTests: XCTestCase {
+    func testParkingSkipsFrameIPCButHonorsMinimizeAndTimeout() {
+        var reads = 0
+        let frame = CGRect(x: 8, y: 40, width: 700, height: 920)
+        let other = frame.offsetBy(dx: 200, dy: 0)
+        func fallback() -> CGRect { reads += 1; return other }
+        for _ in 0..<50 {
+            XCTAssertEqual(ScanCheck.parkingFrame(minimized: false, responsive: true, bounds: frame, fallback: fallback()), frame)
+        }
+        XCTAssertNil(ScanCheck.parkingFrame(minimized: true, responsive: true, bounds: frame, fallback: fallback()))
+        XCTAssertNil(ScanCheck.parkingFrame(minimized: false, responsive: false, bounds: frame, fallback: fallback()))
+        XCTAssertEqual(reads, 0)
+        for missing in [nil, CGRect.zero, .infinite] {
+            XCTAssertEqual(ScanCheck.parkingFrame(minimized: false, responsive: true, bounds: missing, fallback: fallback()), other)
+        }
+        XCTAssertEqual(reads, 3)
+    }
+
+    func testPartialHideSamplesFallBackAndNeverClearAVisibleTarget() {
+        var reads = 0
+        func full() -> Set<WindowID> { reads += 1; return [2, 3] }
+        for _ in 0..<30 {
+            XCTAssertFalse(ScanCheck.allOffscreen([1, 2], sampled: [1: false, 2: true], fallback: full()))
+        }
+        XCTAssertTrue(ScanCheck.allOffscreen([1, 2], sampled: [1: false, 2: false], fallback: full()))
+        XCTAssertEqual(reads, 0)
+        XCTAssertFalse(ScanCheck.allOffscreen([1, 2], sampled: [:], fallback: full()))
+        XCTAssertFalse(ScanCheck.allOffscreen([1, 2], sampled: [1: false], fallback: full()))
+        XCTAssertTrue(ScanCheck.allOffscreen([1, 2], sampled: [1: false], fallback: [3]))
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testParkingStillVerifiesTheMoveAndRecoversAnUnchangedWindow() throws {
+        let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let park = try XCTUnwrap(SourceText.block(after: "private func park(", in: spaces))
+        let settled = try XCTUnwrap(SourceText.block(after: "settle(moving,", in: park))
+        XCTAssertTrue(settled.contains("WindowMoves.bounds(of: moving)"))
+        XCTAssertTrue(settled.contains("unparked.insert(w.pid)") && settled.contains("saved.frames[w.id] = nil"))
+        XCTAssertTrue(settled.contains("NSRunningApplication(processIdentifier: pid)?.hide()"))
+        let hidden = try XCTUnwrap(SourceText.block(after: "private func whileHidden(", in: spaces))
+        XCTAssertTrue(hidden.contains("waitUntil(timeout: 0.3, interval: 0.01, { Windows.allOffscreen(ids) })"))
+        let moves = try SourceText.code("Sources/BaneySpaces/WindowMoves.swift")
+        let states = try XCTUnwrap(SourceText.block(after: "static func states(", in: moves))
+        XCTAssertTrue(states.contains("ScanCheck.parkingFrame(") && states.contains("fallback: w.frame"))
+        let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
+        let snap = try XCTUnwrap(SourceText.block(after: "static func snapshot(apps:", in: windows))
+        XCTAssertFalse(snap.contains("[[String: Any]]"))
+    }
+
     /// 10-16: Accessibility answered with nothing, the model dropped every window, and the dock
     /// showed workspace 1 empty with T3 Code on screen. Those windows must count as unplaced.
     func testWindowsOnScreenWithNoWorkspaceAreUnplaced() {

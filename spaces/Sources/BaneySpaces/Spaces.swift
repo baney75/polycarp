@@ -2636,9 +2636,8 @@ final class Spaces {
         }
         guard !todo.isEmpty || !hiddenByUs.isEmpty else { return then() }
         let moving = Set(todo.map(\.id))
-        let server = WindowMoves.bounds(of: moving)
         func path(_ w: Window) -> CGRect {
-            (server[w.id] ?? saved.frames[w.id] ?? .null).union(CGRect(origin: spot, size: CGSize(width: 1, height: 1)))
+            (states[w.id]?.frame ?? saved.frames[w.id] ?? .null).union(CGRect(origin: spot, size: CGSize(width: 1, height: 1)))
         }
         // Windows of apps hiding right now still read as on screen for a moment; they don't cover.
         let exposed = todo.filter { w in

@@ -539,24 +539,25 @@ enum Windows {
     /// `outsiders` are the apps outside `apps` (Polycarp aside) drawing an app-level window on screen: one may have turned
     /// regular since `apps` was read (`ScanApps.listStale`).
     static func snapshot(apps: Set<pid_t>) -> Snapshot {
-        let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as NSArray? ?? []
         var alive = Set<WindowID>(), appWindows = Set<WindowID>(), owners = Set<pid_t>(), offscreen: [WindowID: pid_t] = [:], onScreen: [WindowID: pid_t] = [:]
         var outsiders = Set<pid_t>()
         var bounds: [WindowID: CGRect] = [:]
         let me = getpid()
-        for w in info {
-            guard let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { continue }
+        for row in info {
+            guard let w = row as? NSDictionary,
+                  let id = (w.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value else { continue }
             alive.insert(id)
-            guard (w[kCGWindowLayer as String] as? Int) == 0,
-                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { continue }
-            let shown = (w[kCGWindowIsOnscreen as String] as? Bool) == true
+            guard (w.object(forKey: kCGWindowLayer) as? NSNumber)?.intValue == 0,
+                  let pid = (w.object(forKey: kCGWindowOwnerPID) as? NSNumber)?.int32Value else { continue }
+            let shown = (w.object(forKey: kCGWindowIsOnscreen) as? NSNumber)?.boolValue == true
             guard apps.contains(pid) else {
                 if shown, pid != me { outsiders.insert(pid) }
                 continue
             }
             appWindows.insert(id)
             owners.insert(pid)
-            if let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) {
+            if let b = (w.object(forKey: kCGWindowBounds) as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) {
                 bounds[id] = b
             }
             if !shown { offscreen[id] = pid } else { onScreen[id] = pid }
@@ -656,10 +657,12 @@ enum Windows {
         return result
     }
 
-    /// The windows on screen right now, from the window server.
+    /// Read the numbers without bridging every field of every window into Swift.
     static func onScreenIDs() -> Set<WindowID> {
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return Set(info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+        let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as NSArray? ?? []
+        return Set(info.compactMap { row in
+            ((row as? NSDictionary)?.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value
+        })
     }
 
     /// Whether the window in front is in full screen, on its own macOS Space.
@@ -717,8 +720,11 @@ enum Windows {
 
     /// Whether the window server shows none of these windows on screen (their app hid).
     static func allOffscreen(_ ids: Set<WindowID>) -> Bool {
-        let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return !shown.contains { ($0[kCGWindowNumber as String] as? NSNumber).map { ids.contains($0.uint32Value) } ?? false }
+        guard !ids.isEmpty else { return true }
+        // A missing or partial description cannot prove the window was hidden.
+        // In that case check membership against the complete on-screen ID list.
+        return ScanCheck.allOffscreen(ids, sampled: WindowMoves.places(of: ids).mapValues(\.onScreen),
+                                     fallback: onScreenIDs())
     }
 
     /// Every display, the main one first: its UUID, and its whole and usable (no menu bar, no

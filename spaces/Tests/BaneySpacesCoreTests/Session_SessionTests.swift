@@ -3,6 +3,33 @@ import XCTest
 @testable import BaneySpacesCore
 
 final class CatalogTests: XCTestCase {
+    func testSteamIsAWindowAndHonorsCustomSessionRules() throws {
+        let id = "com.valvesoftware.steam.helper"
+        let steam = try XCTUnwrap(Catalog.wrapped(defaultBrowser: nil).first { $0.bundleID == id })
+        XCTAssertEqual(steam.adapter, .windows)
+        let rows = Build.windows(steam, [(42, "Library")], front: true, frontWindowNumber: 42)
+        XCTAssertEqual(rows.first?.appName, "Steam")
+        XCTAssertEqual(rows.first?.id, "win:42")
+        XCTAssertFalse(Catalog.wrapped(defaultBrowser: nil, excluded: [id]).contains { $0.bundleID == id })
+        let custom = AppSpec(bundleID: id, name: "Games", role: .other, adapter: .windows)
+        XCTAssertEqual(Catalog.wrapped(defaultBrowser: nil, extra: [custom]).filter { $0.bundleID == id }, [custom])
+    }
+
+    func testBackgroundWorkersNeverClaimAnObserverOrScript() {
+        var copies: [(pid: Int32, prohibited: Bool, launched: Date)] = (1...11).map {
+            (Int32($0), $0 != 11, Date(timeIntervalSince1970: Double($0)))
+        }
+        var observed = Set<Int32>()
+        for pass in 0..<3 {
+            if pass == 1 { copies[0].prohibited = false }
+            let instances = Catalog.instances(copies, scripted: pass == 0 ? nil : 11)
+            XCTAssertEqual(instances, pass == 0 ? [11: true] : [1: false, 11: true])
+            XCTAssertEqual(Set(instances.keys).subtracting(observed).count, pass == 2 ? 0 : 1)
+            observed.formUnion(instances.keys)
+        }
+        XCTAssertEqual(Catalog.instances(Array(copies.dropLast()), scripted: 11), [1: true])
+    }
+
     func testWrapsTerminalsAgentsAndOnlyTheDefaultBrowser() {
         let ids = Set(Catalog.wrapped(defaultBrowser: "net.imput.helium").map(\.bundleID))
         XCTAssertTrue(ids.isSuperset(of: ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2",

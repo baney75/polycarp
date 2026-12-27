@@ -12,7 +12,7 @@ public enum ScanApps {
     /// Steam's regular process owns its menus. Its library and store are standard windows of
     /// the accessory helper. Keep the actual owner for focus, notifications and frame writes.
     public static func includes(regular: Bool, accessory: Bool, bundleID: @autoclosure () -> String?) -> Bool {
-        regular || (accessory && bundleID() == "com.valvesoftware.steam.helper")
+        regular || (accessory && bundleID() == Catalog.steamHost)
     }
 
     /// Whether the cached list of regular apps must be read again before a refresh decides nothing changed.

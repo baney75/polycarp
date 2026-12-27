@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// When a refresh may skip the Accessibility scan. It skips when the window server's list of app
 /// windows hasn't changed, which is right as long as the last scan saw them all. When
@@ -6,6 +7,21 @@ import Foundation
 /// the list stays the same, and every later refresh skipped: the dock showed the workspace you're
 /// on as empty, with its windows in plain sight, until some window opened or closed.
 public enum ScanCheck {
+    /// Never let a cached frame bypass a fresh minimize check or a real AX timeout.
+    public static func parkingFrame(minimized: Bool, responsive: Bool, bounds: CGRect?,
+                                    fallback: @autoclosure () -> CGRect?) -> CGRect? {
+        guard !minimized, responsive else { return nil }
+        if let bounds, !bounds.isEmpty, !bounds.isInfinite { return bounds }
+        return fallback()
+    }
+
+    /// Only a complete sample can prove none of the requested windows are visible.
+    public static func allOffscreen(_ ids: Set<WindowID>, sampled: [WindowID: Bool],
+                                    fallback: @autoclosure () -> Set<WindowID>) -> Bool {
+        if sampled.values.contains(true) { return false }
+        return ids.isSubset(of: sampled.keys) || fallback().isDisjoint(with: ids)
+    }
+
     /// An Accessibility scan this slow is logged: the 11-13 bench counted 383 misses in 23.5 h, each up to a 0.25 s
     /// timeout, but no line said which scan paid it or from where.
     public static let slowScan: TimeInterval = 0.1
