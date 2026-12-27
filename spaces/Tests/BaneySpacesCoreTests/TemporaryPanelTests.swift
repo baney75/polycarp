@@ -317,6 +317,69 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testIncompleteEditorAfterSwitchWaitsForAnIdentifyingTitle() throws {
+        for text: String? in [nil, "", " \t\n"] { XCTAssertNil(TemporaryPanel.identifyingText(text)) }
+        XCTAssertEqual(TemporaryPanel.identifyingText("Settings"), "Settings")
+        XCTAssertEqual(TemporaryPanel.identifyingText("Capture & Redact"), "Capture & Redact")
+        let s = Session(same: ==)
+        s.clear()
+        s.opened(78)
+        let first = try XCTUnwrap(s.begin())
+        XCTAssertNil(s.observed(visible: [78, 77], editors: [77], for: first, unresolved: [78], focused: 78))
+        XCTAssertFalse(s.holding)
+        let retry = try XCTUnwrap(s.focusChanged())
+        let found = try XCTUnwrap(s.observed(visible: [78, 77], editors: [78, 77], for: retry, focused: 78))
+        XCTAssertEqual(found.map(\.index), [0], "the previously dismissed editor stays dismissed")
+        s.removed(78, closed: true, at: 1)
+        let focused = try XCTUnwrap(s.focusChanged())
+        XCTAssertNil(s.observed(visible: [77, 12], editors: [77], for: focused, focused: 77, at: 1.005))
+        XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01),
+                     "choosing the dismissed editor ends the fallback without reopening it")
+        s.clear()
+        XCTAssertNil(s.focusChanged())
+    }
+
+    func testVisibleCompetingFocusOutweighsAnIncompleteClassification() throws {
+        for focused: Int? in [12, nil, 77] {
+            for retired in [false, true] {
+                let s = Session(same: ==)
+                XCTAssertNotNil(s.accept(77, foremost: true, for: try XCTUnwrap(s.begin())))
+                s.removed(77, closed: true, at: 1)
+                s.opened(12)
+                let note = try XCTUnwrap(s.focusChanged())
+                if retired { s.removed(12, closed: true, at: 1.001) }
+                XCTAssertNil(s.observed(visible: [12], editors: [], for: note, unresolved: [12], focused: focused, at: 1.005))
+                let first = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01)
+                XCTAssertEqual(first, focused == 12 && !retired ? nil : 1)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+            }
+        }
+    }
+
+    func testRetiredToastInAnotherIncompleteSnapshotDoesNotTakeFocus() throws {
+        let s = Session(same: ==)
+        XCTAssertNotNil(s.accept(77, foremost: true, for: try XCTUnwrap(s.begin())))
+        s.removed(77, closed: true, at: 1)
+        s.opened(12)
+        s.removed(12, closed: true, at: 1.001)
+        let note = try XCTUnwrap(s.focusChanged())
+        XCTAssertNil(s.observed(visible: [12], editors: [], for: note, unresolved: [12], focused: 12, at: 1.005))
+        XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1)
+    }
+
+    func testPartialFocusedEditorKeepsItsPlacementAndItsOwnCloseTap() throws {
+        for focused in [77, 78] {
+            let s = Session(same: ==)
+            let first = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: try XCTUnwrap(s.begin()), focused: 77))
+            let other = focused == 77 ? 78 : 77
+            let next = try XCTUnwrap(s.observed(visible: [other, focused], editors: [other],
+                                               for: try XCTUnwrap(s.focusChanged()), unresolved: [focused], focused: focused))
+            XCTAssertTrue(next[0].placement === first[other == 77 ? 0 : 1].placement)
+            s.removed(other, closed: true, at: 1)
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2), 1)
+        }
+    }
+
     func testOnlyConfirmedCompetingFocusCancelsAnEditorClose() throws {
         for competing in [true, false] {
             let session = Session(same: ==)

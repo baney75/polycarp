@@ -184,19 +184,21 @@ final class TemporaryPanels {
         for id in WindowStack(sample) {
             guard let element = byID[id] else { continue }
             result.visible.append(element)
-            guard let role = element.string(kAXRoleAttribute), let subrole = element.string(kAXSubroleAttribute) else {
+            func text(_ attribute: String) -> String? {
+                TemporaryPanel.identifyingText(element.string(attribute))
+            }
+            guard let role = text(kAXRoleAttribute), let subrole = text(kAXSubroleAttribute) else {
                 result.unresolved.append(element); continue
             }
-            if role == kAXWindowRole, subrole == kAXSystemDialogSubrole {
-                guard let title = element.string(kAXTitleAttribute),
-                      let modal: NSNumber = element.value(kAXModalAttribute),
-                      let minimized: NSNumber = element.value(kAXMinimizedAttribute) else {
-                    result.unresolved.append(element); continue
-                }
-                if TemporaryPanel.isEditor(owner: owner, title: title), !modal.boolValue, !minimized.boolValue,
-                   !element.bool("AXFullScreen") {
-                    result.editors.append(Window(id: id, element: element, pid: pid, appName: "Yapshot"))
-                }
+            guard role == kAXWindowRole, subrole == kAXSystemDialogSubrole else { continue }
+            guard let title = text(kAXTitleAttribute) else { result.unresolved.append(element); continue }
+            guard TemporaryPanel.isEditor(owner: owner, title: title) else { continue }
+            guard let modal: NSNumber = element.value(kAXModalAttribute),
+                  let minimized: NSNumber = element.value(kAXMinimizedAttribute) else {
+                result.unresolved.append(element); continue
+            }
+            if !modal.boolValue, !minimized.boolValue, !element.bool("AXFullScreen") {
+                result.editors.append(Window(id: id, element: element, pid: pid, appName: "Yapshot"))
             }
         }
         // With several surfaces the focused editor can be below a toast or another editor.

@@ -4,6 +4,12 @@ import Foundation
 public enum TemporaryPanel {
     public static let bundle = "com.baney.yapshot"
 
+    /// AppKit can announce a window before populating its role, subrole or title.
+    public static func identifyingText(_ value: String?) -> String? {
+        guard let value, value.contains(where: { !$0.isWhitespace }) else { return nil }
+        return value
+    }
+
     public static func isEditor(owner: String?, title: String) -> Bool {
         guard owner == bundle else { return false }
         return title == "Capture & Redact" ||
@@ -116,6 +122,7 @@ public enum TemporaryPanel {
             guard lookup.valid else { return nil }
             phase = .idle
             guard let visible else { return nil }
+            func shown(_ e: Element) -> Bool { visible.contains { same(e, $0) } }
             func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
             func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
             retired.removeAll { old in
@@ -131,15 +138,16 @@ public enum TemporaryPanel {
                 old.placement.cancel()
                 return true
             }
-            pending.removeAll { new in
-                visible.contains { same(new, $0) } && !unknown(new) && !known(new)
-            }
+            pending.removeAll { shown($0) && !unknown($0) && !known($0) }
             guard let front = visible.first else { return nil }
             // Stacking alone cannot tell a nonactivating toast from a focus choice.
-            let confirmed = focused.flatMap { item in
-                visible.contains { same($0, item) } && !removed(item) && !unknown(item) ? item : nil
+            let confirmed = focused.flatMap { shown($0) && !removed($0) ? $0 : nil }
+            if let confirmed {
+                // A visible focus choice ends the previous close fallback, even for
+                // an incomplete or dismissed window. Preserve an existing editor.
+                foremost = placements.first { same($0.element, confirmed) }?.element
+                closedAt = nil
             }
-            if let confirmed, !known(confirmed) { forgetFront() }
             let accepted = editors.enumerated().compactMap { index, element -> (Int, Placement)? in
                 let foremost = same(confirmed ?? front, element)
                 guard let placement = accept(element, foremost: foremost, for: lookup) else { return nil }
