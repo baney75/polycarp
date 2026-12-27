@@ -107,7 +107,7 @@ final class TemporaryPanels {
                 guard let self, lookup.valid else { return }
                 let editors = snapshot?.editors ?? []
                 let presentations = session.observed(visible: snapshot?.visible, editors: editors.map(\.element),
-                                                     for: lookup, unresolved: snapshot?.unresolved ?? [])
+                                                     for: lookup, unresolved: snapshot?.unresolved ?? [], focused: snapshot?.focused)
                 guard snapshot != nil else { return }
                 watcher.watchWindows(editors.map { (pid, $0.id, $0.element) })
                 guard let presentations else { return }
@@ -165,6 +165,7 @@ final class TemporaryPanels {
         var visible: [AXUIElement] = []
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
+        var focused: AXUIElement?
     }
 
     private static func snapshot(_ pid: pid_t) -> Snapshot? {
@@ -197,6 +198,9 @@ final class TemporaryPanels {
                     result.editors.append(Window(id: id, element: element, pid: pid, appName: "Yapshot"))
                 }
             }
+        }
+        if result.visible.count > result.editors.count {
+            result.focused = ax.value(kAXFocusedWindowAttribute)
         }
         return result
     }

@@ -68,6 +68,8 @@ public enum TemporaryPanel {
         private let gate = WriteGate()
         private var placements: [(element: Element, placement: Placement)] = []
         private var pending: [Element] = []
+        // A stale owner snapshot may still list a window after its removal.
+        private var retired: [(element: Element, pass: Int)] = []
         private var blocked = false
         private var presentedPass: Int?
         private var foremost: Element?
@@ -81,6 +83,7 @@ public enum TemporaryPanel {
             blocked = !restart
             placements.removeAll()
             pending.removeAll()
+            retired.removeAll()
             forgetFront()
         }
 
@@ -98,18 +101,23 @@ public enum TemporaryPanel {
         }
 
         public func opened(_ element: Element) {
-            forgetFront()
+            // Creation alone says nothing about focus. Toasts come and go without taking it.
+            retired.removeAll { same($0.element, element) }
             if !pending.contains(where: { same($0, element) }) { pending.append(element) }
         }
 
         /// A complete observation can retire missing editors. An incomplete one can
         /// still place verified editors, without losing a drag or classifying a toast.
         public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection,
-                             unresolved: [Element] = [], at time: Double = ProcessInfo.processInfo.systemUptime)
+                             unresolved: [Element] = [], focused: Element? = nil, at time: Double = ProcessInfo.processInfo.systemUptime)
             -> [(index: Int, placement: Placement)]? {
             guard lookup.valid, let visible else { return nil }
             func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
             func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
+            retired.removeAll { old in
+                old.pass != lookup.pass && !unknown(old.element) && !known(old.element)
+            }
+            func removed(_ e: Element) -> Bool { retired.contains { same($0.element, e) } }
             if let prior = foremost, !unknown(prior), !known(prior) {
                 foremost = nil
                 closedAt = time
@@ -123,13 +131,15 @@ public enum TemporaryPanel {
                 visible.contains { same(new, $0) } && !unknown(new) && !known(new)
             }
             guard let front = visible.first else { return nil }
+            // Stacking alone cannot tell a nonactivating toast from a focus choice.
+            let competing = focused.map { item in
+                visible.contains { same($0, item) } && !removed(item) && !unknown(item) && !known(item)
+            } == true
+            if competing { forgetFront() }
             let accepted = editors.enumerated().compactMap { index, element -> (Int, Placement)? in
-                guard let placement = accept(element, foremost: false, for: lookup) else { return nil }
+                let foremost = !competing && same(front, element)
+                guard let placement = accept(element, foremost: foremost, for: lookup) else { return nil }
                 return (index, placement)
-            }
-            if !unknown(front) {
-                forgetFront()
-                if accepted.contains(where: { same(editors[$0.0], front) }) { foremost = front }
             }
             return accepted.isEmpty ? nil : accepted
         }
@@ -151,9 +161,13 @@ public enum TemporaryPanel {
                 old.placement.cancel()
                 return true
             }
-            // Cancel just this editor. Another presentation can share its inspection.
-            if !holding && (pending.isEmpty || presentedPass == gate.pass) { gate.cut() }
-            if wasHeld || wasFront || wasPending { blocked = true }
+            // A pending candidate can disappear before the first inspection.
+            // Keep that inspection alive for editors already open at startup.
+            retired.append((element, gate.pass))
+            if !holding && presentedPass == gate.pass {
+                gate.cut()
+                blocked = true
+            }
             return wasHeld
         }
 
@@ -170,16 +184,15 @@ public enum TemporaryPanel {
         }
 
         func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {
-            guard lookup.valid else { return nil }
+            guard lookup.valid, !retired.contains(where: { same($0.element, element) }) else { return nil }
             let existing = placements.first { same($0.element, element) }
-            guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else {
-                forgetFront()
-                return nil
-            }
+            guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else { return nil }
             pending.removeAll { same($0, element) }
             presentedPass = lookup.pass
-            self.foremost = foremost ? element : nil
-            closedAt = nil
+            if foremost {
+                self.foremost = element
+                closedAt = nil
+            }
             if let existing { return existing.placement }
             let placement = Placement()
             placements.append((element, placement))

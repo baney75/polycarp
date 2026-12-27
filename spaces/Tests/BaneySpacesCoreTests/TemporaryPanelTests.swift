@@ -137,10 +137,12 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertEqual(tap(7.01), 1)
         try close(at: 8)
         session.opened(12)
-        XCTAssertEqual(tap(8.01), 1)
+        session.removed(12, closed: true, at: 8.005)
+        XCTAssertEqual(tap(8.01), 2, "A toast never took focus")
+        XCTAssertEqual(tap(8.02), 1, "Consumed")
         try close(at: 9)
         let note = try XCTUnwrap(session.focusChanged())
-        XCTAssertNil(session.observed(visible: [12], editors: [], for: note, at: 1))
+        XCTAssertNil(session.observed(visible: [12], editors: [], for: note, focused: 12, at: 9.005))
         XCTAssertEqual(tap(9.01), 1, "Settings actually took focus")
     }
 
@@ -265,6 +267,66 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertNil(session.accept(78, foremost: true, for: try XCTUnwrap(session.begin())))
         session.opened(78)
         XCTAssertNotNil(session.accept(78, foremost: true, for: try XCTUnwrap(session.begin())))
+    }
+
+    func testStartupEditorSurvivesTransientRemovalAndAStaleWindowList() throws {
+        for closed in [true, false] {
+            let session = Session(same: ==)
+            let startup = try XCTUnwrap(session.begin())
+            session.opened(12)
+            let replacement = try XCTUnwrap(session.begin())
+            session.removed(12, closed: closed, at: 1)
+            XCTAssertFalse(startup.valid)
+            XCTAssertTrue(replacement.valid)
+            XCTAssertNil(session.accept(12, foremost: true, for: replacement))
+            let visible = closed ? [77] : [12, 77]
+            let found = try XCTUnwrap(session.observed(visible: visible, editors: visible, for: replacement))
+            XCTAssertEqual(found.map { visible[$0.index] }, [77])
+            let retry = try XCTUnwrap(session.focusChanged())
+            XCTAssertNotNil(session.observed(visible: [77], editors: [77], for: retry))
+            session.opened(12)
+            XCTAssertNotNil(session.accept(12, foremost: true, for: try XCTUnwrap(session.begin())))
+            session.clear()
+            XCTAssertFalse(retry.valid)
+            XCTAssertNil(session.begin())
+        }
+    }
+
+    func testStartupLookupCanRecoverAfterToastAndFailedRead() throws {
+        let session = Session(same: ==)
+        _ = session.begin()
+        session.opened(12)
+        let lookup = try XCTUnwrap(session.begin())
+        session.removed(12, closed: true, at: 1)
+        XCTAssertNil(session.observed(visible: nil, editors: [], for: lookup))
+        let retry = try XCTUnwrap(session.focusChanged())
+        XCTAssertNotNil(session.observed(visible: [77], editors: [77], for: retry))
+    }
+
+    func testTransientCreationAndDelayedObservationDoNotConsumeCloseTap() throws {
+        for visible in [[], [12]] {
+            let session = Session(same: ==)
+            XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+            session.removed(77, closed: true, at: 1)
+            session.opened(12)
+            let lookup = try XCTUnwrap(session.begin())
+            session.removed(12, closed: true, at: 1.002)
+            XCTAssertNil(session.observed(visible: visible, editors: [], for: lookup, focused: 12, at: 1.005))
+            XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1)
+            XCTAssertNil(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+        }
+    }
+
+    func testOnlyConfirmedCompetingFocusCancelsAnEditorClose() throws {
+        for competing in [true, false] {
+            let session = Session(same: ==)
+            XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+            session.removed(77, closed: true, at: 1)
+            session.opened(12)
+            let note = try XCTUnwrap(session.focusChanged())
+            XCTAssertNil(session.observed(visible: [12], editors: [], for: note, focused: competing ? 12 : nil, at: 1.005))
+            XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), competing ? nil : 1)
+        }
     }
 
     func testSeparateDisplaysRaiseOnlyEditorsCoveredByAnOrdinaryTile() {
