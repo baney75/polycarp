@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 
 /// One press on a tiled window, from the button going down until the window holds still after it came up: what the person
 /// did with it, and what tiling does about it.
@@ -33,9 +33,37 @@ public struct TilingDrag: Equatable, Sendable {
         self.press = press
     }
 
+    // The float key may also be part of a shortcut (Shift-Command-S captures the screen).
+    // Releasing Command first must not turn the remaining Shift into a float.
+    private var chord = false
+    private var previewFrame: CGRect?
+
+    /// Pointer samples and key events redraw the same target. A modifier change does not
+    /// need another window-server read or a mouse move to invalidate the old cue.
+    public mutating func preview(_ modifier: Surfaces.Tiling.FloatModifier, flags: NSEvent.ModifierFlags,
+                                 drop: @autoclosure () -> TileDropTarget?) -> TileDropTarget? {
+        guard phase == .moving, !covered, !cancelled, let previewFrame else { return nil }
+        return wantsFloat(modifier, flags: flags) ? TileDropTarget(frame: previewFrame, intent: .float) : drop()
+    }
+
+    public mutating func wantsFloat(_ modifier: Surfaces.Tiling.FloatModifier, flags: NSEvent.ModifierFlags) -> Bool {
+        let key: NSEvent.ModifierFlags
+        switch modifier {
+        case .shift: key = .shift
+        case .control: key = .control
+        case .option: key = .option
+        case .command: key = .command
+        case .none: chord = false; return false
+        }
+        guard flags.contains(key) else { chord = false; return false }
+        if flags.intersection([.shift, .command, .option, .control]) != key { chord = true }
+        return !chord
+    }
+
     /// Where the window is now. The first change says what the drag is, and it stays that: a window that is moved may
     /// change size on the way (one filled shrinks), and an edge pulled on the left moves the window too.
     public mutating func saw(_ frame: CGRect?) {
+        previewFrame = frame
         if frame == nil, phase == .moving { covered = true }
         guard let frame, phase == .still else { return }
         if abs(frame.width - press.width) > 1 || abs(frame.height - press.height) > 1 { phase = .resizing }
