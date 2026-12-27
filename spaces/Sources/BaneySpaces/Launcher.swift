@@ -274,11 +274,21 @@ struct LauncherActions {
 final class LauncherController: NSObject, NSWindowDelegate {
     let model: LauncherModel
     private var panel: LauncherPanel?
+    // Only a real presentation sets panel. A prepared view still counts as launcher-first.
+    private var prepared: LauncherPanel?
 
     init(actions: LauncherActions) {
         model = LauncherModel(actions: actions)
         super.init()
         model.close = { [weak self] in self?.hide() }
+        // Leave startup and pending input alone. Build once on the first idle turn after startup.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard self?.panel == nil else { return }
+            let idle = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0) { [weak self] _, _ in
+                self?.prepareHiddenPanel()
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), idle, .defaultMode)
+        }
         // The sheet can change the panel's width while it is open.
         restyle = NotificationCenter.default.addObserver(forName: StyleSheetStore.didChange, object: nil, queue: .main) { [weak self] _ in
             Styles.shared.sync()
@@ -301,17 +311,35 @@ final class LauncherController: NSObject, NSWindowDelegate {
     func rowsChanged() { if isShown { model.rowsChanged() } }
     func workspacesChanged() { if isShown { model.rowsChanged(workspacesOnly: true) } }
 
+    /// Build only the hidden view. Opening a search and giving it the keyboard belong to show().
+    @discardableResult
+    func prepareHiddenPanel() -> LauncherPanel? {
+        guard panel == nil, prepared == nil, let screen = NSScreen.main else { return nil }
+        let p = makePanel()
+        prepared = p
+        place(p, on: screen)
+        p.contentView?.layoutSubtreeIfNeeded()
+        p.displayIfNeeded()
+        return p
+    }
+
+    /// Always read current rows and place on the current screen, even after a hidden layout.
+    func layoutForOpening(scope: LauncherModel.Scope) -> LauncherPanel {
+        let p = panel ?? prepared ?? makePanel()
+        panel = p
+        prepared = nil
+        model.prepare(scope: scope)
+        place(p, on: NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) })
+        p.contentView?.layoutSubtreeIfNeeded()
+        return p
+    }
+
     /// `takeKeys: false` (opened by a link) shows it without taking the keyboard, so typing meant
     /// for another app never lands in it; a click on it takes the keyboard.
     func show(scope: LauncherModel.Scope = .root, takeKeys: Bool = true) {
         let clock = OpenClock(panel == nil ? "launcher-first" : "launcher")
         defer { clock.shown() }
-        let p = panel ?? makePanel()
-        panel = p
-        model.prepare(scope: scope)
-        place(p, on: NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) })
-        // Drawn with the new list before it appears, never with the last one's.
-        p.contentView?.layoutSubtreeIfNeeded()
+        let p = layoutForOpening(scope: scope)
         p.alphaValue = 1
         if takeKeys { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless(); watchClicksElsewhere() }
         p.displayIfNeeded()

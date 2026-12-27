@@ -10,6 +10,9 @@ import SwiftUI
 @MainActor
 enum OpenTiming {
     static func run(rounds: Int) -> Int32 {
+        if let mode = ProcessInfo.processInfo.environment["BANEYSPACES_RENDER_FIRST_LAUNCHER"] {
+            return firstLauncher(mode: mode)
+        }
         let icon = NSWorkspace.shared.icon(forFile: "/System/Applications/Utilities/Terminal.app")
         let launcher = LauncherModel(actions: LauncherActions())
         launcher.prepare(scope: .root)
@@ -40,6 +43,53 @@ enum OpenTiming {
             print(String(format: "%@: median %.2f ms, p90 %.2f ms, %.2f M instructions, n %d", name,
                          sorted[sorted.count / 2], sorted[sorted.count * 9 / 10], work[work.count / 2], sorted.count))
         }
+        return 0
+    }
+
+    /// Add BANEYSPACES_RENDER_FIRST_LAUNCHER=cold or prepared to the open timing command.
+    /// Run each sample in a fresh process so both paths pay first-use costs. Never order a window.
+    /// The idle mode separately checks that the scheduled preparation actually runs.
+    private static func firstLauncher(mode: String) -> Int32 {
+        guard ["cold", "prepared", "idle"].contains(mode) else { return 2 }
+        var opens = 0
+        var actions = LauncherActions()
+        actions.willShow = { opens += 1 }
+        actions.sessionItems = { _ in
+            [LauncherItem(id: "fresh", section: "Sessions", title: "Session \(opens)", icon: .symbol("terminal"), run: {})]
+        }
+        let controller = LauncherController(actions: actions)
+        let start = Cost()
+        let ready: LauncherPanel?
+        if mode == "idle" {
+            let limit = Date().addingTimeInterval(5)
+            while controller.model.field == nil && Date() < limit {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            ready = controller.model.field?.window as? LauncherPanel
+        } else {
+            ready = mode == "prepared" ? controller.prepareHiddenPanel() : nil
+        }
+        if mode != "cold" {
+            guard let ready, !ready.isVisible, !ready.isKeyWindow, opens == 0, controller.prepareHiddenPanel() == nil else { return 1 }
+            CATransaction.flush()
+        }
+        let warm = Cost.since(start)
+        // A stale frame must not survive the actual open.
+        ready?.setContentSize(NSSize(width: 321, height: 123))
+        let requested = Cost()
+        let panel = controller.layoutForOpening(scope: .root)
+        draw(panel)
+        let cost = Cost.since(requested)
+        guard ready == nil || ready === panel, !panel.isVisible, !panel.isKeyWindow,
+              opens == 1, controller.model.items.first?.title == "Session 1",
+              panel.frame.height == 512, let field = controller.model.field,
+              panel.initialFirstResponder === field, field.currentEditor() == nil,
+              controller.prepareHiddenPanel() == nil else { return 1 }
+        guard controller.layoutForOpening(scope: .root) === panel, opens == 2,
+              controller.model.items.first?.title == "Session 2" else { return 1 }
+        if mode == "idle" { print("idle preparation passed"); return 0 }
+        print(String(format: "first launcher %@ prepare %.2f ms %.2f M open %.2f ms %.2f M",
+                     mode, warm.ms, warm.work, cost.ms, cost.work))
         return 0
     }
 
