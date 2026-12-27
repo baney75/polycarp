@@ -323,7 +323,7 @@ final class NewTabHostTests: XCTestCase {
     func testHeliumSpacesAndThemeFolderSafeguardsAreWired() throws {
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let alongside = try XCTUnwrap(SourceText.block(after: "private func parkAlongside(", in: spaces))
-        XCTAssertTrue(alongside.contains("WindowMoves.bounds(of:") && alongside.contains("!isMinimized(id)"),
+        XCTAssertTrue(alongside.contains("WindowMoves.places(of:") && alongside.contains("place.bounds") && alongside.contains("!isMinimized(id)"),
                       "parkAlongside reads bounds from WindowServer and cached minimized state")
         XCTAssertFalse(alongside.contains("w.frame"), "parkAlongside must not fall back to main-thread AX w.frame")
         XCTAssertTrue(alongside.contains("WindowMoves.move("), "parkAlongside moves in parallel lanes")

@@ -2400,12 +2400,14 @@ final class Spaces {
         if model.shown.count > 1 {
             for (d, n) in model.shown { carry(model.windows(on: n), to: d) }
         }
-        let parkedApps = parkedPids()
+        let direct = Set(NSRunningApplication.runningApplications(withBundleIdentifier: Catalog.steamHost)
+            .filter { !$0.isTerminated && ScanApps.movesDirectly($0.bundleIdentifier) }.map(\.processIdentifier))
+        let parkedApps = parkedPids().union(direct)
         // An app whose window a switch held for a workspace not shown goes out of sight with that workspace.
         let heldAway = Set(pendingLayout.values.filter { heldWindows.contains($0.window) && !model.isShown($0.workspace) }.map(\.pid))
         let how = Concealment(plan: plan, owner: TilingProbe.switchOwners(windows.mapValues(\.pid), probe: probe?.pids ?? []),
                               alsoShown: waiting, neverHidden: parkedApps,
-                              alsoHidden: heldAway)
+                              alsoHidden: heldAway, direct: direct)
         // One tiling keeps in the corner stays there.
         for id in plan.show where stowed[id] != nil { saved.frames[id] = nil }
         let home = plan.show.compactMap { id -> (Window, CGRect)? in
@@ -2413,7 +2415,7 @@ final class Spaces {
             return (w, frame)
         }
         // Parked windows go home first, unseen; only then do their apps show.
-        bringHome(home, screens: screens, gen: gen) { [self] in
+        bringHome(home, screens: screens, gen: gen, direct: direct) { [self] in
         // From scanned (or fullscreen, after leaving full screen and scanning again) to here:
         // planning the switch, carrying windows between displays and bringing parked windows home.
         clock.mark(.home)
@@ -2433,6 +2435,7 @@ final class Spaces {
         // A hidden app that didn't answer couldn't move its windows home; now shown, it may.
         // Even one that animates its moves: a slide beats a window missing from its workspace.
         for (w, frame) in home where saved.frames[w.id] != nil {
+            if direct.contains(w.pid), isMinimized(w.id) || minimizedJustNow(w.id) { continue }
             if restore(w, to: frame, screens: screens) { saved.frames[w.id] = nil }
         }
         clock.mark(.unhidden)
@@ -2533,8 +2536,14 @@ final class Spaces {
         // Nothing left that depends on focus: finish now. An empty workspace still waits for
         // BaneySpaces to be in front, or the Finder fallback would fire on stale information.
         let waitForFocus = !deferred.isEmpty || (moveFocus && target == nil) || leavingParked != nil
-        if !waitForFocus || Windows.focusedPid() == frontPid { return done() }
-        waitUntil(timeout: 0.5, interval: 0.01, { Windows.focusedPid() == frontPid }, then: done)
+        func focused() -> Bool {
+            if Windows.focusedPid() == frontPid { return true }
+            guard raised, let target, direct.contains(target.pid) else { return false }
+            return ScanApps.menuHandoff(frontBundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                                        target: target.id, top: Windows.stacking(of: self.windows).first?.id)
+        }
+        if !waitForFocus || focused() { return done() }
+        waitUntil(timeout: 0.5, interval: 0.01, focused, then: done)
         }
     }
 
@@ -2615,7 +2624,7 @@ final class Spaces {
         // Apps with a window here parked theirs already (`parkAlongside`).
         // On a native full-screen Space the window server lists only that Space, so "not listed" says nothing about a window.
         lazy var inSight: Set<WindowID>? = DockSpaces.current().unsafe ? nil : Windows.onScreenIDs()
-        let there = how.park.compactMap { windows[$0] }.filter { !how.showApps.contains($0.pid) }.filter { w in
+        let there = how.park.compactMap { windows[$0] }.filter { !how.showApps.contains($0.pid) && !how.direct.contains($0.pid) }.filter { w in
             // Hidden by its own app (a tool's reused window): nothing to park, and a record would say Polycarp put it away.
             saved.frames[w.id] != nil || saved.hiddenApps.contains(w.pid) || (inSight?.contains(w.id) ?? true)
                 || (NSRunningApplication(processIdentifier: w.pid)?.isHidden ?? false)
@@ -2631,7 +2640,7 @@ final class Spaces {
         // A parked-list app BaneySpaces hid earlier (it was busy, or a park failed) parks while
         // still hidden, and shows once that worked, even with nothing left to park.
         let hiddenByUs = parkedApps.filter { pid in
-            !how.showApps.contains(pid) && saved.hiddenApps.contains(pid) && NSRunningApplication(processIdentifier: pid)?.isHidden == true
+            !how.direct.contains(pid) && !how.showApps.contains(pid) && saved.hiddenApps.contains(pid) && NSRunningApplication(processIdentifier: pid)?.isHidden == true
                 && !UnhideUndoesMoves.contains(pid)
         }
         guard !todo.isEmpty || !hiddenByUs.isEmpty else { return then() }
@@ -2713,12 +2722,19 @@ final class Spaces {
     /// The read-back above is from before the unhide, and unhiding can undo the move: T3 Code's window jumped back 20 ms later and
     /// sat in sight on the wrong workspace. So look again once it's had time. One that came back is moved in plain sight, and
     /// remembered so it never goes through this again. One that still won't stay is hidden after all.
-    private func recheckParked(_ moved: [Window], spot: CGPoint, screens: [CGRect], gen: Int) {
+    private func recheckParked(_ moved: [Window], spot: CGPoint, screens: [CGRect], gen: Int, direct: Bool = false) {
         guard !moved.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + ParkRecheck.afterUnhide) { [self] in
             guard gen == generation, active else { return }
             let returned = cameBack(moved, screens: screens)
             guard !returned.isEmpty else { return }
+            if direct {
+                WindowMoves.move(returned.filter { w in
+                    windows[w.id]?.pid == w.pid && saved.frames[w.id] != nil &&
+                        NSRunningApplication(processIdentifier: w.pid)?.isHidden == false && !isMinimized(w.id) && !minimizedJustNow(w.id)
+                }, to: spot)
+                return
+            }
             for pid in Set(returned.map(\.pid)) { UnhideUndoesMoves.remember(pid) }
             Trace.log("parked: \(Set(returned.map(\.appName)).sorted().joined(separator: ", ")) came back when unhidden; moving in plain sight")
             returned.forEach { $0.setOrigin(spot) }
@@ -2735,14 +2751,20 @@ final class Spaces {
     private func parkAlongside(_ how: Concealment, screens: [CGRect]) {
         let spot = Geometry.hidingSpot(screens: screens)
         let candidates = how.park.compactMap { id -> Window? in
-            guard let w = windows[id], how.showApps.contains(w.pid), !isMinimized(id) else { return nil }
+            guard let w = windows[id], how.showApps.contains(w.pid) || how.direct.contains(w.pid), !isMinimized(id) else { return nil }
+            if how.direct.contains(w.pid) {
+                guard Windows.isResponsive(w.pid), !minimizedJustNow(id),
+                      NSRunningApplication(processIdentifier: w.pid)?.isHidden == false else { return nil }
+            }
             return w
         }
         guard !candidates.isEmpty else { return }
-        let bounds = WindowMoves.bounds(of: Set(candidates.map(\.id)))
+        let places = WindowMoves.places(of: Set(candidates.map(\.id)))
         var toPark: [Window] = []
         for w in candidates {
-            guard let f = bounds[w.id] else { continue }
+            guard let place = places[w.id] else { continue }
+            let f = place.bounds
+            if how.direct.contains(w.pid), !place.onScreen || Geometry.isStranded(f, screens: screens) { continue }
             if saved.frames[w.id] == nil {
                 saved.frames[w.id] = f
             } else if Geometry.isStranded(f, screens: screens) {
@@ -2752,22 +2774,26 @@ final class Spaces {
         }
         guard !toPark.isEmpty else { return }
         WindowMoves.move(toPark, to: spot)
+        recheckParked(toPark.filter { how.direct.contains($0.pid) }, spot: spot, screens: screens, gen: generation, direct: true)
     }
 
     /// Brings parked windows back to where they stood, unseen. A window whose whole path is
     /// behind other windows moves in place, and so does one whose app has windows in sight
     /// (hiding it would make those blink). Any other moves while its app is hidden for a
     /// moment. Either way the move finishes before anything in front of it goes away.
-    private func bringHome(_ moves: [(Window, CGRect)], screens: [CGRect], gen: Int, then: @escaping () -> Void) {
+    private func bringHome(_ moves: [(Window, CGRect)], screens: [CGRect], gen: Int, direct: Set<pid_t>, then: @escaping () -> Void) {
         guard !moves.isEmpty else { return then() }
         // A window whose app doesn't answer can't move now; it isn't waited for.
         let server = WindowMoves.bounds(of: Set(moves.map(\.0.id)))
-        let targets = WindowMoves.targets(moves, screens: screens, bounds: server)
+        let targets = WindowMoves.targets(moves.filter { w, _ in
+            !direct.contains(w.pid) || (!isMinimized(w.id) && !minimizedJustNow(w.id))
+        }, screens: screens, bounds: server)
         guard !targets.isEmpty else { return then() }
         let moving = Set(targets.map(\.window.id))
         lazy var inSight = Windows.pidsInSight(screens: screens)
         let exposed = targets.filter { m in
             let w = m.window
+            if direct.contains(w.pid) { return false }
             if NSRunningApplication(processIdentifier: w.pid)?.isHidden == true { return true }
             return !inSight.contains(w.pid) && !Windows.isCovered(w.id, ignoring: moving, apps: [], path: (server[w.id] ?? .null).union(m.to))
         }

@@ -223,6 +223,8 @@ public struct Concealment: Equatable {
     public var hideApps: Set<Int32>
     public var showApps: Set<Int32>
     public var park: [WindowID]
+    /// These owners cannot be hidden even temporarily. Move their windows before releasing the screen hold.
+    public var direct: Set<Int32>
 
     /// `alsoShown` are apps coming back for a window not listed yet (one from the saved layout
     /// whose app hasn't answered): they stay shown, and their other windows are parked.
@@ -230,9 +232,10 @@ public struct Concealment: Equatable {
     /// `alsoHidden` are apps with a window held for a workspace not shown (`UnansweredWindows`): hidden like an app
     /// whose windows are all elsewhere, unless they are kept for a window here.
     public init(plan: SwitchPlan, owner: [WindowID: Int32], alsoShown: Set<Int32> = [], neverHidden: Set<Int32> = [],
-                alsoHidden: Set<Int32> = []) {
+                alsoHidden: Set<Int32> = [], direct: Set<Int32> = []) {
         let shown = Set(plan.show.compactMap { owner[$0] }).union(alsoShown)
-        let kept = shown.union(neverHidden)
+        self.direct = direct
+        let kept = shown.union(neverHidden).union(direct)
         showApps = shown
         hideApps = Set(plan.hide.compactMap { owner[$0] }).union(alsoHidden).subtracting(kept)
         park = plan.hide.filter { owner[$0].map(kept.contains) ?? false }
