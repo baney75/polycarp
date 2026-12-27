@@ -102,7 +102,7 @@ final class TemporaryPanels {
         let managed = tiles()
         queue.async { [weak self] in
             guard lookup.valid else { return }
-            let snapshot = Self.snapshot(pid)
+            let snapshot = Self.snapshot(pid, lookup)
             DispatchQueue.main.async { [weak self] in
                 guard let self, lookup.valid else { return }
                 let editors = snapshot?.editors ?? []
@@ -168,7 +168,7 @@ final class TemporaryPanels {
         var focused: AXUIElement?
     }
 
-    private static func snapshot(_ pid: pid_t) -> Snapshot? {
+    private static func snapshot(_ pid: pid_t, _ lookup: TemporaryPanel.Session<AXUIElement>.Inspection) -> Snapshot? {
         let ax = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(ax, 0.1)
         guard let list: [AXUIElement] = ax.value(kAXWindowsAttribute),
@@ -202,7 +202,7 @@ final class TemporaryPanels {
             }
         }
         // With several surfaces the focused editor can be below a toast or another editor.
-        if result.visible.count > 1 || result.visible.count > result.editors.count {
+        if lookup.needsFocus(visible: result.visible.count, editors: result.editors.count) {
             result.focused = ax.value(kAXFocusedWindowAttribute)
         }
         return result

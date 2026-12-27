@@ -380,6 +380,27 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testSoleDismissedEditorCanTakeFocusWithoutBeingPresentedAgain() throws {
+        for focused in [77, nil] {
+            let s = Session(same: ==)
+            let initial = try XCTUnwrap(s.begin())
+            XCTAssertFalse(initial.needsFocus(visible: 1, editors: 1))
+            XCTAssertTrue(initial.needsFocus(visible: 2, editors: 2))
+            XCTAssertNotNil(s.accept(77, foremost: true, for: initial))
+            s.clear()
+            s.opened(78)
+            XCTAssertNotNil(s.accept(78, foremost: true, for: try XCTUnwrap(s.begin())))
+            XCTAssertTrue(s.removed(78, closed: true, at: 1))
+            let note = try XCTUnwrap(s.focusChanged())
+            XCTAssertFalse(note.needsFocus(visible: 0, editors: 0))
+            XCTAssertTrue(note.needsFocus(visible: 1, editors: 1))
+            XCTAssertNil(s.observed(visible: [77], editors: [77], for: note, focused: focused, at: 1.005))
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), focused == nil ? 1 : nil)
+            XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+            XCTAssertFalse(s.holding)
+        }
+    }
+
     func testOnlyConfirmedCompetingFocusCancelsAnEditorClose() throws {
         for competing in [true, false] {
             let session = Session(same: ==)

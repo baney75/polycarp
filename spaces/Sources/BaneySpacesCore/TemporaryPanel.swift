@@ -188,6 +188,13 @@ public enum TemporaryPanel {
         public struct Inspection {
             fileprivate let gate: WriteGate
             fileprivate let pass: Int
+            fileprivate let blocked: Bool
+
+            // After a clear, even the only visible editor might be one we cannot
+            // present again. Its explicit focus still supersedes a recent close.
+            public func needsFocus(visible: Int, editors: Int) -> Bool {
+                visible > 0 && (blocked || visible > 1 || editors == 0)
+            }
             public var valid: Bool { gate.open(pass) }
         }
 
@@ -195,7 +202,7 @@ public enum TemporaryPanel {
             guard !blocked || !pending.isEmpty || holding || closedAt != nil else { return nil }
             gate.cut()
             phase = .inspecting
-            return Inspection(gate: gate, pass: gate.pass)
+            return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
         }
 
         func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {
