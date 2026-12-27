@@ -19,9 +19,11 @@ public enum TemporaryPanel {
                        y: (area.minY + max(0, (area.height - frame.height) / 2)).rounded())
     }
 
-    /// Search the whole owner stack. A settings window can precede the capture editor.
-    public static func editor<Element>(in stack: [Element], owner: String?, title: (Element) -> String?) -> Element? {
-        stack.first { element in title(element).map { isEditor(owner: owner, title: $0) } ?? false }
+    public static func ordinaryChildren<Child>(_ children: [Child], role: (Child) -> String?) -> Bool {
+        children.allSatisfy { child in
+            guard let role = role(child) else { return false }
+            return role != "AXSheet" && role != "AXWindow"
+        }
     }
 
     /// Check every covering tile, but the focused window only once per app. Either can have a sheet.
@@ -52,44 +54,76 @@ public enum TemporaryPanel {
     public final class Session<Element> {
         private let same: (Element, Element) -> Bool
         private let gate = WriteGate()
-        private var held: (element: Element, placement: Placement)?
-        private var pending: Element?
+        private var placements: [(element: Element, placement: Placement)] = []
+        private var pending: [Element] = []
         private var blocked = false
-        private var foremost = false
+        private var presenting: Int?
+        private var foremost: Element?
         private var closedAt: Double?
 
         public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
-        public var holding: Bool { held != nil }
+        public var holding: Bool { !placements.isEmpty }
 
         public func clear(restart: Bool = false) {
             gate.cut()
             blocked = !restart
-            held = nil
-            pending = nil
-            focusChanged()
+            placements.removeAll()
+            pending.removeAll()
+            forgetFront()
         }
 
-        public func focusChanged() {
-            foremost = false
+        private func forgetFront() {
+            foremost = nil
             closedAt = nil
         }
 
-        public func opened(_ element: Element) {
-            focusChanged()
-            pending = element
+        /// A focus note from the owner may simply precede the editor's destruction.
+        /// Wait for the new window list before treating it as a different choice.
+        @discardableResult
+        public func focusChanged(owner: Bool = true) -> Inspection? {
+            if !owner { forgetFront() }
+            return owner || holding ? begin() : nil
         }
 
-        /// Do not cancel B's creation when A's destroy notification arrives late.
+        public func opened(_ element: Element) {
+            forgetFront()
+            if !pending.contains(where: { same($0, element) }) { pending.append(element) }
+        }
+
+        /// nil is an inconclusive read. A complete observation can retire missing editors
+        /// and rule out unrelated creations without forgetting another editor's placement.
+        public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection) -> (Int, Placement)? {
+            guard lookup.valid, let visible else { return nil }
+            placements.removeAll { old in !editors.contains { same(old.element, $0) } }
+            pending.removeAll { new in
+                visible.contains { same(new, $0) } && !editors.contains { same(new, $0) }
+            }
+            guard let front = visible.first else { return nil }
+            for (index, element) in editors.enumerated() {
+                if let placement = accept(element, foremost: same(front, element), for: lookup) { return (index, placement) }
+            }
+            forgetFront()
+            return nil
+        }
+
+        /// Keep a replacement's discovery alive when its predecessor closes.
         @discardableResult
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
-            if let pending, same(pending, element) { self.pending = nil; gate.cut() }
-            guard let held, same(held.element, element) else { return false }
-            if pending == nil { gate.cut() }
-            self.held = nil
-            blocked = true
-            closedAt = closed && foremost ? time : nil
-            foremost = false
-            return true
+            let wasHeld = placements.contains { same($0.element, element) }
+            let wasPending = pending.contains { same($0, element) }
+            let wasFront = foremost.map { same($0, element) } == true
+            guard wasHeld || wasPending || wasFront else { return false }
+            if wasFront {
+                closedAt = closed ? time : nil
+                foremost = nil
+            }
+            pending.removeAll { same($0, element) }
+            placements.removeAll { same($0.element, element) }
+            // An unclassified toast may coexist with a presentation. Only a lookup, never
+            // a write for the disappearing editor, may survive its removal.
+            if pending.isEmpty || presenting == gate.pass { gate.cut() }
+            if wasHeld || wasFront { blocked = true }
+            return wasHeld
         }
 
         public struct Inspection {
@@ -99,34 +133,33 @@ public enum TemporaryPanel {
         }
 
         public func begin() -> Inspection? {
-            guard !blocked || pending != nil else { return nil }
+            guard !blocked || !pending.isEmpty || holding || closedAt != nil else { return nil }
             gate.cut()
             return Inspection(gate: gate, pass: gate.pass)
         }
 
-        public func accept(_ element: Element?, foremost: Bool, for lookup: Inspection) -> Placement? {
+        func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {
             guard lookup.valid else { return nil }
-            guard let element else {
-                held = nil
-                self.foremost = false
+            let existing = placements.first { same($0.element, element) }
+            guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else {
+                forgetFront()
                 return nil
             }
-            guard !blocked || pending.map({ same($0, element) }) == true else { return nil }
-            blocked = false
-            pending = nil
-            self.foremost = foremost
+            pending.removeAll { same($0, element) }
+            presenting = lookup.pass
+            self.foremost = foremost ? element : nil
             closedAt = nil
-            if let held, same(held.element, element) { return held.placement }
+            if let existing { return existing.placement }
             let placement = Placement()
-            held = (element, placement)
+            placements.append((element, placement))
             return placement
         }
 
         /// Consume a stale accessory activation only on the first tap following this editor.
         public func switchFrom(front: WindowID?, ownerActive: Bool, underneath: WindowID?, at time: Double) -> WindowID? {
-            defer { focusChanged() }
+            defer { forgetFront() }
             let recent = closedAt.map { time >= $0 && time - $0 < WindowSwitchOrder.landing } ?? false
-            return front ?? (ownerActive && (foremost || recent) ? underneath : nil)
+            return front ?? (ownerActive && ((holding && foremost != nil) || recent) ? underneath : nil)
         }
     }
 }

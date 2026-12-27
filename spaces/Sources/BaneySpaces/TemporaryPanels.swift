@@ -19,9 +19,8 @@ final class TemporaryPanels {
             session.opened(element)
             inspect()
         case .destroyed, .minimized:
-            if session.removed(element, closed: note == .destroyed, at: ProcessInfo.processInfo.systemUptime) {
-                watcher.watchWindows([])
-            }
+            session.removed(element, closed: note == .destroyed, at: ProcessInfo.processInfo.systemUptime)
+            if !session.holding { watcher.watchWindows([]) }
         }
     })
 
@@ -80,24 +79,22 @@ final class TemporaryPanels {
     }
 
     func activated(_ owner: NSRunningApplication) -> Bool {
-        session.focusChanged()
         guard owner.bundleIdentifier == TemporaryPanel.bundle else {
-            if session.holding { inspect() }
+            changed(owner.processIdentifier)
             return false
         }
         if !owns(owner.processIdentifier) { watch(owner) }
-        else { watcher.retry(); inspect() }
+        else { watcher.retry(); changed(owner.processIdentifier) }
         return true
     }
 
     func changed(_ owner: pid_t) {
-        session.focusChanged()
-        if owns(owner) || session.holding { inspect() }
+        if let lookup = session.focusChanged(owner: owns(owner)) { inspect(lookup) }
     }
 
-    private func inspect() {
+    private func inspect(_ pending: TemporaryPanel.Session<AXUIElement>.Inspection? = nil) {
         guard let app, !app.isTerminated, !app.isHidden else { return clear() }
-        guard let lookup = session.begin() else { return }
+        guard let lookup = pending ?? session.begin() else { return }
         let pid = app.processIdentifier
         let areas = Windows.displays().map {
             TilingRead.area(frame: $0.frame, visible: $0.visible, bar: Tiling.reach(into: $0.key))
@@ -105,14 +102,15 @@ final class TemporaryPanels {
         let managed = tiles()
         queue.async { [weak self] in
             guard lookup.valid else { return }
-            let (editor, foremost) = Self.editor(pid)
+            let snapshot = Self.snapshot(pid)
             DispatchQueue.main.async { [weak self] in
                 guard let self, lookup.valid else { return }
-                guard let placement = session.accept(editor?.element, foremost: foremost, for: lookup), let editor else {
-                    watcher.watchWindows([])
-                    return
-                }
-                watcher.watchWindows([(pid, editor.id, editor.element)])
+                let editors = snapshot?.editors ?? []
+                let presentation = session.observed(visible: snapshot?.visible, editors: editors.map(\.element), for: lookup)
+                guard snapshot != nil else { return }
+                watcher.watchWindows(editors.map { (pid, $0.id, $0.element) })
+                guard let (index, placement) = presentation else { return }
+                let editor = editors[index]
                 queue.async {
                     Self.present(editor, areas: areas, placement: placement, managed: managed, valid: { lookup.valid })
                 }
@@ -144,35 +142,47 @@ final class TemporaryPanels {
         guard element.string(kAXRoleAttribute) == kAXWindowRole,
               element.string(kAXSubroleAttribute) == kAXStandardWindowSubrole,
               (element.value(kAXModalAttribute) as NSNumber?)?.boolValue == false,
-              let children: [AXUIElement] = element.value(kAXChildrenAttribute), children.count <= 32 else { return false }
-        for child in children {
-            guard let role = child.string(kAXRoleAttribute), role != kAXSheetRole, role != kAXWindowRole else { return false }
-        }
-        return true
+              let children: [AXUIElement] = element.value(kAXChildrenAttribute) else { return false }
+        return TemporaryPanel.ordinaryChildren(children) { $0.string(kAXRoleAttribute) }
     }
 
     private static func stack() -> [WindowID] {
         Array(WindowStack(CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)))
     }
 
-    private static func editor(_ pid: pid_t) -> (Window?, Bool) {
+    /// nil means the observation did not finish. An empty, successful list is different.
+    private struct Snapshot {
+        var visible: [AXUIElement] = []
+        var editors: [Window] = []
+    }
+
+    private static func snapshot(_ pid: pid_t) -> Snapshot? {
         let ax = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(ax, 0.1)
-        guard let list: [AXUIElement] = ax.value(kAXWindowsAttribute), !list.isEmpty else { return (nil, false) }
-        let byID = Dictionary(list.compactMap { w in w.windowID.map { ($0, w) } }, uniquingKeysWith: { a, _ in a })
-        let visible = stack().filter { byID[$0] != nil }
-        let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-        let found = TemporaryPanel.editor(in: visible, owner: owner) { id in
-            guard let element = byID[id] else { return nil }
+        guard let list: [AXUIElement] = ax.value(kAXWindowsAttribute),
+              let sample = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID),
+              let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
+        var byID = [WindowID: AXUIElement]()
+        for element in list {
             AXUIElementSetMessagingTimeout(element, 0.1)
-            guard element.string(kAXRoleAttribute) == kAXWindowRole,
-                  element.string(kAXSubroleAttribute) == kAXSystemDialogSubrole,
-                  (element.value(kAXModalAttribute) as NSNumber?)?.boolValue == false,
-                  (element.value(kAXMinimizedAttribute) as NSNumber?)?.boolValue == false,
-                  !element.bool("AXFullScreen") else { return nil }
-            return element.string(kAXTitleAttribute)
+            guard let id = element.windowID else { return nil }
+            byID[id] = element
         }
-        guard let id = found, let element = byID[id] else { return (nil, false) }
-        return (Window(id: id, element: element, pid: pid, appName: "Yapshot"), id == visible.first)
+        var result = Snapshot()
+        for id in WindowStack(sample) {
+            guard let element = byID[id] else { continue }
+            result.visible.append(element)
+            guard let role = element.string(kAXRoleAttribute), let subrole = element.string(kAXSubroleAttribute) else { return nil }
+            if role == kAXWindowRole, subrole == kAXSystemDialogSubrole {
+                guard let title = element.string(kAXTitleAttribute),
+                      let modal: NSNumber = element.value(kAXModalAttribute),
+                      let minimized: NSNumber = element.value(kAXMinimizedAttribute) else { return nil }
+                if TemporaryPanel.isEditor(owner: owner, title: title), !modal.boolValue, !minimized.boolValue,
+                   !element.bool("AXFullScreen") {
+                    result.editors.append(Window(id: id, element: element, pid: pid, appName: "Yapshot"))
+                }
+            }
+        }
+        return result
     }
 }

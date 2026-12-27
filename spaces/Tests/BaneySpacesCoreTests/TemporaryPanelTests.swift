@@ -23,9 +23,10 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertNil(TemporaryPanel.center(frame.offsetBy(dx: 1800, dy: 0), areas: areas))
     }
 
-    func testDiscoverySkipsSettingsAndChecksEachCoverIndependentlyOfFocus() {
-        let visible = ["Yapshot Settings", "Capture & Redact"]
-        XCTAssertEqual(TemporaryPanel.editor(in: visible, owner: TemporaryPanel.bundle, title: { $0 }), visible.last)
+    func testDiscoverySkipsSettingsAndChecksEachCoverIndependentlyOfFocus() throws {
+        let session = Session(same: ==)
+        XCTAssertNotNil(session.observed(visible: [12, 77], editors: [77], for: try XCTUnwrap(session.begin())))
+        XCTAssertNil(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 0))
         var focuses = [Int32]()
         func mayRaise(_ stack: [WindowID], focus: WindowID? = 1, modal: WindowID? = nil) -> Bool {
             TemporaryPanel.mayRaise(77, stack: stack, tile: { $0 <= 2 ? (42, $0) : nil },
@@ -97,7 +98,7 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertNil(session.begin())
         session.clear(restart: true)
         XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
-        XCTAssertNil(session.accept(nil, foremost: false, for: try XCTUnwrap(session.begin())))
+        XCTAssertNil(session.observed(visible: [], editors: [], for: try XCTUnwrap(session.begin())))
         XCTAssertFalse(session.holding)
     }
 
@@ -129,7 +130,7 @@ final class TemporaryPanelTests: XCTestCase {
         try close(at: 4)
         XCTAssertEqual(tap(5), 1) // Expired.
         try close(at: 6)
-        session.focusChanged()
+        session.focusChanged(owner: false)
         XCTAssertEqual(tap(6.01), 1)
         try close(at: 7)
         session.clear()
@@ -137,5 +138,81 @@ final class TemporaryPanelTests: XCTestCase {
         try close(at: 8)
         session.opened(12)
         XCTAssertEqual(tap(8.01), 1)
+        try close(at: 9)
+        let note = try XCTUnwrap(session.focusChanged())
+        XCTAssertNil(session.observed(visible: [12], editors: [], for: note))
+        XCTAssertEqual(tap(9.01), 1, "Settings actually took focus")
+    }
+
+    func testOwnerFocusNoteOnEitherSideOfDestructionKeepsTheFirstTap() throws {
+        for focusFirst in [true, false] {
+            let session = Session(same: ==)
+            XCTAssertNotNil(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+            if focusFirst {
+                let note = try XCTUnwrap(session.focusChanged())
+                XCTAssertNil(session.observed(visible: [], editors: [], for: note))
+            }
+            session.removed(77, closed: true, at: 1)
+            if !focusFirst {
+                let note = try XCTUnwrap(session.focusChanged())
+                XCTAssertNil(session.observed(visible: [], editors: [], for: note))
+            }
+            XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1)
+        }
+    }
+
+    func testEditorAndToastCanArriveInEitherOrderAfterSwitch() throws {
+        for events in [[78, 12], [12, 78]] {
+            let session = Session(same: ==)
+            session.clear()
+            session.opened(events[0])
+            let first = try XCTUnwrap(session.begin())
+            session.opened(events[1])
+            let second = try XCTUnwrap(session.begin())
+            XCTAssertFalse(first.valid)
+            XCTAssertNotNil(session.observed(visible: [12, 78], editors: [78], for: second))
+            session.removed(78, closed: true, at: 1)
+            XCTAssertNil(session.begin(), "The unrelated toast must have been classified and discarded")
+        }
+    }
+
+    func testFailedReadBetweenSuccessfulInspectionsPreservesADrag() throws {
+        let session = Session(same: ==)
+        let original = try XCTUnwrap(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+        original.centerOnce { true }
+        XCTAssertNil(session.observed(visible: nil, editors: [], for: try XCTUnwrap(session.begin())))
+        XCTAssertTrue(session.holding)
+        let retry = try XCTUnwrap(session.accept(77, foremost: true, for: try XCTUnwrap(session.begin())))
+        XCTAssertTrue(original === retry)
+        retry.centerOnce { XCTFail("Temporary read failure must not undo a drag"); return true }
+    }
+
+    func testSwitchKeepsADismissedAfterBArrivesAndRemembersEachDrag() throws {
+        let session = Session(same: ==)
+        func inspect(_ id: Int) throws -> TemporaryPanel.Placement? {
+            session.accept(id, foremost: true, for: try XCTUnwrap(session.begin()))
+        }
+        XCTAssertNotNil(try inspect(77))
+        session.clear()
+        session.opened(78)
+        let b = try XCTUnwrap(inspect(78))
+        XCTAssertNil(try inspect(77))
+        session.opened(79)
+        let c = try XCTUnwrap(inspect(79))
+        XCTAssertTrue(try inspect(78) === b)
+        XCTAssertTrue(try inspect(79) === c)
+        XCTAssertNil(try inspect(77))
+        session.opened(77)
+        XCTAssertNotNil(try inspect(77))
+    }
+
+    func testCoverHasNoArbitraryThirtyTwoChildLimit() throws {
+        for count in [32, 33] {
+            let children = Array(repeating: "AXButton", count: count)
+            XCTAssertTrue(TemporaryPanel.ordinaryChildren(children) { $0 })
+            for forbidden in ["AXSheet", "AXWindow"] {
+                XCTAssertFalse(TemporaryPanel.ordinaryChildren(children + [forbidden]) { $0 })
+            }
+        }
     }
 }
