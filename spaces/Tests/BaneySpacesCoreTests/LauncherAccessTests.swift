@@ -47,6 +47,30 @@ extension LauncherAccessTests {
 }
 
 extension LauncherAccessTests {
+    func testIdlePreparationCannotOpenSearchOrConsumeTheFirstOpenClock() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
+        let controller = try XCTUnwrap(SourceText.block(after: "final class LauncherController", in: code))
+        let setup = try XCTUnwrap(SourceText.block(after: "init(actions:", in: controller))
+        XCTAssertTrue(setup.contains("CFRunLoopActivity.beforeWaiting.rawValue, false"))
+        XCTAssertTrue(setup.contains("self?.prepareHiddenPanel()"))
+        let warm = try XCTUnwrap(SourceText.block(after: "func prepareHiddenPanel(", in: controller))
+        XCTAssertTrue(warm.contains("guard panel == nil, prepared == nil"))
+        XCTAssertTrue(warm.contains("prepared = p"))
+        XCTAssertTrue(warm.contains("layoutSubtreeIfNeeded()"))
+        for forbidden in ["panel = p", "model.prepare", "makeKey", "orderFront", "focusSearch", "watchClicksElsewhere"] {
+            XCTAssertFalse(warm.contains(forbidden), forbidden)
+        }
+        let layout = try XCTUnwrap(SourceText.block(after: "func layoutForOpening(", in: controller))
+        XCTAssertTrue(layout.contains("panel ?? prepared ?? makePanel()"))
+        XCTAssertTrue(layout.contains("prepared = nil"))
+        XCTAssertTrue(layout.contains("model.prepare(scope: scope)"))
+        XCTAssertTrue(layout.contains("place(p, on: NSScreen.screens"))
+        let show = try XCTUnwrap(SourceText.block(after: "func show(scope:", in: controller))
+        XCTAssertTrue(show.contains("layoutForOpening(scope: scope)"))
+        XCTAssertTrue(show.contains("if takeKeys { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless()"))
+        XCTAssertTrue(show.contains("if takeKeys { p.focusSearch() }"))
+    }
+
     func testSearchFocusIsRepairedBeforeTypingButOnlyInTheKeyPanel() throws {
         let code = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
         let send = try XCTUnwrap(SourceText.block(after: "override func sendEvent(", in: code))
