@@ -76,7 +76,9 @@ public enum TemporaryPanel {
         private var pending: [Element] = []
         // A stale owner snapshot may still list a window after its removal.
         private var retired: [(element: Element, pass: Int)] = []
-        private var blocked = false
+        private enum Discovery { case startup, retired, dismissed }
+        private var discovery = Discovery.startup
+        private var blocked: Bool { discovery != .startup }
         private enum Phase { case idle, inspecting, presented }
         private var phase = Phase.idle
         private var foremost: Element?
@@ -87,7 +89,7 @@ public enum TemporaryPanel {
 
         public func clear(restart: Bool = false) {
             gate.cut()
-            blocked = !restart
+            discovery = restart ? .startup : .dismissed
             phase = .idle
             placements.removeAll()
             pending.removeAll()
@@ -111,6 +113,10 @@ public enum TemporaryPanel {
         public func opened(_ element: Element) {
             // Creation alone says nothing about focus. Toasts come and go without taking it.
             retired.removeAll { same($0.element, element) }
+            remember(element)
+        }
+
+        private func remember(_ element: Element) {
             if !pending.contains(where: { same($0, element) }) { pending.append(element) }
         }
 
@@ -129,6 +135,11 @@ public enum TemporaryPanel {
                 old.pass != lookup.pass && !unknown(old.element) && !known(old.element)
             }
             func removed(_ e: Element) -> Bool { retired.contains { same($0.element, e) } }
+            // Existing windows at startup never sent a creation note. After a
+            // workspace clear, only a genuine open or restore can qualify one.
+            if discovery != .dismissed {
+                for element in unresolved where !removed(element) { remember(element) }
+            }
             if let prior = foremost, !unknown(prior), !known(prior) {
                 foremost = nil
                 closedAt = time
@@ -156,6 +167,13 @@ public enum TemporaryPanel {
             return accepted.isEmpty ? nil : accepted
         }
 
+        /// An overlapping editor can uncover a tile without a focus notification.
+        /// A lookup already in progress will check the live stack before raising.
+        public func refreshAfterRemoval(_ element: Element, closed: Bool, at time: Double) -> Inspection? {
+            guard removed(element, closed: closed, at: time), holding, phase != .inspecting else { return nil }
+            return begin()
+        }
+
         /// Keep a replacement's discovery alive when its predecessor closes.
         @discardableResult
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
@@ -180,7 +198,7 @@ public enum TemporaryPanel {
             if !holding && phase == .presented {
                 gate.cut()
                 phase = .idle
-                blocked = true
+                if discovery == .startup { discovery = .retired }
             }
             return wasHeld
         }

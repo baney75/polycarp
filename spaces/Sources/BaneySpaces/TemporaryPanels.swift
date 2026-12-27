@@ -19,8 +19,10 @@ final class TemporaryPanels {
             session.opened(element)
             inspect()
         case .destroyed, .minimized:
-            session.removed(element, closed: note == .destroyed, at: ProcessInfo.processInfo.systemUptime)
-            if !session.holding { watcher.watchWindows([]) }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let lookup = session.refreshAfterRemoval(element, closed: note == .destroyed, at: now) {
+                inspect(lookup)
+            } else if !session.holding { watcher.watchWindows([]) }
         }
     })
 

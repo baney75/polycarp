@@ -202,6 +202,75 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertFalse(next[1].placement.valid)
     }
 
+    func testRemovingAnOverlappingEditorRefreshesOnlyTheSurvivor() throws {
+        for closed in [true, false] {
+            let s = Session(same: ==)
+            let first = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: try XCTUnwrap(s.begin())))
+            for item in first { item.placement.centerOnce { true } }
+            let refresh = try XCTUnwrap(s.refreshAfterRemoval(77, closed: closed, at: 1))
+            XCTAssertFalse(first[0].placement.valid)
+            XCTAssertNil(s.refreshAfterRemoval(77, closed: closed, at: 1.001))
+            let next = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: refresh))
+            XCTAssertEqual(next.map(\.index), [1], "the old snapshot still lists the removed editor")
+            XCTAssertTrue(next[0].placement === first[1].placement)
+            next[0].placement.centerOnce { XCTFail("do not undo a drag"); return true }
+            XCTAssertNil(s.refreshAfterRemoval(78, closed: closed, at: 1.01))
+            XCTAssertFalse(refresh.valid)
+        }
+    }
+
+    func testUnidentifiedStartupEditorSurvivesMinimizationButNotDismissal() throws {
+        for clear in [false, true] {
+            let s = Session(same: ==)
+            let first = try XCTUnwrap(s.begin())
+            XCTAssertNotNil(s.observed(visible: [77, 78], editors: [77], for: first, unresolved: [78]))
+            s.removed(77, closed: false, at: 1)
+            XCTAssertFalse(first.valid)
+            if clear {
+                s.clear()
+                XCTAssertNil(s.focusChanged())
+                s.opened(12)
+                let toast = try XCTUnwrap(s.begin())
+                XCTAssertNil(s.observed(visible: [78, 12], editors: [], for: toast, unresolved: [78]))
+                XCTAssertNil(s.focusChanged(), "a dismissed editor cannot requalify through an incomplete read")
+            } else {
+                let retry = try XCTUnwrap(s.focusChanged())
+                let found = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: retry))
+                XCTAssertEqual(found.map(\.index), [1])
+            }
+        }
+    }
+
+    func testStartupDiscoveryLastsUntilTheRemainingCandidatesResolve() throws {
+        let s = Session(same: ==)
+        for old in [77, 78] {
+            let lookup = try XCTUnwrap(s.focusChanged())
+            let visible = [old, old + 1]
+            XCTAssertNotNil(s.observed(visible: visible, editors: [old], for: lookup, unresolved: [old + 1]))
+            XCTAssertNil(s.refreshAfterRemoval(old, closed: false, at: 1))
+        }
+        let final = try XCTUnwrap(s.focusChanged())
+        XCTAssertNotNil(s.observed(visible: [79], editors: [79], for: final))
+        XCTAssertNil(s.refreshAfterRemoval(79, closed: false, at: 2))
+        XCTAssertNil(s.focusChanged(), "no startup discovery is still pending")
+    }
+
+    func testFinishedStartupCandidatesCannotReopenRetiredEditors() throws {
+        for destroyed in [true, false] {
+            let s = Session(same: ==)
+            let startup = try XCTUnwrap(s.begin())
+            XCTAssertNotNil(s.observed(visible: [77, 78], editors: [77], for: startup, unresolved: [78]))
+            XCTAssertNil(s.refreshAfterRemoval(77, closed: false, at: 1))
+            if destroyed {
+                XCTAssertNil(s.refreshAfterRemoval(78, closed: true, at: 2))
+            } else {
+                let settings = try XCTUnwrap(s.focusChanged())
+                XCTAssertNil(s.observed(visible: [78], editors: [], for: settings))
+            }
+            XCTAssertNil(s.focusChanged())
+        }
+    }
+
     func testAllEditorsHavePlacementsBeforeAnotherFocusNote() throws {
         let session = Session(same: ==)
         let pass = try XCTUnwrap(session.begin())
