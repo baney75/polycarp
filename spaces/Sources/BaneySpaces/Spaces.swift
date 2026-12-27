@@ -53,7 +53,8 @@ final class Spaces {
     }
     /// Bumped by every switch and by `suspend()`. A timer or callback from an earlier switch
     /// checks it and stands down, so late work never lands on top of newer work.
-    private var generation = 0 { didSet { syncGen() } }
+    private var generation = 0 { didSet { staging = [:]; hiddenCheck = HideVerification(); syncGen() } }
+    private var hiddenCheck = HideVerification()
     /// An app activation arrived mid-switch that BaneySpaces didn't cause: check once afterwards.
     private var followPending = false
     /// The app our own switch is bringing forward. Its activation is ours, not the person's.
@@ -1390,6 +1391,7 @@ final class Spaces {
         let pid = app.processIdentifier
         guard active, pid != getpid() else { return }
         defer { frontPid = pid }
+        hiddenCheck.cancel(pid)
         Windows.markResponsive(pid)
         // Its title may have changed while it was in back (a tab switch): the switcher and the dock show the new one.
         refreshDetails(of: pid)
@@ -2484,6 +2486,7 @@ final class Spaces {
                 }
             }
             conceal(how, apps: deferred, screens: screens)
+            verifyHidden(plan.hide, gen: gen)
             // Hiding the app in front makes macOS activate the next one in line, often a parked
             // app whose window sits in the corner. That's this switch, not you picking it.
             if !deferred.isEmpty { leftAt = Date() }
@@ -2566,10 +2569,52 @@ final class Spaces {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedFront { followFocus() }
     }
 
+    /// A one-shot check after focus settles. The normal offscreen case only reads
+    /// WindowServer. A fallback move must survive a restart and a new activation
+    /// during the disk write must always win.
+    private func verifyHidden(_ away: [WindowID], gen: Int) {
+        let candidates = hiddenCheck.candidates(away) { windows[$0]?.pid }
+        guard !candidates.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + ParkRecheck.afterUnhide) { [self] in
+            guard active, gen == generation else { return }
+            func leaks() -> [WindowID: CGRect] {
+                let seen = WindowMoves.describe(Set(candidates.keys)) { row, frame -> HideVerification.Observation in
+                    let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+                    return (pid, frame, row[kCGWindowIsOnscreen as String] as? Bool == true)
+                }
+                guard seen.values.contains(where: { $0.onScreen }) else { return [:] }
+                return hiddenCheck.leaks(candidates, model: model, hidden: saved.hiddenApps,
+                    front: NSWorkspace.shared.frontmostApplication?.processIdentifier, screens: Windows.screens(),
+                    owner: { windows[$0]?.pid }) { id in
+                        guard seen[id]?.onScreen == true, let pid = candidates[id], !isMinimized(id), !minimizedJustNow(id),
+                              Windows.isResponsive(pid), NSRunningApplication(processIdentifier: pid)?.isActive == false else { return nil }
+                        return seen[id]
+                    }
+            }
+            let visible = leaks()
+            guard !visible.isEmpty else { return }
+            checkpointParking(visible, gen: gen) { [self] durable in
+                guard durable, active, gen == generation else { return }
+                let fresh = leaks()
+                var move: [Window] = []
+                for (id, frame) in visible where fresh[id] == frame {
+                    guard let w = windows[id] else { continue }
+                    if saved.frames[id] == nil { saved.frames[id] = frame }
+                    move.append(w)
+                }
+                guard !move.isEmpty else { return }
+                Trace.log("hide: parked \(move.count) away window(s) still in sight")
+                WindowMoves.move(move, to: Geometry.hidingSpot(screens: Windows.screens()))
+                persist()
+            }
+        }
+    }
+
     private func conceal(_ how: Concealment, apps: Set<pid_t>, screens: [CGRect]) {
         // Apps with nothing here are hidden whole, as ⌘H does.
         for pid in apps {
             guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
+            if !app.isHidden || saved.hiddenApps.contains(pid) { hiddenCheck.request(pid) }
             // hide() can report failure and still hide the app, so record every request.
             app.hide()
             saved.hiddenApps.insert(pid)
@@ -2581,14 +2626,14 @@ final class Spaces {
         waitUntil(timeout: 0.3, interval: 0.01, { Windows.allOffscreen(Set(home.map(\.0.id))) }) { [self] in
             guard gen == generation, active else { return }
             let stillHidden = home.filter { saved.frames[$0.0.id] == $0.1 && saved.hiddenApps.contains($0.0.pid) }
-            guard !stillHidden.isEmpty else { return }
+            guard !stillHidden.isEmpty, Windows.allOffscreen(Set(stillHidden.map(\.0.id))) else { return }
             let bounds = WindowMoves.bounds(of: Set(stillHidden.map(\.0.id)))
             let targets = WindowMoves.targets(stillHidden, screens: screens, bounds: bounds)
             guard !targets.isEmpty else { return }
             Spaces.axQueue.async { [weak self] in
                 guard let self, self.isCurrent(gen: gen) else { return }
                 let stillHiddenTargets = targets.filter { NSRunningApplication(processIdentifier: $0.window.pid)?.isHidden == true }
-                guard !stillHiddenTargets.isEmpty else { return }
+                guard !stillHiddenTargets.isEmpty, Windows.allOffscreen(Set(stillHiddenTargets.map(\.window.id))) else { return }
                 WindowMoves.place(stillHiddenTargets)
                 guard self.isCurrent(gen: gen) else { return }
                 let after = WindowMoves.bounds(of: Set(stillHiddenTargets.map(\.window.id)))
@@ -3025,10 +3070,38 @@ final class Spaces {
         }
     }
 
+    /// An in-flight recovery record goes to disk with every queued snapshot, but a
+    /// switch cannot mistake it for a window already moved. Only the owner of the
+    /// current generation can commit a move after the write finishes.
+    private var staging: [WindowID: CGRect] = [:]
+    private var recoverySnapshot: SavedFrames {
+        var snapshot = saved
+        snapshot.frames.merge(staging) { old, _ in old }
+        return snapshot
+    }
+
+    private func checkpointParking(_ homes: [WindowID: CGRect], gen: Int, then: @escaping (Bool) -> Void) {
+        guard active, gen == generation else { return then(false) }
+        let adding = homes.filter { saved.frames[$0.key] == nil }
+        guard !adding.isEmpty else { return then(true) }
+        staging.merge(adding) { old, _ in old }
+        let snapshot = recoverySnapshot
+        Spaces.writer.async { [weak self] in
+            snapshot.save(to: Spaces.framesURL)
+            let durable = SavedFrames.load(from: Spaces.framesURL) == snapshot
+            DispatchQueue.main.async {
+                guard let self, self.active, self.generation == gen else { return then(false) }
+                for id in adding.keys { self.staging[id] = nil }
+                then(durable)
+                if adding.contains(where: { self.saved.frames[$0.key] != $0.value }) { self.persist() }
+            }
+        }
+    }
+
     /// Saves the parked-window record and state.json. The snapshot is taken here; the disk
     /// writes happen off the main thread so they never delay a switch.
     func persist() {
-        let frames = saved
+        let frames = recoverySnapshot
         // state.json is for scripts and checks: the current workspace and where each window lives.
         let state: [String: Any] = [
             "current": model.current,
