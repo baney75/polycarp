@@ -17,9 +17,9 @@ public enum ScanCheck {
 
     /// Only a complete sample can prove none of the requested windows are visible.
     public static func allOffscreen(_ ids: Set<WindowID>, sampled: [WindowID: Bool],
-                                    fallback: @autoclosure () -> Set<WindowID>) -> Bool {
+                                    fallback: @autoclosure () -> Set<WindowID>?) -> Bool {
         if sampled.values.contains(true) { return false }
-        return ids.isSubset(of: sampled.keys) || fallback().isDisjoint(with: ids)
+        return ids.isSubset(of: sampled.keys) || fallback()?.isDisjoint(with: ids) == true
     }
 
     /// An Accessibility scan this slow is logged: the 11-13 bench counted 383 misses in 23.5 h, each up to a 0.25 s

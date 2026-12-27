@@ -33,24 +33,34 @@ final class CatalogTests: XCTestCase {
     func testSurvivorTakesOverScriptsAndInvalidatesPendingWindowReads() throws {
         let app = try XCTUnwrap(Catalog.known.first { $0.adapter == .ghostty })
         var tracked: [Int32: Catalog.Registration] = [:]
-        func sync(_ pids: [Int32]) {
-            let copies = pids.map { ($0, false, Date(timeIntervalSince1970: Double($0))) }
+        func sync(_ pids: [Int32], prohibited: Int32? = nil) {
+            let copies = pids.map { ($0, $0 == prohibited, Date(timeIntervalSince1970: Double($0))) }
             let owner = tracked.first { $0.value.spec.adapter == .ghostty }?.key
             for (pid, first) in Catalog.instances(copies, scripted: owner) {
                 tracked[pid] = .reconcile(tracked[pid], requested: app, first: first)
             }
-            tracked = tracked.filter { pids.contains($0.key) }
+            tracked = tracked.filter { pids.contains($0.key) && $0.key != prohibited }
         }
         sync([1, 2])
         let pending = try XCTUnwrap(tracked[2])
         XCTAssertEqual(pending.spec.adapter, .windows)
-        sync([2])
+        sync([1, 2], prohibited: 1)
+        XCTAssertNil(tracked[1])
         let promoted = try XCTUnwrap(tracked[2])
         XCTAssertEqual(promoted.spec, app)
-        XCTAssertFalse(promoted === pending)
+        XCTAssertFalse(pending.isCurrent(promoted))
+        XCTAssertTrue(promoted.isCurrent(tracked[2]))
+        let engine = try SourceText.code("Sources/BaneySpaces/Session/Engine.swift")
+        let activation = try XCTUnwrap(engine.range(of: "if name == NSWorkspace.didActivateApplicationNotification"))
+        let resync = try XCTUnwrap(engine.range(of: "self.syncApps(only: bundle)"))
+        XCTAssertFalse(engine[activation.upperBound..<resync.lowerBound].contains("tracked["))
+        XCTAssertTrue(engine.contains("guard registration.isCurrent(self?.tracked[pid]?.registration)"))
+        XCTAssertTrue(engine.contains("var t = self.tracked[pid], registration.isCurrent(t.registration)"))
         sync([2, 3])
         XCTAssertTrue(tracked[2] === promoted)
         XCTAssertEqual(tracked[3]?.spec.adapter, .windows)
+        sync([3])
+        XCTAssertEqual(tracked[3]?.spec, app)
     }
 
     func testWrapsTerminalsAgentsAndOnlyTheDefaultBrowser() {

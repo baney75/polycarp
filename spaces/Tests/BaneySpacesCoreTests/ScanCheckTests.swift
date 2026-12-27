@@ -30,6 +30,8 @@ final class ScanCheckTests: XCTestCase {
         XCTAssertFalse(ScanCheck.allOffscreen([1, 2], sampled: [:], fallback: full()))
         XCTAssertFalse(ScanCheck.allOffscreen([1, 2], sampled: [1: false], fallback: full()))
         XCTAssertTrue(ScanCheck.allOffscreen([1, 2], sampled: [1: false], fallback: [3]))
+        XCTAssertFalse(ScanCheck.allOffscreen([1, 2], sampled: [1: false], fallback: nil))
+        XCTAssertTrue(ScanCheck.allOffscreen([1, 2], sampled: [1: false], fallback: []))
         XCTAssertEqual(reads, 2)
     }
 

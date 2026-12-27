@@ -658,8 +658,10 @@ enum Windows {
     }
 
     /// Read the numbers without bridging every field of every window into Swift.
-    static func onScreenIDs() -> Set<WindowID> {
-        let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as NSArray? ?? []
+    static func onScreenIDs() -> Set<WindowID> { visibleIDs() ?? [] }
+
+    private static func visibleIDs() -> Set<WindowID>? {
+        guard let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as NSArray? else { return nil }
         return Set(info.compactMap { row in
             ((row as? NSDictionary)?.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value
         })
@@ -724,7 +726,7 @@ enum Windows {
         // A missing or partial description cannot prove the window was hidden.
         // In that case check membership against the complete on-screen ID list.
         return ScanCheck.allOffscreen(ids, sampled: WindowMoves.places(of: ids).mapValues(\.onScreen),
-                                     fallback: onScreenIDs())
+                                     fallback: visibleIDs())
     }
 
     /// Every display, the main one first: its UUID, and its whole and usable (no menu bar, no

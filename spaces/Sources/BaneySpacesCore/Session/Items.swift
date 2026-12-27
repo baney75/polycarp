@@ -61,6 +61,7 @@ public enum Catalog {
     public final class Registration: Sendable {
         public let spec: AppSpec
         private init(_ spec: AppSpec) { self.spec = spec }
+        public func isCurrent(_ active: Registration?) -> Bool { self === active }
 
         public static func reconcile(_ current: Registration?, requested: AppSpec, first: Bool) -> Registration {
             let spec = first || requested.adapter == .windows ? requested :
