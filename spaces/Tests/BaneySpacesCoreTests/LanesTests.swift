@@ -1,5 +1,6 @@
 import BaneySpacesCore
 import XCTest
+@testable import BaneySpaces
 
 final class LanesTests: XCTestCase {
     func testEachAppIsOneLaneInItsOwnOrder() {
@@ -59,9 +60,20 @@ final class LanesTests: XCTestCase {
     /// server's whole list takes 5 ms.
     func testASwitchAsksTheServerForItsOwnWindowsOnly() throws {
         let moves = try SourceText.code("Sources/BaneySpaces/WindowMoves.swift")
-        XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "static func bounds(of", in: moves)).contains("describe(ids)"))
+        var calls = 0
+        let requested: Set<WindowID> = [3, 91, 112]
+        let answer = WindowMoves.bounds(of: requested) { ids in
+            calls += 1
+            let actual = (0..<CFArrayGetCount(ids)).map { UInt(bitPattern: CFArrayGetValueAtIndex(ids, $0)) }
+            XCTAssertEqual(actual.count, requested.count)
+            XCTAssertEqual(Set(actual), Set(requested.map(UInt.init)))
+            return [] as CFArray
+        }
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(answer, [:])
+        XCTAssertTrue(moves.contains("read: Read = CGWindowListCreateDescriptionFromArray"))
         let bounds = try XCTUnwrap(SourceText.block(after: "static func describe<T>(", in: moves))
-        XCTAssertTrue(bounds.contains("CGWindowListCreateDescriptionFromArray("))
+        XCTAssertTrue(bounds.contains("WindowRecords.describe(read(array), take)"))
         XCTAssertFalse(bounds.contains("serverWindows("), "the whole list is read at every look")
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         for (f, calls) in ["private func park(": ["WindowMoves.states(", "WindowMoves.move("],
