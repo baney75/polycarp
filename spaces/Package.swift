@@ -55,7 +55,7 @@ let package = Package(
                 : []),
         // `baneyspaces`, the command for hooks, agents and you. Foundation only, so it starts in milliseconds.
         .executableTarget(name: "baneyspaces-cli", dependencies: ["BaneySpacesCore"]),
-        .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch", "WindowRecords"]),
+        .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch", "WindowRecords", "BaneySpaces"]),
         // The ranking table and the 2,000-entry latency check for the launcher's matcher.
         .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"]),
     ]

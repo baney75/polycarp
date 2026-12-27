@@ -54,9 +54,9 @@ pub fn decode(list: u64, keys: Keys, desktop: bool, mut rows: [Row]) -> i64 need
         if visible != 0 && Quartz.kind(visible) != boolean { return -3 }
         let shown = visible != 0 && Quartz.flag(visible)
         let bounds = Quartz.value(w, keys.bounds)
-        let ok = bounds != 0 && Quartz.kind(bounds) == dict && Quartz.rect(bounds, mut frame)
+        if bounds == 0 || Quartz.kind(bounds) != dict || !Quartz.rect(bounds, mut frame) { return -3 }
         rows[i] = Row { id, pid, layer, visible: if shown { 1 } else { 0 },
-                        has_bounds: if ok { 1 } else { 0 }, frame }
+                        has_bounds: 1, frame }
     }
     count
 }

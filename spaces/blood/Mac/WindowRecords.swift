@@ -9,7 +9,6 @@ public enum WindowRecords {
     public typealias Visit = (UInt32, Int32?, Bool, CGRect?) -> Void
 
     /// Commit the collected desktop only on true. A missing system response is not an empty desktop.
-    @discardableResult
     public static func read(_ list: CFArray?, desktop: Bool, visit: Visit) -> Bool {
         guard let list else { return false }
         #if canImport(CPolycarpBlood)
@@ -18,24 +17,58 @@ public enum WindowRecords {
         return compatible(list, desktop: desktop, visit: visit)
     }
 
-    @discardableResult
     static func compatible(_ list: CFArray, desktop: Bool, visit: Visit) -> Bool {
-        var complete = true
+        func integer(_ w: NSDictionary, _ key: CFString) -> Int64? {
+            guard let n = w.object(forKey: key) as? NSNumber, CFGetTypeID(n) == CFNumberGetTypeID() else { return nil }
+            return Int64(exactly: n)
+        }
+        var rows = [(UInt32, Int32?, Bool, CGRect?)]()
+        rows.reserveCapacity(CFArrayGetCount(list))
         for object in list as NSArray {
             guard let w = object as? NSDictionary,
-                  let number = w.object(forKey: kCGWindowNumber) as? NSNumber,
-                  let id = UInt32(exactly: number), id > 0 else { complete = false; continue }
-            if desktop {
-                guard let layer = w.object(forKey: kCGWindowLayer) as? NSNumber else { complete = false; continue }
-                if layer.intValue != 0 { visit(id, nil, false, nil); continue }
-            }
-            let pid = (w.object(forKey: kCGWindowOwnerPID) as? NSNumber).flatMap(Int32.init(exactly:))
-            if desktop, (pid ?? -1) < 0 { complete = false; continue }
-            let shown = (w.object(forKey: kCGWindowIsOnscreen) as? NSNumber)?.boolValue == true
-            let frame = (w.object(forKey: kCGWindowBounds) as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
-            visit(id, pid, shown, frame)
+                  let number = integer(w, kCGWindowNumber), let id = UInt32(exactly: number), id > 0,
+                  let layer = integer(w, kCGWindowLayer) else { return false }
+            if desktop && layer != 0 { rows.append((id, nil, false, nil)); continue }
+            guard let owner = integer(w, kCGWindowOwnerPID), let pid = Int32(exactly: owner), pid >= 0,
+                  let bounds = w.object(forKey: kCGWindowBounds) as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            let shown = w.object(forKey: kCGWindowIsOnscreen)
+            if let shown, CFGetTypeID(shown as CFTypeRef) != CFBooleanGetTypeID() { return false }
+            rows.append((id, pid, (shown as? Bool) == true, frame))
         }
-        return complete
+        for (id, pid, shown, frame) in rows { visit(id, pid, shown, frame) }
+        return true
+    }
+
+    public static func snapshot(_ info: CFArray?, apps: Set<pid_t>) -> Snapshot {
+        var alive = Set<UInt32>(), appWindows = Set<UInt32>(), owners = Set<pid_t>(), offscreen: [UInt32: pid_t] = [:], onScreen: [UInt32: pid_t] = [:]
+        var outsiders = Set<pid_t>()
+        var bounds: [UInt32: CGRect] = [:]
+        let me = getpid()
+        let complete = read(info, desktop: true) { id, owner, shown, frame in
+            alive.insert(id)
+            guard let pid = owner else { return }
+            guard apps.contains(pid) else {
+                if shown, pid != me { outsiders.insert(pid) }
+                return
+            }
+            appWindows.insert(id)
+            owners.insert(pid)
+            if let frame { bounds[id] = frame }
+            if shown { onScreen[id] = pid } else { offscreen[id] = pid }
+        }
+        return (alive, appWindows, owners, offscreen, onScreen, outsiders, bounds, complete)
+    }
+
+    public typealias Snapshot = (alive: Set<UInt32>, appWindows: Set<UInt32>, owners: Set<pid_t>, offscreen: [UInt32: pid_t],
+                          onScreen: [UInt32: pid_t], outsiders: Set<pid_t>, bounds: [UInt32: CGRect], complete: Bool)
+
+    public static func describe<T>(_ list: CFArray?, _ take: (pid_t, Bool, CGRect) -> T) -> [UInt32: T]? {
+        var result: [UInt32: T] = [:]
+        let complete = read(list, desktop: false) { id, pid, shown, frame in
+            if let pid, let frame { result[id] = take(pid, shown, frame) }
+        }
+        return complete ? result : nil
     }
 
     #if canImport(CPolycarpBlood)

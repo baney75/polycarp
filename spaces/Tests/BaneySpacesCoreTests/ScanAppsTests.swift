@@ -1,5 +1,6 @@
 import BaneySpacesCore
 import XCTest
+import WindowRecords
 
 /// Silas turns regular when its window opens from the menu bar, with no launch or activation to say so. The cached app
 /// list then left it out, every refresh skipped the scan, and its window had no workspace: it stayed in sight on every
@@ -79,9 +80,13 @@ final class ScanAppsWiringTests: XCTestCase {
     }
 
     func testTheSnapshotNamesTheAppsOutsideTheList() throws {
-        let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
-        let snapshot = try XCTUnwrap(SourceText.block(after: "static func snapshot(apps: Set<pid_t>)", in: windows))
-        XCTAssertTrue(snapshot.contains("outsiders.insert"), "Windows.snapshot must collect the apps outside `apps` drawing a window on screen")
+        let outsider: [String: Any] = [kCGWindowNumber as String: 3, kCGWindowLayer as String: 0,
+            kCGWindowOwnerPID as String: 88, kCGWindowIsOnscreen as String: true,
+            kCGWindowBounds as String: CGRect.zero.dictionaryRepresentation]
+        let snap = WindowRecords.snapshot([outsider] as CFArray, apps: [])
+        XCTAssertTrue(snap.complete)
+        XCTAssertEqual(snap.outsiders, [88])
+        XCTAssertTrue(snap.appWindows.isEmpty)
     }
 
     func testARefreshReadsTheAppListAgainBeforeItSkipsTheScan() throws {

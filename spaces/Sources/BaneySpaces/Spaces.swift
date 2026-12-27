@@ -187,8 +187,12 @@ final class Spaces {
     static let layoutURL = folder.appendingPathComponent("layout.json")
     static let writer = DispatchQueue(label: "com.baney.polycarp.persist", qos: .utility)
 
-    init() {
-        saved = SavedFrames.load(from: Spaces.framesURL)
+    private let snapshot: (Set<pid_t>) -> Windows.Snapshot
+
+    init(saved: SavedFrames = SavedFrames.load(from: Spaces.framesURL),
+         snapshot: @escaping (Set<pid_t>) -> Windows.Snapshot = Windows.snapshot) {
+        self.saved = saved
+        self.snapshot = snapshot
     }
 
     /// Takes stock of every window. Windows a crash left hidden go back to their saved frame;
@@ -284,7 +288,7 @@ final class Spaces {
 
     private func refresh(full: Bool, asking: Set<pid_t>, then body: (() -> Void)?) {
         var pids = scanApps()
-        var snap = Windows.snapshot(apps: pids)
+        var snap = snapshot(pids)
         // An app outside the cached list draws a window it didn't before: it may have turned regular with no launch or
         // activation to say so (Silas, opened from the menu bar). The list is read again before anything is skipped.
         if ScanApps.listStale(outsiders: snap.outsiders, before: outsiders) {
@@ -292,7 +296,7 @@ final class Spaces {
             let again = scanApps()
             if again != pids {
                 pids = again
-                snap = Windows.snapshot(apps: pids)
+                snap = snapshot(pids)
             }
         }
         guard snap.complete else { body?(); return }
@@ -343,7 +347,7 @@ final class Spaces {
 
     /// What a scan starts from, read on the main thread from the window server (never an app): its list of windows,
     /// the regular apps, and the apps to ask.
-    private struct ScanStart {
+    struct ScanStart {
         let serial: Int
         let snap: Windows.Snapshot
         let pids: Set<pid_t>
@@ -357,7 +361,7 @@ final class Spaces {
         if full { RunningApps.invalidate() }
         let pidsNow = reused?.pids ?? scanApps()
         Windows.keepBench(pidsNow)
-        let snap = reused?.snap ?? Windows.snapshot(apps: pidsNow)
+        let snap = reused?.snap ?? snapshot(pidsNow)
         guard snap.complete else { return nil }
         outsiders = snap.outsiders
         lastSnapshot = snap
@@ -372,15 +376,20 @@ final class Spaces {
         return ScanStart(serial: scanSerial, snap: snap, pids: pidsNow, owners: owners, ask: ask)
     }
 
+    /// Claim a pending request. A failed WindowServer read releases its waiters before any AX work.
+    func nextScan() -> (Int, ScanStart)? {
+        guard let (ticket, ask) = scans.start(onlyIfWaitedOn: switching) else { return nil }
+        guard let plan = scanStart(full: ask.full, extra: ask.pids) else {
+            for run in scans.landed(ticket) { run() }
+            return nil
+        }
+        return (ticket, plan)
+    }
+
     /// Starts the next scan asked for, on `scanQueue`, unless one runs. Mid-switch only one the switch waits on starts:
     /// windows are on the move, so any other answer would be thrown away.
     private func startScan() {
-        guard active, let (ticket, ask) = scans.start(onlyIfWaitedOn: switching) else { return }
-        guard let plan = scanStart(full: ask.full, extra: ask.pids) else {
-            // A failed WindowServer call must neither erase the last scan nor wedge a waiting switch.
-            for run in scans.landed(ticket) { run() }
-            return
-        }
+        guard active, let (ticket, plan) = nextScan() else { return }
         scanning = plan
         let kind = clock.scan, mid = switching
         Spaces.scanQueue.async { [weak self] in

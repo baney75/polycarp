@@ -20,19 +20,13 @@ enum WindowMoves {
 
     /// Where the window server has these windows now; one it doesn't list isn't in the answer. It asks no app, and asks the
     /// server for these alone: its whole list takes 5 ms, and a switch looks every 10.
-    static func bounds(of ids: Set<WindowID>) -> [WindowID: CGRect] { describe(ids) { _, bounds in bounds } }
+    static func bounds(of ids: Set<WindowID>) -> [WindowID: CGRect] { describe(ids) { _, _, bounds in bounds } }
 
-    static func describe<T>(_ ids: Set<WindowID>, _ take: (Bool, CGRect) -> T) -> [WindowID: T] {
+    static func describe<T>(_ ids: Set<WindowID>, _ take: (pid_t, Bool, CGRect) -> T) -> [WindowID: T] {
         // The window server wants the bare numbers in the array, not NSNumbers.
         var raw = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
         guard !raw.isEmpty, let array = CFArrayCreate(nil, &raw, raw.count, nil) else { return [:] }
-        guard let list = CGWindowListCreateDescriptionFromArray(array) else { return [:] }
-        var result: [WindowID: T] = [:]
-        result.reserveCapacity(ids.count)
-        WindowRecords.read(list, desktop: false) { id, _, shown, frame in
-            if let frame { result[id] = take(shown, frame) }
-        }
-        return result
+        return WindowRecords.describe(CGWindowListCreateDescriptionFromArray(array), take) ?? [:]
     }
 
     /// Where each parked window goes back to. Uses WindowServer `bounds` when present to skip two AX IPCs per window,

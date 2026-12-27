@@ -175,7 +175,7 @@ jobs:
           restore-keys: |
             swift-spaces-${{ runner.arch }}-
       - name: Check the install scripts
-        run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
+        run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-blood.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
       - name: Test Blood and the window reader with and without its library
         run: |
           printf 'bad archive' > "$RUNNER_TEMP/bad.tar.gz"

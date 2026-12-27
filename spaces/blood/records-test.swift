@@ -1,102 +1,148 @@
+import AppKit
 import CPolycarpBlood
-import Foundation
 import CoreGraphics
+import Foundation
 
-// Compare both paths on exactly the same immutable WindowServer data, without window titles.
 @main struct CheckRecords {
-    struct Record: Equatable {
-        let id: UInt32, pid: Int32?, shown: Bool, frame: CGRect?
+    struct Place: Equatable {
+        let pid: Int32, shown: Bool, frame: CGRect
     }
 
-    static func read(_ list: CFArray, desktop: Bool, native: Bool) -> [Record] {
-        var records: [Record] = []
-        func collect(_ id: UInt32, _ pid: Int32?, _ shown: Bool, _ frame: CGRect?) {
-            records.append(Record(id: id, pid: pid, shown: shown, frame: frame))
+    // The old collectors returned sets and dictionaries. Check order independently, before the projection.
+    static func compare(_ list: CFArray, desktop: Bool, apps: Set<Int32>, originalFirst: Bool,
+                        times: inout [[UInt64]]) {
+        func timed<T>(_ mode: Int, _ body: () -> T) -> T {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let result = body()
+            times[mode].append(DispatchTime.now().uptimeNanoseconds - start)
+            return result
         }
-        if native {
-            precondition(WindowRecords.native(list, desktop: desktop, visit: collect))
+        func pair<A, B>(_ original: () -> A, _ production: () -> B) -> (A, B) {
+            if originalFirst { return (timed(0, original), timed(1, production)) }
+            let b = timed(1, production)
+            return (timed(0, original), b)
+        }
+        let n = CFArrayGetCount(list)
+        var expected: [UInt32: Place] = [:]
+        if desktop {
+            let (old, new) = pair({ Original.snapshot(list as NSArray, apps: apps) },
+                                  { WindowRecords.snapshot(list, apps: apps) })
+            let complete = old.alive.count == n && old.bounds.count == old.appWindows.count
+            precondition(new.complete == complete && complete)
+            precondition(old.alive == new.alive && old.appWindows == new.appWindows && old.owners == new.owners &&
+                         old.offscreen == new.offscreen && old.onScreen == new.onScreen &&
+                         old.outsiders == new.outsiders && old.bounds == new.bounds)
+            // Validate every layer-zero owner, including apps outside the production filter.
+            let owners = Set((list as NSArray).compactMap { (($0 as! NSDictionary)[kCGWindowOwnerPID] as? NSNumber)?.int32Value })
+            let all = Original.snapshot(list as NSArray, apps: owners)
+            for (id, bounds) in all.bounds {
+                expected[id] = Place(pid: all.onScreen[id] ?? all.offscreen[id]!, shown: all.onScreen[id] != nil, frame: bounds)
+            }
         } else {
-            WindowRecords.compatible(list, desktop: desktop, visit: collect)
+            let (old, new) = pair({
+                Original.describe(list) { w, b in
+                    Place(pid: (w[kCGWindowOwnerPID as String] as! NSNumber).int32Value,
+                          shown: (w[kCGWindowIsOnscreen as String] as? Bool) == true, frame: b)
+                }
+            }, { WindowRecords.describe(list, Place.init) })
+            precondition((new != nil) == (old.count == n) && new == old)
+            expected = old
         }
-        return records
+        let ids = (list as NSArray).map { (($0 as! NSDictionary)[kCGWindowNumber] as! NSNumber).uint32Value }
+        for decoder in [WindowRecords.native, WindowRecords.compatible] {
+            var index = 0
+            let complete = decoder(list, desktop) { id, pid, shown, frame in
+                precondition(ids[index] == id)
+                if let place = expected[id] {
+                    precondition(pid == place.pid && shown == place.shown && frame == place.frame)
+                } else {
+                    precondition(desktop && pid == nil && !shown && frame == nil)
+                }
+                index += 1
+            }
+            precondition(complete && index == n)
+        }
     }
 
     static func main() {
-        let valid: [String: Any] = [kCGWindowNumber as String: 1, kCGWindowOwnerPID as String: 88,
-            kCGWindowLayer as String: -1, kCGWindowBounds as String: CGRect(x: -31, y: 6, width: 540, height: 201).dictionaryRepresentation]
-        if CommandLine.arguments.contains("--missing") {
-            precondition(WindowRecords.Library.bundled == nil)
-            var seen = 0
-            WindowRecords.read([valid] as CFArray, desktop: false) { _, _, _, _ in seen += 1 }
-            precondition(seen == 1)
-            return
+        let missing = CommandLine.arguments.contains("--missing")
+        precondition((WindowRecords.Library.bundled == nil) == missing)
+        let hidden: [String: Any] = [kCGWindowNumber as String: 1, kCGWindowOwnerPID as String: 88,
+            kCGWindowLayer as String: 0, kCGWindowBounds as String: CGRect(x: -31, y: 6, width: 540, height: 201).dictionaryRepresentation]
+        var shown = hidden, overlay = hidden, minimized = hidden
+        shown[kCGWindowNumber as String] = UInt32.max
+        shown[kCGWindowIsOnscreen as String] = true
+        overlay[kCGWindowNumber as String] = 2
+        overlay[kCGWindowLayer as String] = -1
+        minimized[kCGWindowNumber as String] = 3
+        minimized[kCGWindowIsOnscreen as String] = false
+        let list = [hidden, overlay, shown, minimized] as CFArray
+        for desktop in [true, false] {
+            precondition(!WindowRecords.read(nil, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+            precondition(WindowRecords.read([] as CFArray, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+            for (key, value): (CFString, Any?) in [(kCGWindowOwnerPID, nil), (kCGWindowOwnerPID, "bad"),
+                (kCGWindowOwnerPID, -1), (kCGWindowOwnerPID, true), (kCGWindowNumber, 0), (kCGWindowNumber, -1),
+                (kCGWindowLayer, nil), (kCGWindowLayer, 1.5), (kCGWindowIsOnscreen, "true"),
+                (kCGWindowBounds, nil), (kCGWindowBounds, ["X": 3]), (kCGWindowBounds, "bad")] {
+                let valid = desktop ? hidden : overlay
+                var invalid = valid
+                invalid[key as String] = value
+                let partial = [valid, invalid] as CFArray
+                precondition(!WindowRecords.native(partial, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+                precondition(!WindowRecords.read(partial, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+                precondition(WindowRecords.describe(partial, Place.init) == nil)
+            }
+            var seen = [UInt32]()
+            precondition(WindowRecords.read(list, desktop: desktop) { id, _, _, _ in seen.append(id) })
+            precondition(seen == [1, 2, UInt32.max, 3])
+            if !missing {
+                var times = [[UInt64](), [UInt64]()]
+                compare(list, desktop: desktop, apps: [88], originalFirst: true, times: &times)
+            }
         }
-        guard let library = WindowRecords.Library.bundled else { fatalError("Bundled Blood reader failed to load") }
+        if missing { return }
+        let library = WindowRecords.Library.bundled!
         var image = Dl_info()
         precondition(dladdr(unsafeBitCast(library.decode, to: UnsafeRawPointer.self), &image) != 0)
         let expected = Bundle.main.privateFrameworksURL!.appendingPathComponent("libPolycarpBlood.dylib")
         precondition(String(cString: image.dli_fname) == expected.path)
-        var keys = WindowRecords.keys
-        let empty = [] as CFArray
-        precondition(!WindowRecords.read(nil, desktop: true) { _, _, _, _ in preconditionFailure() })
-        precondition(WindowRecords.read(empty, desktop: true) { _, _, _, _ in preconditionFailure() })
-        precondition(read(empty, desktop: false, native: true).isEmpty)
-        var hidden = valid
-        hidden[kCGWindowLayer as String] = 0
-        var shown = hidden
-        shown[kCGWindowNumber as String] = UInt32.max
-        shown[kCGWindowIsOnscreen as String] = true
-        let batch = [hidden, valid, shown] as CFArray
-        for desktop in [true, false] {
-            precondition(read(batch, desktop: desktop, native: true) == read(batch, desktop: desktop, native: false))
-        }
-        var missingPID = hidden
-        missingPID[kCGWindowOwnerPID as String] = nil
-        for invalid in [missingPID, [:], [kCGWindowNumber as String: 0], [kCGWindowNumber as String: -1]] {
-            let broken = [hidden, invalid] as CFArray
-            precondition(!WindowRecords.native(broken, desktop: true) { _, _, _, _ in preconditionFailure() })
-            precondition(!WindowRecords.read(broken, desktop: true) { _, _, _, _ in })
-        }
-        var bad = valid
-        bad[kCGWindowOwnerPID as String] = "invalid"
-        let partial = [valid, bad] as CFArray
-        var seen: [UInt32] = []
-        precondition(!WindowRecords.native(partial, desktop: false) { id, _, _, _ in seen.append(id) })
-        precondition(seen.isEmpty)
-        WindowRecords.read(partial, desktop: false) { id, _, _, _ in seen.append(id) }
-        precondition(seen == [1, 1])
-        let list = [valid] as CFArray
-        precondition(read(list, desktop: true, native: true) == [Record(id: 1, pid: nil, shown: false, frame: nil)])
-        precondition(read(list, desktop: false, native: true) == read(list, desktop: false, native: false))
-        var row = polycarp_Row()
+        var keys = WindowRecords.keys, row = polycarp_Row()
         withExtendedLifetime(list) {
             precondition(library.decode(0, &keys, false, &row, 1) == -1)
             precondition(library.decode(WindowRecords.address(list), &keys, false, &row, 0) == -2)
         }
         precondition(library.trap() == 0)
         guard CommandLine.arguments.contains("--live") else { return }
-        let all = CGWindowListCopyWindowInfo(.optionAll, 0)!
-        let ids = read(all, desktop: true, native: false).filter { $0.pid != nil }.prefix(6)
-        precondition(!ids.isEmpty)
-        var raw = ids.map { UnsafeRawPointer(bitPattern: UInt($0.id)) }
+        for run in 1...2 { benchmark(run) }
+    }
+
+    static func benchmark(_ run: Int) {
+        let apps = Set(NSWorkspace.shared.runningApplications.filter { app in
+            !app.isTerminated && (app.activationPolicy == .regular ||
+                (app.activationPolicy == .accessory && app.bundleIdentifier == "com.valvesoftware.steam.helper"))
+        }.map(\.processIdentifier))
+        let all = CGWindowListCopyWindowInfo(.optionAll, 0)! as NSArray
+        let windows = (all as! [NSDictionary]).filter { ($0[kCGWindowLayer] as? NSNumber)?.intValue == 0 }
+        let names = windows.map { ($0[kCGWindowOwnerName] as? String ?? "").lowercased() }
+        let special = ["steam", "t3 code"].compactMap { name in names.firstIndex { $0.contains(name) } }
+        print("run", run, "Steam and T3 Code layer-zero owners present:", special.count, "of 2")
+        let ids = (special + windows.indices.filter { !special.contains($0) }).prefix(6)
+        var raw = ids.map { UnsafeRawPointer(bitPattern: UInt((windows[$0][kCGWindowNumber] as! NSNumber).uint32Value)) }
+        precondition(!raw.isEmpty)
         let selected = CFArrayCreate(nil, &raw, raw.count, nil)!
         for desktop in [true, false] {
             var count = 0, times = [[UInt64](), [UInt64]()]
             for i in 0..<200 {
-                let sample = desktop ? CGWindowListCopyWindowInfo(.optionAll, 0)! : CGWindowListCreateDescriptionFromArray(selected)!
-                func measure(_ mode: Int) -> [Record] {
-                    let start = DispatchTime.now().uptimeNanoseconds
-                    let rows = read(sample, desktop: desktop, native: mode == 1)
-                    times[mode].append(DispatchTime.now().uptimeNanoseconds - start)
-                    return rows
-                }
-                let first = measure(i % 2)
-                precondition(first == measure(1 - i % 2))
-                count += first.count
+                let list = desktop ? CGWindowListCopyWindowInfo(.optionAll, 0)! : CGWindowListCreateDescriptionFromArray(selected)!
+                precondition(CFArrayGetCount(list) > 0)
+                compare(list, desktop: desktop, apps: apps, originalFirst: i.isMultiple(of: 2), times: &times)
+                count += CFArrayGetCount(list)
             }
-            precondition(count > 0)
-            print(desktop ? "desktop" : "targeted", count, "records, Swift and Blood p50/p90/p99 ns",
-                  times.map { values in [99, 179, 197].map { values.sorted()[$0] } })
+            let stats = times.map { values in [99, 179, 197].map { values.sorted()[$0] } }
+            print(desktop ? "desktop" : "targeted", count, "records, original and Blood p50/p90/p99 ns", stats)
+            guard stats[1][0] < stats[0][0], stats[1][1] < stats[0][1] else {
+                fatalError("No repeatable median and p90 gain. Keep the Swift reader.")
+            }
         }
     }
 }
