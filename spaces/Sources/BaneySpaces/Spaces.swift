@@ -1004,7 +1004,7 @@ final class Spaces {
     /// `reapply`: Polycarp applying the workspace you are on again on its own (a rescan, a window coming back),
     /// never a switch you asked for.
     func switchTo(_ n: Int, takeFocus: Bool = true, announce: Bool = true, reapply: Bool = false) {
-        if active, !reapply, n != model.current, n == Workspaces.scratchpad || Workspaces.range.contains(n) { panels.switched() }
+        if active, !reapply, n != model.current, n == Workspaces.scratchpad || Workspaces.range.contains(n) { panels.clear() }
         let moveFocus = takeFocus
         if active, n == Workspaces.scratchpad { return showScratchpad() }
         guard active, Workspaces.range.contains(n) else { return }
@@ -2368,8 +2368,7 @@ final class Spaces {
         let inSight = Windows.stacking(of: windows).filter { saved.frames[$0.id] == nil && model.workspace(of: $0.id).map(model.isShown) == true }
         let here = inSight.filter { model.workspace(of: $0.id) == model.current }
         // The app in front with no window here (the desktop clicked) leaves nothing in front.
-        let front = TemporaryPanel.switchFrom(front: inSight.first { $0.pid == pid }?.id,
-                                              accessory: panels.owns(pid), underneath: here.first?.id)
+        let front = panels.switchFrom(front: inSight.first { $0.pid == pid }?.id, pid: pid, underneath: here.first?.id)
         var cards: [WindowID: (entry: Entry, workspace: Int)] = [:]
         for n in Workspaces.range { for e in entries(on: n) { cards[e.id] = (e, n) } }
         let list = windowOrder.list(front: front, stacking: here.map(\.id), windows: cards.map { id, c in

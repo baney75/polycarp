@@ -19,16 +19,115 @@ public enum TemporaryPanel {
                        y: (area.minY + max(0, (area.height - frame.height) / 2)).rounded())
     }
 
-    /// Only cross familiar ordinary windows. A sheet, alert, another panel, or even
-    /// an incomplete read means waiting for the next window event.
-    public static func mayRaise(_ id: WindowID, stack: [WindowID], ordinary: (WindowID) -> Bool) -> Bool {
-        guard let index = stack.firstIndex(of: id), index > 0 else { return false }
-        return stack[..<index].allSatisfy(ordinary)
+    /// Search the whole owner stack. A settings window can precede the capture editor.
+    public static func editor<Element>(in stack: [Element], owner: String?, title: (Element) -> String?) -> Element? {
+        stack.first { element in title(element).map { isEditor(owner: owner, title: $0) } ?? false }
     }
 
-    /// macOS can still report the accessory app as active on the first tap after closing.
-    public static func switchFrom(front: WindowID?, accessory: Bool, underneath: WindowID?) -> WindowID? {
-        front ?? (accessory ? underneath : nil)
+    /// Check every covering tile, but the focused window only once per app. Either can have a sheet.
+    public static func mayRaise<Element>(_ id: WindowID, stack: [WindowID], tile: (WindowID) -> (Int32, Element)?,
+                                        focus: (Int32) -> Element?, ordinary: (Element) -> Bool) -> Bool {
+        guard let index = stack.firstIndex(of: id), index > 0 else { return false }
+        var checked = Set<Int32>()
+        for window in stack[..<index] {
+            guard let (pid, element) = tile(window), ordinary(element) else { return false }
+            if checked.insert(pid).inserted {
+                guard let focused = focus(pid), ordinary(focused) else { return false }
+            }
+        }
+        return true
+    }
+
+    /// One instance per editor lifetime, used only on the serial presentation queue.
+    /// An inspection arriving during a successful write cannot undo the acknowledgement.
+    public final class Placement {
+        private var centered = false
+        public func centerOnce(_ write: () -> Bool) {
+            if !centered { centered = write() }
+        }
+    }
+
+    /// Main-thread observer state. A switch blocks rediscovery by activation alone, even
+    /// when the first lookup has not yet identified its editor.
+    public final class Session<Element> {
+        private let same: (Element, Element) -> Bool
+        private let gate = WriteGate()
+        private var held: (element: Element, placement: Placement)?
+        private var pending: Element?
+        private var blocked = false
+        private var foremost = false
+        private var closedAt: Double?
+
+        public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
+        public var holding: Bool { held != nil }
+
+        public func clear(restart: Bool = false) {
+            gate.cut()
+            blocked = !restart
+            held = nil
+            pending = nil
+            focusChanged()
+        }
+
+        public func focusChanged() {
+            foremost = false
+            closedAt = nil
+        }
+
+        public func opened(_ element: Element) {
+            focusChanged()
+            pending = element
+        }
+
+        /// Do not cancel B's creation when A's destroy notification arrives late.
+        @discardableResult
+        public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
+            if let pending, same(pending, element) { self.pending = nil; gate.cut() }
+            guard let held, same(held.element, element) else { return false }
+            if pending == nil { gate.cut() }
+            self.held = nil
+            blocked = true
+            closedAt = closed && foremost ? time : nil
+            foremost = false
+            return true
+        }
+
+        public struct Inspection {
+            fileprivate let gate: WriteGate
+            fileprivate let pass: Int
+            public var valid: Bool { gate.open(pass) }
+        }
+
+        public func begin() -> Inspection? {
+            guard !blocked || pending != nil else { return nil }
+            gate.cut()
+            return Inspection(gate: gate, pass: gate.pass)
+        }
+
+        public func accept(_ element: Element?, foremost: Bool, for lookup: Inspection) -> Placement? {
+            guard lookup.valid else { return nil }
+            guard let element else {
+                held = nil
+                self.foremost = false
+                return nil
+            }
+            guard !blocked || pending.map({ same($0, element) }) == true else { return nil }
+            blocked = false
+            pending = nil
+            self.foremost = foremost
+            closedAt = nil
+            if let held, same(held.element, element) { return held.placement }
+            let placement = Placement()
+            held = (element, placement)
+            return placement
+        }
+
+        /// Consume a stale accessory activation only on the first tap following this editor.
+        public func switchFrom(front: WindowID?, ownerActive: Bool, underneath: WindowID?, at time: Double) -> WindowID? {
+            defer { focusChanged() }
+            let recent = closedAt.map { time >= $0 && time - $0 < WindowSwitchOrder.landing } ?? false
+            return front ?? (ownerActive && (foremost || recent) ? underneath : nil)
+        }
     }
 }
 
