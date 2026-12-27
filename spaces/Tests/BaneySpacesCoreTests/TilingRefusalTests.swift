@@ -164,7 +164,10 @@ final class TilingRefusalTests: XCTestCase {
             f.wins[id]!.w.frame = CGRect(x: 100, y: 100, width: 1300, height: 900)
             f.wins[id]!.slow = 99
             f.look()
-            XCTAssertEqual(f.log.filter { $0.0.id == id }.count, TilingEngine.mostTries)
+            let moves = f.log.map(\.0).filter { $0.id == id }
+            XCTAssertEqual(moves.filter { $0.from.size != $0.to.size }.count, TilingEngine.mostTries)
+            XCTAssertEqual(moves.last?.to.origin, f.engine.frames(1)[id]?.origin)
+            XCTAssertEqual(moves.last?.to.size, moves.last?.from.size)
             XCTAssertEqual(f.engine.minimums[id]?.width, 1300)
             XCTAssertEqual(f.rest(), 0)
         }
@@ -214,7 +217,31 @@ final class TilingRefusalTests: XCTestCase {
         XCTAssertEqual(f.rest(), 0)
     }
 
+    func testMixedSplitResizeSurvivesTwoDroppedSizes() throws {
+        for size in [CGSize(width: 1300, height: 900), CGSize(width: 400, height: 1200)] {
+            for id in [WindowID(1), 2] {
+                var f = FakeWindows()
+                f.open(1); f.open(2)
+                f.wins[id]!.w.frame = CGRect(origin: CGPoint(x: 90, y: 90), size: size)
+                f.wins[id]!.slow = 2
+                f.look()
+                let moves = f.log.filter { $0.0.id == id }
+                let first = try XCTUnwrap(moves.first?.0.to)
+                XCTAssertEqual(moves.count, 3)
+                XCTAssertEqual(first.size, CGSize(width: 852, height: 1034))
+                XCTAssertEqual(f.wins[id]!.w.frame, first)
+                XCTAssertNil(f.engine.minimums[id])
+                XCTAssertEqual(f.rest(), 0)
+            }
+        }
+    }
+
     func testNeighborMinimumDoesNotRestartPendingHeightWrites() {
+        checkNeighborMinimum(ignoreRevisedWidth: false)
+        checkNeighborMinimum(ignoreRevisedWidth: true)
+    }
+
+    private func checkNeighborMinimum(ignoreRevisedWidth: Bool) {
         var f = FakeWindows()
         f.open(1, frame: CGRect(x: 90, y: 90, width: 400, height: 300))
         f.open(2, frame: CGRect(x: 100, y: 100, width: 1300, height: 1034))
@@ -224,7 +251,11 @@ final class TilingRefusalTests: XCTestCase {
             var result: [WindowID: CGRect] = [:]
             for m in moves {
                 var frame = m.to
-                if m.id == 1 { attempts += 1; frame.size.height = 300 }
+                if m.id == 1 {
+                    attempts += 1
+                    frame.size.height = 300
+                    if ignoreRevisedWidth { frame.size.width = 852 }
+                }
                 else { frame.size.width = 1300 }
                 f.wins[m.id]!.w.frame = frame
                 result[m.id] = frame
@@ -251,13 +282,16 @@ final class TilingRefusalTests: XCTestCase {
         f.wins[3]!.slow = 1
         f.look()
         XCTAssertNil(f.engine.minimums[3])
-        // One that keeps its size when asked twice has that minimum, in the same look.
+        // After three size refusals, reposition once to fit the learned minimum without another size write.
         f = FakeWindows()
         f.open(1, frame: CGRect(x: 100, y: 100, width: 1300, height: 900)); f.open(2)
         f.wins[1]!.slow = 9
         f.look()
         XCTAssertEqual(f.engine.minimums[1]?.width, 1300)
-        XCTAssertEqual(f.log.filter { $0.0.id == 1 }.count, 3, "twice for the first tile, once for the one that fits")
+        let moves = f.log.map(\.0).filter { $0.id == 1 }
+        XCTAssertEqual(moves.filter { $0.from.size != $0.to.size }.count, 3)
+        XCTAssertEqual(moves.count, 4)
+        XCTAssertEqual(f.wins[1]!.w.frame, CGRect(x: 420, y: 33, width: 1300, height: 900))
     }
 
     func testAFrameFromBeforeIsOwedUntilTheWindowHasItsSizeToo() {

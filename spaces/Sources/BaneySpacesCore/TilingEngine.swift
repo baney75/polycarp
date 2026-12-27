@@ -154,7 +154,7 @@ public struct TilingEngine: Equatable, Sendable {
         /// Where it was when it was asked.
         var from: CGRect
         var target: CGRect
-        /// The original tile if the app preserved its aspect ratio and we fitted the target inside it.
+        /// The original tile when fitting an aspect ratio or keeping an exhausted dimension at rest.
         var tile: CGRect?
         var landed: CGRect?
         var tries: Int
@@ -339,11 +339,8 @@ public struct TilingEngine: Equatable, Sendable {
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
             let retry: Bool
-            // A lone tile cannot borrow room from a neighbor. Use its last attempt before
-            // interpreting a missed shrink on the other axis as the app's minimum.
-            let canReflow = (over.width > Self.grid || over.height > Self.grid)
-                && seen[id].flatMap { key($0.workspace) }.flatMap { slots[$0]?.layout.root?[split: []] } != nil
-            if placed, !canReflow, shortWidth || shortHeight {
+            // Give the original split its full chance before inferring a minimum on the other axis.
+            if placed, shortWidth || shortHeight {
                 retry = shortWidth && a.priorWidthTries + a.tries < Self.mostTries
                     || shortHeight && a.priorHeightTries + a.tries < Self.mostTries
             } else {
@@ -362,6 +359,9 @@ public struct TilingEngine: Equatable, Sendable {
             if !there, fitMovie(id, a, now) { learned = true; continue }
             a.landed = now
             asked[id] = a
+            // A refused growth can exhaust its budget on the very first request for a new
+            // width or height. One dropped request is no evidence of a new minimum.
+            if placed, a.tries == 1, shortWidth || shortHeight { continue }
             if learn(id, now: now, target: a.target) {
                 learned = true
                 if let workspace = seen[id]?.workspace, let k = key(workspace) { revising[k] = slots[k] }
@@ -665,9 +665,21 @@ public struct TilingEngine: Equatable, Sendable {
             }
             next.priorWidthTries = priorTries(\.width, prior.priorWidthTries)
             next.priorHeightTries = priorTries(\.height, prior.priorHeightTries)
+            // Repositioning the tile after a minimum changed must not write its refused size again.
+            if next.priorWidthTries == Self.mostTries { next.target.size.width = landed.width }
+            if next.priorHeightTries == Self.mostTries { next.target.size.height = landed.height }
+            if next.target != target {
+                next.tile = target
+                if Self.near(landed, next.target) {
+                    next.landed = landed
+                    next.tries = 0
+                    asked[w.id] = next
+                    return nil
+                }
+            }
         }
         asked[w.id] = next
-        return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: target)
+        return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: next.target)
     }
 
     /// Seen smaller than the minimum learned: it was busy then, not at its least.
