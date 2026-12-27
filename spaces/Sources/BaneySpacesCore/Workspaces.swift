@@ -240,6 +240,59 @@ public struct Concealment: Equatable {
         hideApps = Set(plan.hide.compactMap { owner[$0] }).union(alsoHidden).subtracting(kept)
         park = plan.hide.filter { owner[$0].map(kept.contains) ?? false }
     }
+
+    /// A user-hidden app on another display stays hidden unless we hid it.
+    public func waking(going: Set<Int32>, hiddenApps: Set<Int32>) -> Set<Int32> {
+        showApps.filter { going.contains($0) || hiddenApps.contains($0) }
+    }
+}
+
+/// A switch's complete set of away helper windows. Even a window already in the corner
+/// can jump back after the previous switch's callback has expired.
+public struct DirectParking {
+    public let generation: Int
+    public private(set) var owners: [WindowID: Int32] = [:]
+
+    public init(_ how: Concealment, generation: Int, owner: (WindowID) -> Int32?) {
+        self.generation = generation
+        guard !how.direct.isEmpty else { return }
+        for id in how.park {
+            if let pid = owner(id), how.direct.contains(pid) { owners[id] = pid }
+        }
+    }
+
+    public typealias Observation = (pid: Int32, bounds: CGRect?, onScreen: Bool, hidden: Bool, minimized: Bool, responsive: Bool)
+
+    public typealias Decision = (ids: [WindowID], retry: DirectParking?)
+
+    /// Read each window afresh. Only the initial pass may move a hidden window, and only
+    /// when this switch will unhide its app. A missed AX read waits for the existing retry.
+    public func moves(generation: Int, model: Workspaces, screens: [CGRect], waking: Set<Int32> = [],
+                      saved: inout SavedFrames, observe: (WindowID) -> Observation?) -> Decision {
+        guard generation == self.generation else { return ([], nil) }
+        var retry = self
+        retry.owners = [:]
+        var ids: [WindowID] = []
+        for (id, pid) in owners {
+            guard let n = model.workspace(of: id), !model.isShown(n),
+                  let w = observe(id), w.pid == pid, !w.minimized, !w.hidden || waking.contains(pid) else { continue }
+            guard w.responsive else { retry.owners[id] = pid; continue }
+            guard w.onScreen || w.hidden, let frame = w.bounds, !Geometry.isStranded(frame, screens: screens) else { continue }
+            if saved.frames[id] == nil { saved.frames[id] = frame }
+            ids.append(id)
+        }
+        return (ids, retry.owners.isEmpty ? nil : retry)
+    }
+
+    /// A helper can time out on the move itself, even if it was ready at the read.
+    public func waiting(after decision: Decision, responsive: (Int32) -> Bool) -> DirectParking? {
+        var waiting = self
+        waiting.owners = decision.retry?.owners ?? [:]
+        for id in decision.ids {
+            if let pid = owners[id], !responsive(pid) { waiting.owners[id] = pid }
+        }
+        return waiting.owners.isEmpty ? nil : waiting
+    }
 }
 
 /// The arrow keys in the overview, which lays the workspaces out as the number keys do: 1–3 on
