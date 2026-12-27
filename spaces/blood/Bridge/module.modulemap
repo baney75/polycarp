@@ -1,0 +1,4 @@
+module CPolycarpBlood [system] {
+    header "../lib/PolycarpBlood.h"
+    export *
+}

@@ -1,0 +1,73 @@
+namespace polycarp
+
+@derive(Copy) @repr(C) pub struct Frame { x: f64, y: f64, width: f64, height: f64 }
+@derive(Copy) @repr(C) pub struct Row { id: i64, pid: i64, layer: i64, visible: u64, has_bounds: u64, frame: Frame }
+@derive(Copy) @repr(C) pub struct Keys { number: u64, pid: u64, layer: u64, visible: u64, bounds: u64 }
+
+extern service Quartz {
+    fn count(array: u64) -> i64 = "CFArrayGetCount"
+    fn get(array: u64, idx: i64) -> u64 = "CFArrayGetValueAtIndex"
+    fn kind(ref: u64) -> u64 = "CFGetTypeID"
+    fn dictionary() -> u64 = "CFDictionaryGetTypeID"
+    fn value(dict: u64, key: u64) -> u64 = "CFDictionaryGetValue"
+    fn numeric() -> u64 = "CFNumberGetTypeID"
+    fn number(number: u64, kind: i64, mut out: i64) -> bool = "CFNumberGetValue"
+    fn boolean() -> u64 = "CFBooleanGetTypeID"
+    fn flag(value: u64) -> bool = "CFBooleanGetValue"
+    fn rect(dict: u64, mut out: Frame) -> bool = "CGRectMakeWithDictionaryRepresentation"
+}
+
+priv fn integer(dict: u64, key: u64, numeric: u64) -> Option<i64> needs { Quartz } {
+    let n = Quartz.value(dict, key)
+    let value = 0i64
+    if n == 0 || Quartz.kind(n) != numeric || !Quartz.number(n, 4, mut value) { return .None }
+    .Some(value)
+}
+
+priv fn fits(count: i64, capacity: u64) -> bool {
+    count >= 0 && count.to_u64() <= capacity
+}
+
+// Borrow the system snapshot only for this call. Negative results discard the entire output.
+@export("polycarp_windows")
+pub fn decode(list: u64, keys: Keys, desktop: bool, mut rows: [Row]) -> i64 needs { Quartz } {
+    if list == 0 { return -1 }
+    let count = Quartz.count(list)
+    if !fits(count, rows.len()) { return -2 }
+    let dict = Quartz.dictionary()
+    let numeric = Quartz.numeric()
+    let boolean = Quartz.boolean()
+    for i in 0..count.to_u64() {
+        let w = Quartz.get(list, i.to_i64())
+        if w == 0 || Quartz.kind(w) != dict { return -3 }
+        let .Some(id) = integer(w, keys.number, numeric) else { return -3 }
+        let .Some(layer) = integer(w, keys.layer, numeric) else { return -3 }
+        if id < 1 || id > 4294967295 { return -3 }
+        let frame = Frame { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+        if desktop && layer != 0 {
+            rows[i] = Row { id, pid: -1, layer, visible: 0, has_bounds: 0, frame }
+            continue
+        }
+        let .Some(pid) = integer(w, keys.pid, numeric) else { return -3 }
+        if pid < 0 || pid > 2147483647 { return -3 }
+        let visible = Quartz.value(w, keys.visible)
+        if visible != 0 && Quartz.kind(visible) != boolean { return -3 }
+        let shown = visible != 0 && Quartz.flag(visible)
+        let bounds = Quartz.value(w, keys.bounds)
+        let ok = bounds != 0 && Quartz.kind(bounds) == dict && Quartz.rect(bounds, mut frame)
+        rows[i] = Row { id, pid, layer, visible: if shown { 1 } else { 0 },
+                        has_bounds: if ok { 1 } else { 0 }, frame }
+    }
+    count
+}
+
+test "null snapshot is a failed read, not an empty desktop" {
+    let keys = Keys { number: 0, pid: 0, layer: 0, visible: 0, bounds: 0 }
+    let rows: Vec<Row> = []
+    provide { Quartz } { assert decode(0, keys, true, mut rows) == -1 }
+}
+
+test "reject invalid counts and undersized output before touching the first row" {
+    assert !fits(-1, 0) && !fits(1, 0) && !fits(3, 2)
+    assert fits(0, 0) && fits(2, 2) && fits(2, 3)
+}

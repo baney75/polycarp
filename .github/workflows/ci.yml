@@ -171,11 +171,17 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: spaces/.build
-          key: swift-spaces-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/Sources/**', 'spaces/Tests/**') }}
+          key: swift-spaces-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/blood/**', 'spaces/Sources/**', 'spaces/Tests/**') }}
           restore-keys: |
             swift-spaces-${{ runner.arch }}-
       - name: Check the install scripts
         run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
+      - name: Test Blood and the window reader with and without its library
+        run: |
+          printf 'bad archive' > "$RUNNER_TEMP/bad.tar.gz"
+          if BLOOD_ARCHIVE="$RUNNER_TEMP/bad.tar.gz" scripts/build-blood.sh 2>"$RUNNER_TEMP/bad.log"; then exit 1; fi
+          grep -q 'checksum mismatch' "$RUNNER_TEMP/bad.log"
+          scripts/build-blood.sh --check
       - name: Test
         run: swift test --parallel
 
