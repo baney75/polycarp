@@ -36,6 +36,12 @@ final class ScanCheckTests: XCTestCase {
     func testParkingStillVerifiesTheMoveAndRecoversAnUnchangedWindow() throws {
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let park = try XCTUnwrap(SourceText.block(after: "private func park(", in: spaces))
+        // A window can move while a different app answers the minimize check.
+        let sampled = try XCTUnwrap(park.range(of: "WindowMoves.states("))
+        let coverage = try XCTUnwrap(park.range(of: "Windows.isCovered("))
+        let fresh = park[sampled.upperBound..<coverage.lowerBound]
+        XCTAssertTrue(fresh.contains("let server = WindowMoves.bounds(of: moving)"))
+        XCTAssertTrue(fresh.contains("server[w.id] ?? saved.frames[w.id]"))
         let settled = try XCTUnwrap(SourceText.block(after: "settle(moving,", in: park))
         XCTAssertTrue(settled.contains("WindowMoves.bounds(of: moving)"))
         XCTAssertTrue(settled.contains("unparked.insert(w.pid)") && settled.contains("saved.frames[w.id] = nil"))

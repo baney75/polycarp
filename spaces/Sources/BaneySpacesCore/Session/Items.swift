@@ -57,6 +57,19 @@ public enum Catalog {
         return Dictionary(eligible.map { ($0.pid, $0.pid == first) }, uniquingKeysWith: { a, _ in a })
     }
 
+    /// Identity ties a pending read to the exact adapter that requested it.
+    public final class Registration: Sendable {
+        public let spec: AppSpec
+        private init(_ spec: AppSpec) { self.spec = spec }
+
+        public static func reconcile(_ current: Registration?, requested: AppSpec, first: Bool) -> Registration {
+            let spec = first || requested.adapter == .windows ? requested :
+                AppSpec(bundleID: requested.bundleID, name: requested.name + " (agent)", role: requested.role, adapter: .windows)
+            if let current, current.spec == spec { return current }
+            return Registration(spec)
+        }
+    }
+
     /// A browser: one of the known ones or the default browser. Brought forward with no window here, it is
     /// opening a link in a window it already has, so following it waits for no new window (R-F4). A new window it opens for the link
     /// shows on the workspace you were taken to.

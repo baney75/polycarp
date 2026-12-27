@@ -30,6 +30,29 @@ final class CatalogTests: XCTestCase {
         XCTAssertEqual(Catalog.instances(Array(copies.dropLast()), scripted: 11), [1: true])
     }
 
+    func testSurvivorTakesOverScriptsAndInvalidatesPendingWindowReads() throws {
+        let app = try XCTUnwrap(Catalog.known.first { $0.adapter == .ghostty })
+        var tracked: [Int32: Catalog.Registration] = [:]
+        func sync(_ pids: [Int32]) {
+            let copies = pids.map { ($0, false, Date(timeIntervalSince1970: Double($0))) }
+            let owner = tracked.first { $0.value.spec.adapter == .ghostty }?.key
+            for (pid, first) in Catalog.instances(copies, scripted: owner) {
+                tracked[pid] = .reconcile(tracked[pid], requested: app, first: first)
+            }
+            tracked = tracked.filter { pids.contains($0.key) }
+        }
+        sync([1, 2])
+        let pending = try XCTUnwrap(tracked[2])
+        XCTAssertEqual(pending.spec.adapter, .windows)
+        sync([2])
+        let promoted = try XCTUnwrap(tracked[2])
+        XCTAssertEqual(promoted.spec, app)
+        XCTAssertFalse(promoted === pending)
+        sync([2, 3])
+        XCTAssertTrue(tracked[2] === promoted)
+        XCTAssertEqual(tracked[3]?.spec.adapter, .windows)
+    }
+
     func testWrapsTerminalsAgentsAndOnlyTheDefaultBrowser() {
         let ids = Set(Catalog.wrapped(defaultBrowser: "net.imput.helium").map(\.bundleID))
         XCTAssertTrue(ids.isSuperset(of: ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2",

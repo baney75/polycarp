@@ -6,7 +6,8 @@ import BaneySpacesCore
 /// (a Claude turn ending in a background Ghostty tab, when no hook reports it).
 final class Engine {
     struct Tracked {
-        let spec: AppSpec
+        let registration: Catalog.Registration
+        var spec: AppSpec { registration.spec }
         let app: NSRunningApplication
         var items: [Item] = []
         var windows: [NativeWindow] = []
@@ -116,14 +117,14 @@ final class Engine {
             }, scripted: scripted)
             alive.formUnion(instances.keys)
             for app in apps {
-                guard let first = instances[app.processIdentifier], tracked[app.processIdentifier] == nil else { continue }
-                var spec = requested
-                if spec.adapter != .windows, !first {
-                    spec = AppSpec(bundleID: spec.bundleID, name: spec.name + " (agent)", role: spec.role, adapter: .windows)
-                }
-                tracked[app.processIdentifier] = Tracked(spec: spec, app: app)
-                watcher.watch(app.processIdentifier)
-                refresh(app.processIdentifier)
+                let pid = app.processIdentifier
+                guard let first = instances[pid] else { continue }
+                let current = tracked[pid]?.registration
+                let next = Catalog.Registration.reconcile(current, requested: requested, first: first)
+                guard next !== current else { continue }
+                tracked[pid] = Tracked(registration: next, app: app)
+                if current == nil { watcher.watch(pid) }
+                refresh(pid)
             }
         }
         for pid in tracked.keys where !alive.contains(pid) {
@@ -200,6 +201,7 @@ final class Engine {
     /// times a second) becomes one read, and a scripted app is read at most every 250 ms.
     func refresh(_ pid: pid_t) {
         guard running, var t = tracked[pid] else { return }
+        let registration = t.registration
         if t.refreshing { t.dirty = true; tracked[pid] = t; return }
         let minGap: TimeInterval = t.spec.adapter == .windows ? 0.03 : 0.25
         let wait = minGap - Date().timeIntervalSince(t.last)
@@ -207,6 +209,7 @@ final class Engine {
             t.refreshing = true
             tracked[pid] = t
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard self?.tracked[pid]?.registration === registration else { return }
                 self?.tracked[pid]?.refreshing = false
                 self?.refresh(pid)
             }
@@ -267,7 +270,7 @@ final class Engine {
             }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             DispatchQueue.main.async { [weak self] in
-                guard let self, var t = self.tracked[pid] else { return }
+                guard let self, var t = self.tracked[pid], t.registration === registration else { return }
                 t.items = items
                 t.windows = wins
                 let answeredAt = (ranAt ?? started).timeIntervalSinceReferenceDate
