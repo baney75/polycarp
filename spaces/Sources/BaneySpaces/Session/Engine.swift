@@ -6,7 +6,8 @@ import BaneySpacesCore
 /// (a Claude turn ending in a background Ghostty tab, when no hook reports it).
 final class Engine {
     struct Tracked {
-        let spec: AppSpec
+        let registration: Catalog.Registration
+        var spec: AppSpec { registration.spec }
         let app: NSRunningApplication
         var items: [Item] = []
         var windows: [NativeWindow] = []
@@ -73,6 +74,9 @@ final class Engine {
                      NSWorkspace.didUnhideApplicationNotification] {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                // Another copy can become background-only without a launch or quit.
+                if name == NSWorkspace.didActivateApplicationNotification, let bundle = app.bundleIdentifier,
+                   self.specs.contains(where: { $0.bundleID == bundle }) { self.syncApps(only: bundle) }
                 // Activation changes which row is focused in the app losing focus too.
                 if self.tracked[app.processIdentifier] != nil { self.refresh(app.processIdentifier) }
                 for (pid, t) in self.tracked where pid != app.processIdentifier && t.items.contains(where: \.focused) { self.refresh(pid) }
@@ -96,35 +100,46 @@ final class Engine {
     }
 
     /// Starts tracking wrapped apps that launched, forgets ones that quit.
-    func syncApps() {
+    func syncApps(only bundleID: String? = nil) {
         guard self.running else { return }
-        let running = NSWorkspace.shared.runningApplications
         let wanted = Dictionary(specs.map { ($0.bundleID, $0) }, uniquingKeysWith: { a, _ in a })
+        let candidates = bundleID.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+            ?? NSWorkspace.shared.runningApplications
+        let running = candidates.filter { app in
+            app.bundleIdentifier.flatMap { wanted[$0] } != nil && !app.isTerminated
+        }
+        var changed = false
         var alive = Set<pid_t>()
-        for app in running {
-            guard let b = app.bundleIdentifier, let spec = wanted[b], !app.isTerminated else { continue }
-            alive.insert(app.processIdentifier)
-            if tracked[app.processIdentifier] == nil {
-                // A second copy of a scripted app (an agent's own Ghostty): AppleScript would answer
-                // for the first copy, listing your terminals twice. Its windows stand in.
-                var spec = spec
-                let firstCopy = running.filter { $0.bundleIdentifier == b && !$0.isTerminated }
-                    .min { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }
-                if spec.adapter != .windows, let firstCopy, firstCopy.processIdentifier != app.processIdentifier {
-                    spec = AppSpec(bundleID: spec.bundleID, name: spec.name + " (agent)", role: spec.role, adapter: .windows)
-                }
-                tracked[app.processIdentifier] = Tracked(spec: spec, app: app)
-                watcher.watch(app.processIdentifier)
-                refresh(app.processIdentifier)
+        for (bundle, apps) in Dictionary(grouping: running, by: { $0.bundleIdentifier ?? "" }) {
+            guard let requested = wanted[bundle] else { continue }
+            let scripted = apps.first { app in
+                tracked[app.processIdentifier].map { $0.spec.adapter != .windows } ?? false
+            }?.processIdentifier
+            let instances = Catalog.instances(apps.map {
+                ($0.processIdentifier, $0.activationPolicy == .prohibited, $0.launchDate ?? .distantPast)
+            }, scripted: scripted)
+            alive.formUnion(instances.keys)
+            for app in apps {
+                let pid = app.processIdentifier
+                guard let first = instances[pid] else { continue }
+                let current = tracked[pid]?.registration
+                let next = Catalog.Registration.reconcile(current, requested: requested, first: first)
+                guard next !== current else { continue }
+                changed = true
+                tracked[pid] = Tracked(registration: next, app: app)
+                if current == nil { watcher.watch(pid) }
+                refresh(pid)
             }
         }
         for pid in tracked.keys where !alive.contains(pid) {
+            if let bundleID, tracked[pid]?.spec.bundleID != bundleID { continue }
+            changed = true
             // A yes from before it quit isn't known to hold for the next launch.
             if let b = tracked[pid]?.spec.bundleID { Automation.forget(b) }
             tracked[pid] = nil
             watcher.unwatch(pid)
         }
-        merge()
+        if changed || bundleID == nil { merge() }
     }
 
     /// Re-adds Accessibility observers once the permission arrives.
@@ -192,6 +207,7 @@ final class Engine {
     /// times a second) becomes one read, and a scripted app is read at most every 250 ms.
     func refresh(_ pid: pid_t) {
         guard running, var t = tracked[pid] else { return }
+        let registration = t.registration
         if t.refreshing { t.dirty = true; tracked[pid] = t; return }
         let minGap: TimeInterval = t.spec.adapter == .windows ? 0.03 : 0.25
         let wait = minGap - Date().timeIntervalSince(t.last)
@@ -199,6 +215,7 @@ final class Engine {
             t.refreshing = true
             tracked[pid] = t
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard registration.isCurrent(self?.tracked[pid]?.registration) else { return }
                 self?.tracked[pid]?.refreshing = false
                 self?.refresh(pid)
             }
@@ -259,7 +276,7 @@ final class Engine {
             }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             DispatchQueue.main.async { [weak self] in
-                guard let self, var t = self.tracked[pid] else { return }
+                guard let self, var t = self.tracked[pid], registration.isCurrent(t.registration) else { return }
                 t.items = items
                 t.windows = wins
                 let answeredAt = (ranAt ?? started).timeIntervalSinceReferenceDate

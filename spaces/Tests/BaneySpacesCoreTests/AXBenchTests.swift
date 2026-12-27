@@ -8,6 +8,30 @@ final class AXBenchTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_795_576_458)
     private func at(_ s: TimeInterval) -> Date { start.addingTimeInterval(s) }
 
+    func testOverlappingDetailsCannotStallPlacementOrClearItsTimeout() throws {
+        var reads = AXDetailReads()
+        XCTAssertTrue(reads.begin(7, now: start))
+        XCTAssertFalse(reads.begin(7, now: start))
+        reads.end(7, timedOut: true, now: start)
+        XCTAssertFalse(reads.begin(7, now: at(0.9)))
+        XCTAssertTrue(reads.begin(8, now: at(0.9)))
+        XCTAssertTrue(reads.begin(7, now: at(1)))
+        reads.end(7, timedOut: true, now: at(1))
+        XCTAssertFalse(reads.begin(7, now: at(5)))
+        reads.keep([8])
+        XCTAssertTrue(reads.begin(7, now: at(5)))
+        reads.end(7, timedOut: false, now: at(5))
+        XCTAssertTrue(reads.begin(7, now: at(5)))
+
+        let code = try SourceText.code("Sources/BaneySpaces/Windows.swift")
+        let details = try XCTUnwrap(SourceText.block(after: "static func details(of windows:", in: code))
+        XCTAssertTrue(details.contains("detailReads.begin") && details.contains("detailReads.end"))
+        XCTAssertTrue(details.contains("isResponsive(pid)"))
+        for call in [".checked(", ".bool(", "markUnresponsive(", "markResponsive("] {
+            XCTAssertFalse(details.contains(call), "optional reads must leave the placement bench alone")
+        }
+    }
+
     func testAMissWhileBenchedIsTheSameHang() {
         var bench = AXBench()
         XCTAssertEqual(bench.missed(7, age: nil, now: at(0)), 5)

@@ -136,7 +136,7 @@ struct Window {
     }
 }
 
-/// The regular apps that are running, kept current by launch and quit notifications instead of
+/// Regular apps and their window hosts, kept current by launch and quit notifications instead of
 /// asking macOS about every app on every switch (about 12 ms each time).
 enum RunningApps {
     private static var cached: Set<pid_t>?
@@ -157,7 +157,11 @@ enum RunningApps {
         if let cached { return cached }
         let me = getpid()
         let set = Set(NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != me }
+            .filter { app in
+                let policy = app.activationPolicy
+                return app.processIdentifier != me && !app.isTerminated &&
+                    ScanApps.includes(regular: policy == .regular, accessory: policy == .accessory, bundleID: app.bundleIdentifier)
+            }
             .map(\.processIdentifier))
         cached = set
         return set
@@ -301,6 +305,7 @@ enum Windows {
     /// Apps that stopped answering Accessibility, and when to ask them again (`AXBench`): one hung app costs a full
     /// timeout per call, so skipping it keeps every switch quick.
     private static var bench = AXBench()
+    private static var detailReads = AXDetailReads()
     private static let unresponsiveLock = NSLock()
 
     static func isResponsive(_ pid: pid_t) -> Bool {
@@ -331,6 +336,7 @@ enum Windows {
     static func keepBench(_ alive: Set<pid_t>) {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
         bench.keep(alive)
+        detailReads.keep(alive)
         EnhancedUI.keep(alive)
     }
 
@@ -338,6 +344,7 @@ enum Windows {
     static func clearBench() {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
         bench.clear()
+        detailReads.clear()
     }
 
     /// Seconds until the first benched app may be asked again, for the retry timer.
@@ -432,20 +439,34 @@ enum Windows {
     /// Titles and minimized state of `windows`, read again (titles change with every tab). Off the main thread only;
     /// an app that is benched or doesn't answer keeps what it had.
     static func details(of windows: [Window]) -> [WindowID: WindowDetails] {
-        let byApp = Dictionary(grouping: windows.filter { isResponsive($0.pid) }, by: \.pid).map(\.value)
+        let byApp = Dictionary(grouping: windows, by: \.pid).map(\.value)
         var out: [WindowID: WindowDetails] = [:]
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: byApp.count) { i in
+            let pid = byApp[i][0].pid
+            unresponsiveLock.lock()
+            let start = detailReads.begin(pid, now: Date())
+            unresponsiveLock.unlock()
+            guard start else { return }
+            // These reads are optional. Neither a slow title nor a late answer can change
+            // whether the app is allowed to place windows. Keep the previous pair on timeout.
             var mine: [WindowID: WindowDetails] = [:]
+            var timedOut = false
             for w in byApp[i] {
-                guard isResponsive(w.pid) else { break }
+                guard isResponsive(pid) else { break }
                 AXUIElementSetMessagingTimeout(w.element, 0.25)
-                var raw: CFTypeRef?
-                let error = AXUIElementCopyAttributeValue(w.element, kAXTitleAttribute as CFString, &raw)
-                guard w.element.checked(error, call: kAXTitleAttribute) else { continue }
-                markResponsive(w.pid)
-                mine[w.id] = WindowDetails(title: raw as? String ?? "", minimized: w.element.bool(kAXMinimizedAttribute))
+                var title: CFTypeRef?, minimized: CFTypeRef?
+                let first = AXUIElementCopyAttributeValue(w.element, kAXTitleAttribute as CFString, &title)
+                if first == .cannotComplete { timedOut = true; break }
+                guard first == .success else { continue }
+                let second = AXUIElementCopyAttributeValue(w.element, kAXMinimizedAttribute as CFString, &minimized)
+                if second == .cannotComplete { timedOut = true; break }
+                guard second == .success || second == .attributeUnsupported || second == .noValue else { continue }
+                mine[w.id] = WindowDetails(title: title as? String ?? "", minimized: minimized as? Bool ?? false)
             }
+            unresponsiveLock.lock()
+            detailReads.end(pid, timedOut: timedOut, now: Date())
+            unresponsiveLock.unlock()
             lock.lock(); out.merge(mine) { a, _ in a }; lock.unlock()
         }
         return out
@@ -518,24 +539,25 @@ enum Windows {
     /// `outsiders` are the apps outside `apps` (Polycarp aside) drawing an app-level window on screen: one may have turned
     /// regular since `apps` was read (`ScanApps.listStale`).
     static func snapshot(apps: Set<pid_t>) -> Snapshot {
-        let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as NSArray? ?? []
         var alive = Set<WindowID>(), appWindows = Set<WindowID>(), owners = Set<pid_t>(), offscreen: [WindowID: pid_t] = [:], onScreen: [WindowID: pid_t] = [:]
         var outsiders = Set<pid_t>()
         var bounds: [WindowID: CGRect] = [:]
         let me = getpid()
-        for w in info {
-            guard let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { continue }
+        for row in info {
+            guard let w = row as? NSDictionary,
+                  let id = (w.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value else { continue }
             alive.insert(id)
-            guard (w[kCGWindowLayer as String] as? Int) == 0,
-                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { continue }
-            let shown = (w[kCGWindowIsOnscreen as String] as? Bool) == true
+            guard (w.object(forKey: kCGWindowLayer) as? NSNumber)?.intValue == 0,
+                  let pid = (w.object(forKey: kCGWindowOwnerPID) as? NSNumber)?.int32Value else { continue }
+            let shown = (w.object(forKey: kCGWindowIsOnscreen) as? NSNumber)?.boolValue == true
             guard apps.contains(pid) else {
                 if shown, pid != me { outsiders.insert(pid) }
                 continue
             }
             appWindows.insert(id)
             owners.insert(pid)
-            if let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) {
+            if let b = (w.object(forKey: kCGWindowBounds) as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) {
                 bounds[id] = b
             }
             if !shown { offscreen[id] = pid } else { onScreen[id] = pid }
@@ -635,10 +657,14 @@ enum Windows {
         return result
     }
 
-    /// The windows on screen right now, from the window server.
-    static func onScreenIDs() -> Set<WindowID> {
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return Set(info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+    /// Read the numbers without bridging every field of every window into Swift.
+    static func onScreenIDs() -> Set<WindowID> { visibleIDs() ?? [] }
+
+    private static func visibleIDs() -> Set<WindowID>? {
+        guard let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as NSArray? else { return nil }
+        return Set(info.compactMap { row in
+            ((row as? NSDictionary)?.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value
+        })
     }
 
     /// Whether the window in front is in full screen, on its own macOS Space.
@@ -696,8 +722,11 @@ enum Windows {
 
     /// Whether the window server shows none of these windows on screen (their app hid).
     static func allOffscreen(_ ids: Set<WindowID>) -> Bool {
-        let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return !shown.contains { ($0[kCGWindowNumber as String] as? NSNumber).map { ids.contains($0.uint32Value) } ?? false }
+        guard !ids.isEmpty else { return true }
+        // A missing or partial description cannot prove the window was hidden.
+        // In that case check membership against the complete on-screen ID list.
+        return ScanCheck.allOffscreen(ids, sampled: WindowMoves.places(of: ids).mapValues(\.onScreen),
+                                     fallback: visibleIDs())
     }
 
     /// Every display, the main one first: its UUID, and its whole and usable (no menu bar, no

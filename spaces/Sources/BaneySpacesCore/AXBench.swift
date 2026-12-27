@@ -1,5 +1,26 @@
 import Foundation
 
+/// Only one optional title refresh per app can be outstanding. This backoff never
+/// prevents a workspace scan, a focus change or a frame write (and vice versa,
+/// an optional answer cannot clear a timeout on a real window operation).
+public struct AXDetailReads {
+    private var pending = Set<Int32>()
+    private var bench = AXBench(waits: [1, 5, 30])
+    public init() {}
+
+    public mutating func begin(_ pid: Int32, now: Date) -> Bool {
+        !bench.isBenched(pid, now: now) && pending.insert(pid).inserted
+    }
+
+    public mutating func end(_ pid: Int32, timedOut: Bool, now: Date) {
+        pending.remove(pid)
+        if timedOut { bench.missed(pid, age: nil, now: now) } else { bench.answered(pid) }
+    }
+
+    public mutating func keep(_ alive: Set<Int32>) { bench.keep(alive) }
+    public mutating func clear() { bench.clear() }
+}
+
 /// Apps that didn't answer Accessibility, and when to ask them again. A hung app costs a full timeout on every call, so
 /// each miss in a row waits longer (5 s, 30 s, 2 min, 10 min) and a frozen app costs a timeout rarely.
 ///

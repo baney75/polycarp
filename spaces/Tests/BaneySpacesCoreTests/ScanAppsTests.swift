@@ -5,6 +5,15 @@ import XCTest
 /// list then left it out, every refresh skipped the scan, and its window had no workspace: it stayed in sight on every
 /// workspace (2026-11-22).
 final class ScanAppsTests: XCTestCase {
+    func testSteamWindowOwnerIsScannedButUnrelatedAccessoriesAreLeftAlone() {
+        let steam = "com.valvesoftware.steam.helper"
+        XCTAssertTrue(ScanApps.includes(regular: false, accessory: true, bundleID: steam))
+        XCTAssertFalse(ScanApps.includes(regular: false, accessory: false, bundleID: steam))
+        XCTAssertFalse(ScanApps.includes(regular: false, accessory: true, bundleID: steam + ".renderer"))
+        XCTAssertFalse(ScanApps.includes(regular: false, accessory: true, bundleID: nil))
+        XCTAssertTrue(ScanApps.includes(regular: true, accessory: false, bundleID: nil))
+    }
+
     func testAnAppNewlyDrawingAWindowOutsideTheListMakesTheListStale() {
         // Silas (pid 7) opened its window; the list read before that leaves it out.
         XCTAssertTrue(ScanApps.listStale(outsiders: [7], before: []))
@@ -40,6 +49,19 @@ final class ScanAppsTests: XCTestCase {
 
 /// Source checks for the wiring: they compile on any build, so they fail on one without it.
 final class ScanAppsWiringTests: XCTestCase {
+    func testHostSelectionAndOneTargetedReadBeforeTiling() throws {
+        let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
+        let apps = try XCTUnwrap(SourceText.block(after: "static var regular:", in: windows))
+        XCTAssertTrue(apps.contains("ScanApps.includes(") && apps.contains("!app.isTerminated") && apps.contains("app.processIdentifier != me"))
+        let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        let scan = try XCTUnwrap(SourceText.block(after: "private func applyScan(", in: spaces))
+        XCTAssertFalse(scan.contains("Windows.serverWindows()"))
+        XCTAssertEqual(scan.components(separatedBy: "WindowMoves.bounds(").count - 1, 1)
+        XCTAssertTrue(scan.contains(#"Set(list.map(\.id)).union(saved.frames.keys)"#))
+        let heal = try XCTUnwrap(SourceText.block(after: "private func scheduleHeal()", in: spaces))
+        XCTAssertTrue(heal.contains("UnplacedWindows.timerDelay("))
+    }
+
     private func refreshBody() throws -> String {
         let spaces = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         return try XCTUnwrap(SourceText.block(after: "private func refresh(full: Bool, asking: Set<pid_t>, then body:", in: spaces))
