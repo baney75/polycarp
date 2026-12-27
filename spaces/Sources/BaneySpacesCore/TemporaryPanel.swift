@@ -83,7 +83,8 @@ public enum TemporaryPanel {
         private enum Phase { case idle, inspecting, presented }
         private var phase = Phase.idle
         private var foremost: Element?
-        private var closedAt: Double?
+        // A disappearance is provisional until AX distinguishes a close from a minimize.
+        private var recentClose: (time: Double, inferred: Element?)?
         // A tap consumes focus attribution, but must not cancel pending positioning.
         private var consumedPass: Int?
 
@@ -104,7 +105,7 @@ public enum TemporaryPanel {
 
         private func forgetFront() {
             foremost = nil
-            closedAt = nil
+            recentClose = nil
         }
 
         /// A focus note from the owner may simply precede the editor's destruction.
@@ -128,13 +129,15 @@ public enum TemporaryPanel {
         /// A complete observation can retire missing editors. An incomplete one can
         /// still place verified editors, without losing a drag or classifying a toast.
         public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection,
-                             unresolved: [Element] = [], focused: Element? = nil, at time: Double = ProcessInfo.processInfo.systemUptime)
+                             unresolved: [Element] = [], minimized: [Element] = [],
+                             focused: Element? = nil, at time: Double = ProcessInfo.processInfo.systemUptime)
             -> [(index: Int, placement: Placement)]? {
             guard lookup.valid else { return nil }
             phase = .idle
             guard let visible else { return nil }
             func shown(_ e: Element) -> Bool { visible.contains { same(e, $0) } }
             func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
+            func minimizedNow(_ e: Element) -> Bool { minimized.contains { same(e, $0) } }
             func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
             retired.removeAll { old in
                 old.pass != lookup.pass && !shown(old.element) && !unknown(old.element) && !known(old.element)
@@ -147,14 +150,16 @@ public enum TemporaryPanel {
             }
             if let prior = foremost, !unknown(prior), !known(prior) {
                 foremost = nil
-                closedAt = time
+                recentClose = minimizedNow(prior) ? nil : (time, prior)
             }
             placements.removeAll { old in
                 guard !unknown(old.element), !known(old.element) else { return false }
                 old.placement.cancel()
                 return true
             }
-            pending.removeAll { shown($0) && !unknown($0) && !known($0) }
+            // A restore notification can precede the AX flag change. Keep only
+            // already pending editors eligible. A clear or minimize still wins.
+            pending.removeAll { shown($0) && !unknown($0) && !known($0) && !minimizedNow($0) }
             watched.removeAll()
             guard let front = visible.first else { return nil }
             // Stacking alone cannot tell a nonactivating toast from a focus choice.
@@ -163,7 +168,7 @@ public enum TemporaryPanel {
                 // A visible focus choice ends the previous close fallback, even for
                 // an incomplete or dismissed window. Preserve an existing editor.
                 foremost = placements.first { same($0.element, confirmed) }?.element
-                closedAt = nil
+                recentClose = nil
             }
             let accepted = editors.enumerated().compactMap { index, element -> (Int, Placement)? in
                 let foremost = same(confirmed ?? front, element)
@@ -194,11 +199,16 @@ public enum TemporaryPanel {
             let affected = watches(element) || placements.contains { same($0.element, element) }
             let wasPending = pending.contains { same($0, element) }
             let wasFront = foremost.map { same($0, element) } == true
+            let inferred = recentClose?.inferred.map { same($0, element) } == true
+            if inferred {
+                // A late destruction confirms the original time, never extends it.
+                if closed { recentClose?.inferred = nil } else { recentClose = nil }
+            }
             // Startup can capture a window that has never sent a creation notification.
-            guard phase == .inspecting || affected || wasPending || wasFront else { return false }
+            guard phase == .inspecting || affected || wasPending || wasFront || inferred else { return false }
             watched.removeAll { same($0, element) }
             if wasFront {
-                closedAt = closed ? time : nil
+                recentClose = closed ? (time, nil) : nil
                 foremost = nil
             }
             pending.removeAll { same($0, element) }
@@ -232,7 +242,7 @@ public enum TemporaryPanel {
         }
 
         public func begin() -> Inspection? {
-            guard !blocked || !pending.isEmpty || holding || closedAt != nil else { return nil }
+            guard !blocked || !pending.isEmpty || holding || recentClose != nil else { return nil }
             gate.cut()
             phase = .inspecting
             return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
@@ -246,7 +256,7 @@ public enum TemporaryPanel {
             phase = .presented
             if foremost, lookup.pass != consumedPass {
                 self.foremost = element
-                closedAt = nil
+                recentClose = nil
             }
             if let existing { return existing.placement }
             let placement = Placement()
@@ -258,7 +268,7 @@ public enum TemporaryPanel {
         public func switchFrom(front: WindowID?, ownerActive: Bool, underneath: WindowID?, at time: Double) -> WindowID? {
             consumedPass = gate.pass
             defer { forgetFront() }
-            let recent = closedAt.map { time >= $0 && time - $0 < WindowSwitchOrder.landing } ?? false
+            let recent = recentClose.map { time >= $0.time && time - $0.time < WindowSwitchOrder.landing } ?? false
             return front ?? (ownerActive && ((holding && foremost != nil) || recent) ? underneath : nil)
         }
     }

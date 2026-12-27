@@ -2,6 +2,39 @@ import XCTest
 @testable import BaneySpacesCore
 
 final class TemporaryPanelTests: XCTestCase {
+    func testRestorationCanPrecedeTheMinimizedFlagClearing() throws {
+        for cancel in [false, true] {
+            let session = TemporaryPanel.Session<Int>(same: ==)
+            session.clear()
+            session.opened(78)
+            let lookup = try XCTUnwrap(session.begin())
+            XCTAssertNil(session.observed(visible: [78], editors: [], for: lookup, minimized: [78]))
+            if cancel { session.removed(78, closed: false, at: 1) }
+            let next = session.focusChanged()
+            if cancel { XCTAssertNil(next) } else {
+                let ready = try XCTUnwrap(next)
+                XCTAssertEqual(session.observed(visible: [78], editors: [78], for: ready)?.count, 1)
+            }
+        }
+    }
+
+    func testDisappearanceFollowedByMinimizeDoesNotSkipFirstTile() throws {
+        for closed in [true, false] {
+            for before in [true, false] {
+                let session = TemporaryPanel.Session<Int>(same: ==)
+                let lookup = try XCTUnwrap(session.begin())
+                _ = session.observed(visible: [77], editors: [77], for: lookup, at: 1)
+                if before { session.removed(77, closed: closed, at: 2) }
+                if let next = session.focusChanged() {
+                    _ = session.observed(visible: [], editors: [], for: next, at: 2)
+                }
+                if !before { session.removed(77, closed: closed, at: 2.01) }
+                XCTAssertEqual(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.02), closed ? 1 : nil)
+                XCTAssertNil(session.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.03))
+            }
+        }
+    }
+
     func testAccessoryEditorsAreGuestsAndNeverTiles() {
         let owner = "com.baney.yapshot"
         XCTAssertFalse(ScanApps.includes(regular: false, accessory: true, bundleID: owner))

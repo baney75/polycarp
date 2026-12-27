@@ -111,7 +111,8 @@ final class TemporaryPanels {
                 guard let self, lookup.valid else { return }
                 let editors = snapshot?.editors ?? []
                 let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
-                                                     for: lookup, unresolved: snapshot?.unresolved ?? [], focused: snapshot?.focused)
+                                                     for: lookup, unresolved: snapshot?.unresolved ?? [],
+                                                     minimized: snapshot?.minimized ?? [], focused: snapshot?.focused)
                 guard let snapshot else { return }
                 let watched = snapshot.visible.filter { self.session.watches($0.element) }
                 watcher.watchWindows(watched.map { (pid, $0.id, $0.element) })
@@ -173,6 +174,7 @@ final class TemporaryPanels {
         var visible: [Window] = []
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
+        var minimized: [AXUIElement] = []
         var focused: AXUIElement?
     }
 
@@ -206,7 +208,9 @@ final class TemporaryPanels {
                   let minimized: NSNumber = element.value(kAXMinimizedAttribute) else {
                 result.unresolved.append(element); continue
             }
-            if !modal.boolValue, !minimized.boolValue, !element.bool("AXFullScreen") {
+            if minimized.boolValue {
+                result.minimized.append(element)
+            } else if !modal.boolValue, !element.bool("AXFullScreen") {
                 result.editors.append(window)
             }
         }
