@@ -22,11 +22,28 @@ public struct Bang: Codable, Equatable, Sendable {
         self.agent = agent ? true : nil
     }
 
-    /// Only this exact shortcut uses paste handoff. Keep custom sites with the same name intact.
+    /// Old settings saved a built-in trigger. A custom choice also records its destination
+    /// so removing or replacing a shortcut can never redirect an existing default.
+    public var agentSelection: String {
+        if Bangs.agents.contains(self) { return trigger }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self) else { return "unavailable:" }
+        return "custom:" + data.base64EncodedString()
+    }
+
+    /// Keep compatibility with the original saved Gemini shortcut.
     public static let gemini = Bang(trigger: "gemini", name: "Gemini", url: "https://gemini.google.com/app#prompt={q}", agent: true)
 
+    private var geminiDestination: Bool {
+        guard isAgent else { return false }
+        if self == .gemini { return true }
+        let host = URL(string: url.replacingOccurrences(of: "{q}", with: ""))?.host?.lowercased()
+        return host == "gemini.google.com" || host == "gemini.google.com."
+    }
+
     public func needsPaste(_ terms: String) -> Bool {
-        self == .gemini && !terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        geminiDestination && !terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Called by Return only. An unsuccessful copy keeps the question in the launcher.
@@ -38,7 +55,7 @@ public struct Bang: Codable, Equatable, Sendable {
 
     /// The address for these words, or the site itself when there are none.
     public func address(for terms: String) -> URL? {
-        if self == .gemini { return URL(string: "https://gemini.google.com/app") }
+        if geminiDestination { return URL(string: "https://gemini.google.com/app") }
         let t = terms.trimmingCharacters(in: .whitespaces)
         if t.isEmpty {
             if let home, let u = Bangs.safeURL(home) { return u }

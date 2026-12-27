@@ -102,7 +102,14 @@ public enum RoleSearch {
                   Bangs.find(trigger, in: bangs) == original else { return nil }
             return original
         }
-        guard let selected = Bangs.find(choice, in: bangs), selected.isAgent else { return nil }
+        if choice.hasPrefix("custom:") {
+            guard let data = Data(base64Encoded: String(choice.dropFirst(7))),
+                  let saved = try? JSONDecoder().decode(Bang.self, from: data),
+                  saved.isAgent, Bangs.find(saved.trigger, in: bangs) == saved else { return nil }
+            return saved
+        }
+        guard let selected = Bangs.find(choice, in: Bangs.agents),
+              Bangs.find(choice, in: bangs) == selected else { return nil }
         return selected
     }
 

@@ -944,10 +944,10 @@ struct SetupView: View {
             SettingsRow("Web agent", help: "Ask and ? use this choice. For > and the CLI, choose Agent in Default apps.") {
                 Picker("Web agent", selection: $model.agent) {
                     Text("Follow local agent when available").tag("")
-                    if !model.agent.isEmpty && !model.browserAgents.contains(where: { $0.trigger == model.agent }) {
-                        Text("Unavailable (!\(model.agent))").tag(model.agent)
+                    if !model.agent.isEmpty && !model.browserAgents.contains(where: { $0.agentSelection == model.agent }) {
+                        Text("Selected agent unavailable").tag(model.agent)
                     }
-                    ForEach(model.browserAgents, id: \.trigger) { Text("\($0.name)  !\($0.trigger)").tag($0.trigger) }
+                    ForEach(model.browserAgents, id: \.trigger) { Text("\($0.name)  !\($0.trigger)").tag($0.agentSelection) }
                 }.labelsHidden()
             }
         }

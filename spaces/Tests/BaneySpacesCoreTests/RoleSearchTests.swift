@@ -58,7 +58,7 @@ final class RoleSearchTests: XCTestCase {
         func resolve(_ name: String, _ local: DefaultApp?) -> Bang? {
             RoleSearch.browserAgent(choice: name, local: local, bangs: sites)
         }
-        XCTAssertEqual(resolve("lab", .command("codex")), custom)
+        XCTAssertEqual(resolve(custom.agentSelection, .command("codex")), custom)
         XCTAssertEqual(resolve("gemini", .app("com.t3tools.t3code")), .gemini)
         XCTAssertNil(resolve("missing", .command("codex")))
         XCTAssertNil(resolve("yt", .command("gemini")))
@@ -69,9 +69,32 @@ final class RoleSearchTests: XCTestCase {
         let shadow = Bang(trigger: "gemini", name: "Gemini", url: custom.url, agent: true)
         let overrides = Bangs.all(custom: [shadow])
         XCTAssertNil(RoleSearch.browserAgent(choice: "", local: .command("gemini"), bangs: overrides))
-        XCTAssertEqual(RoleSearch.browserAgent(choice: "gemini", local: nil, bangs: overrides), shadow)
+        XCTAssertEqual(RoleSearch.browserAgent(choice: shadow.agentSelection, local: nil, bangs: overrides), shadow)
         XCTAssertEqual(shadow.address(for: "a & b?")?.absoluteString, "https://example.org/?q=a%20%26%20b%3F")
         XCTAssertFalse(shadow.needsPaste("words"))
+    }
+
+    func testAgentReplacementAndRestoration() {
+        let builtIn = Bang.gemini
+        let replacement = Bang(trigger: "gemini", name: "Lab", url: "https://lab.example/?q={q}", agent: true)
+        let other = Bang(trigger: "gemini", name: "Lab", url: "https://other.example/?q={q}", agent: true)
+        let saved = replacement.agentSelection
+        func find(_ choice: String, _ custom: [Bang]) -> Bang? {
+            RoleSearch.browserAgent(choice: choice, local: nil, bangs: Bangs.all(custom: custom))
+        }
+        XCTAssertNil(find(builtIn.agentSelection, [replacement]))
+        XCTAssertNil(find(saved, []))
+        XCTAssertNil(find(saved, [other]))
+        XCTAssertEqual(find(saved, [replacement]), replacement)
+        XCTAssertEqual(find(builtIn.agentSelection, []), builtIn)
+    }
+
+    func testRenamedGeminiNeverPutsQuestionInURL() {
+        for url in ["https://gemini.google.com/app#prompt={q}", "https://GEMINI.google.com/app?q={q}"] {
+            let shortcut = Bang(trigger: "ask", name: "My chat", url: url, home: "https://gemini.google.com/app", agent: true)
+            XCTAssertEqual(shortcut.address(for: "secret")?.absoluteString, "https://gemini.google.com/app")
+            XCTAssertTrue(shortcut.needsPaste("secret"))
+        }
     }
 
     func testGeminiCopiesOnlyOnConfirmationAndNeverIncludesPromptInURL() throws {
@@ -141,6 +164,11 @@ final class RoleSearchTests: XCTestCase {
             XCTAssertTrue(body.contains("browserAgent") && body.contains("chooseAgent("))
             XCTAssertFalse(body.contains("Bangs.agents[0]"))
         }
+        let bangItem = try XCTUnwrap(SourceText.block(after: "private func bangItem(", in: launcher))
+        let run = try XCTUnwrap(bangItem.range(of: "run: { [weak self] in"))
+        let confirm = try XCTUnwrap(bangItem.range(of: "b.confirm(terms, copy:"))
+        XCTAssertLessThan(run.lowerBound, confirm.lowerBound)
+        XCTAssertFalse(bangItem.contains("b.address(for: terms)"))
         let session = try SourceText.code("Sources/BaneySpaces/Session/SessionController.swift")
         XCTAssertTrue(session.contains("resolved[.browser]?.source == .you { Launcher.openInBrowser(url) }"))
         let main = try XCTUnwrap(SourceText.block(after: "static func mainBrowser(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> String? ", in: session))
