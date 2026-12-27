@@ -18,8 +18,14 @@ final class ScreenHoldTests: XCTestCase {
         let code = try spaces()
         let apply = try XCTUnwrap(SourceText.block(after: "private func apply(_ plan: SwitchPlan", in: code))
         XCTAssertTrue(apply.contains("ScreenHold.begin()"))
-        XCTAssertTrue(apply.contains("guard gen == generation, active else { return ScreenHold.end() }"), "a newer switch took over")
-        XCTAssertEqual(apply.components(separatedBy: "ScreenHold.end()").count - 1, 2, "the newer switch, and the normal way out")
+        let stale = "guard gen == generation, active else { return ScreenHold.end() }"
+        let checkpoint = try XCTUnwrap(SourceText.between("parkAlongside(how,", "clock.mark(.alongside)", in: apply))
+        let focus = try XCTUnwrap(SourceText.between("let done = {", "clock.mark(.focused)", in: apply))
+        XCTAssertTrue(checkpoint.contains(stale), "the switch stopped while recording the home frame")
+        XCTAssertTrue(focus.contains(stale), "the switch stopped during focus handoff")
+        let normal = try XCTUnwrap(SourceText.between("clock.mark(.done)", "clock.mark(.parked)", in: apply))
+        XCTAssertTrue(normal.contains("ScreenHold.end()"))
+        XCTAssertEqual(apply.components(separatedBy: "ScreenHold.end()").count - 1, 3)
         XCTAssertLessThan(try XCTUnwrap(apply.range(of: "clock.mark(.done)")).lowerBound, try XCTUnwrap(apply.range(of: "clock.mark(.parked)")).lowerBound)
     }
 }
