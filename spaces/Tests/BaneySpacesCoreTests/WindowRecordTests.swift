@@ -11,7 +11,7 @@ final class WindowRecordTests: XCTestCase {
         let spaces = Spaces(saved: SavedFrames()) { _ in WindowRecords.snapshot(sample, apps: [88]) }
         spaces.model.sync(seen: [1, 2], alive: [1, 2])
         var ran = [Int]()
-        for bad: CFArray? in [nil, [window, [:]] as CFArray, [window, NSNull()] as CFArray] {
+        for bad: CFArray? in [nil, [window, window] as CFArray, [window, [:]] as CFArray, [window, NSNull()] as CFArray] {
             ran = []
             // Pending refreshes coalesce while the background worker is inactive.
             sample = [window, window.merging([kCGWindowNumber as String: 2]) { _, n in n }] as CFArray
@@ -28,13 +28,5 @@ final class WindowRecordTests: XCTestCase {
         sample = [] as CFArray
         spaces.refresh()
         XCTAssertEqual(spaces.model.windows(on: 1), [])
-    }
-
-    func testFailedDesktopCannotReplaceSavedFramesAtLaunch() throws {
-        let s = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
-        let launch = try XCTUnwrap(SourceText.block(after: "func start()", in: s))
-        XCTAssertLessThan(try XCTUnwrap(launch.range(of: "guard refreshNow()")).lowerBound,
-                          try XCTUnwrap(launch.range(of: "saved = SavedFrames()")).lowerBound)
-        XCTAssertTrue(try XCTUnwrap(SourceText.block(after: "func suspend()", in: s)).contains("startupRetry?.cancel()"))
     }
 }

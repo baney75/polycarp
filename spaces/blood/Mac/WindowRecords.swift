@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 #if canImport(CPolycarpBlood)
 import CPolycarpBlood
+import Security
 #endif
 
 /// A snapshot belongs to the caller. A rejected batch is decoded again from that same snapshot.
@@ -29,10 +30,11 @@ public enum WindowRecords {
         }
         var rows = [(UInt32, Int32?, Bool, CGRect?)]()
         rows.reserveCapacity(CFArrayGetCount(list))
+        var ids = Set<UInt32>(minimumCapacity: CFArrayGetCount(list))
         for object in list as NSArray {
             guard let w = object as? NSDictionary,
                   let number = integer(w, kCGWindowNumber), let id = UInt32(exactly: number), id > 0,
-                  let layer = integer(w, kCGWindowLayer) else { return false }
+                  ids.insert(id).inserted, let layer = integer(w, kCGWindowLayer) else { return false }
             if desktop && layer != 0 { rows.append((id, nil, false, nil)); continue }
             guard let owner = integer(w, kCGWindowOwnerPID), let pid = Int32(exactly: owner), pid >= 0,
                   let bounds = w.object(forKey: kCGWindowBounds) as? NSDictionary,
@@ -91,6 +93,15 @@ public enum WindowRecords {
             return String(validatingUTF8: absolute)
         }
 
+        // Validate the signed image from this build before dyld can run any initializers.
+        private static func verified(_ image: String) -> Bool {
+            var code: SecStaticCode?, requirement: SecRequirement?
+            let rule = "identifier \"com.baney.polycarp.blood\" and cdhash H\"\(POLYCARP_BLOOD_CDHASH)\""
+            guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: image) as CFURL, [], &code) == errSecSuccess, let code,
+                  SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+            return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), requirement) == errSecSuccess
+        }
+
         // Keep the handle open for the process lifetime, including Blood's thread exit hooks.
         static let bundled: Library? = {
             guard #available(macOS 15, *), Bundle.main.bundleURL.pathExtension == "app",
@@ -98,6 +109,7 @@ public enum WindowRecords {
                   let folder = Bundle.main.privateFrameworksURL,
                   let image = canonical(folder.appendingPathComponent("libPolycarpBlood.dylib").path),
                   image == root + "/Contents/Frameworks/libPolycarpBlood.dylib",
+                  verified(image),
                   let handle = dlopen(image, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST),
                   let decode = dlsym(handle, "polycarp_windows"),
                   let trap = dlsym(handle, "blood_last_trap_code") else { return nil }
@@ -127,6 +139,8 @@ public enum WindowRecords {
                 library.decode(address(list), &names, desktop, rows.baseAddress, n)
             }
             guard library.trap() == 0, count == n else { return false }
+            var ids = Set<UInt32>(minimumCapacity: n)
+            for r in rows where !ids.insert(UInt32(r.id)).inserted { return false }
             for r in rows {
                 let frame = r.has_bounds == 0 ? nil :
                     CGRect(x: r.frame.x, y: r.frame.y, width: r.frame.width, height: r.frame.height)

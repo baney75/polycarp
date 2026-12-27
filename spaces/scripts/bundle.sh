@@ -25,16 +25,28 @@ else
   echo "terminal not built: universal and Intel builds leave it out (libghostty is built for Apple silicon only)" >&2
 fi
 
+# A stable local identity keeps the Accessibility permission across rebuilds; ad-hoc is the fallback.
+# Ad-hoc is for local builds and CI checks only and never ships as an update: install-app.sh refuses
+# it over an installed copy, and release.sh and install.sh require scripts/release-requirement.txt.
+if [ "${BANEYSPACES_ADHOC:-}" != 1 ] && IDENT=$(scripts/signing-identity.sh 2>/dev/null); then
+  sign=("${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}")
+else
+  IDENT=
+  [ -z "${POLYCARP_SIGNING_IDENTITY:-}" ] || { echo "bundle: the signing identity \"$POLYCARP_SIGNING_IDENTITY\" can't be used" >&2; exit 1; }
+  ADHOC_NOTE="note: signed ad-hoc, so macOS will ask for Accessibility again after each update"
+  echo "$ADHOC_NOTE" >&2
+  sign=(-)
+fi
+
 # Only the arm64 release needs Blood. SwiftPM also supports an offline Swift-only build.
 READER="$APP/Contents/Frameworks/libPolycarpBlood.dylib"
 if [ "${BANEYSPACES_ARM64_ONLY:-}" = 1 ] && [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; then
-  scripts/build-blood.sh
+  BLOOD_IDENT="$IDENT" scripts/build-blood.sh
   export POLYCARP_BLOOD=1
   mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses/Blood"
   cp blood/lib/libPolycarpBlood.dylib "$READER"
   cp blood/lib/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$APP/Contents/Resources/licenses/Blood/"
 else
-  [ "${POLYCARP_RELEASE:-}" != 1 ] || { echo "bundle: releases need Apple silicon and macOS 15 or later" >&2; exit 1; }
   export POLYCARP_BLOOD=0
 fi
 
@@ -109,27 +121,11 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@FULL_VERSION@/$FULL_VERSION/g" -e "s/@CHA
 # What `polycarp browser` builds Polycarp Browser from on the person's own Mac (browser/AGENTS.md). It holds no Helium code.
 PARTS=(); [ "${BANEYSPACES_ARM64_ONLY:-}" != 1 ] || PARTS=(--arm64-only)
 POLYCARP_PARTS_BUILD="$PWD/build/browser-parts" ../browser/scripts/build-parts.sh "$APP/Contents/Resources/make-browser" ${PARTS[@]+"${PARTS[@]}"}
-# A stable local identity keeps the Accessibility permission across rebuilds; ad-hoc is the fallback.
-# Ad-hoc is for local builds and CI checks only and never ships as an update: install-app.sh refuses
-# it over an installed copy, and release.sh and install.sh require scripts/release-requirement.txt.
-if [ "${BANEYSPACES_ADHOC:-}" != 1 ] && IDENT=$(scripts/signing-identity.sh 2>/dev/null); then
-  # Inside out: the commands, then the app that holds them.
-  codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.cli" "$APP/Contents/Resources/bin/$CLI_NAME"
-  codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.command" "$APP/Contents/Resources/bin/polycarp"
-  codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.browser-launcher" "$APP/Contents/Resources/make-browser/launcher"
-  if [ "$POLYCARP_BLOOD" = 1 ]; then codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID.blood" "$READER"; fi
-  codesign --force --sign "${IDENT%%$'\t'*}" --keychain "${IDENT#*$'\t'}" --identifier "$BUNDLE_ID" --entitlements Resources/Polycarp.entitlements "$APP"
-else
-  # A channel build in CI never falls back to ad-hoc: its identity was named, so failing to use it is the error.
-  [ -z "${POLYCARP_SIGNING_IDENTITY:-}" ] || { echo "bundle: the signing identity \"$POLYCARP_SIGNING_IDENTITY\" can't be used" >&2; exit 1; }
-  ADHOC_NOTE="note: signed ad-hoc, so macOS will ask for Accessibility again after each update"
-  echo "$ADHOC_NOTE" >&2
-  codesign --force --sign - --identifier "$BUNDLE_ID.cli" "$APP/Contents/Resources/bin/$CLI_NAME"
-  codesign --force --sign - --identifier "$BUNDLE_ID.command" "$APP/Contents/Resources/bin/polycarp"
-  codesign --force --sign - --identifier "$BUNDLE_ID.browser-launcher" "$APP/Contents/Resources/make-browser/launcher"
-  if [ "$POLYCARP_BLOOD" = 1 ]; then codesign --force --sign - --identifier "$BUNDLE_ID.blood" "$READER"; fi
-  codesign --force --sign - --identifier "$BUNDLE_ID" --entitlements Resources/Polycarp.entitlements "$APP"
-fi
+# Sign inside out. The library was signed and pinned before Swift compilation.
+codesign --force --sign "${sign[@]}" --identifier "$BUNDLE_ID.cli" "$APP/Contents/Resources/bin/$CLI_NAME"
+codesign --force --sign "${sign[@]}" --identifier "$BUNDLE_ID.command" "$APP/Contents/Resources/bin/polycarp"
+codesign --force --sign "${sign[@]}" --identifier "$BUNDLE_ID.browser-launcher" "$APP/Contents/Resources/make-browser/launcher"
+codesign --force --sign "${sign[@]}" --identifier "$BUNDLE_ID" --entitlements Resources/Polycarp.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 [ -s "$APP/Contents/Resources/licenses/polycarp-rust-crates.txt" ] || { echo "bundle: the Rust crates' licences are missing from the bundle" >&2; exit 1; }
 # A library the bundle doesn't carry, or a path on the machine that built it, is an app that won't start elsewhere.

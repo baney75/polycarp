@@ -178,6 +178,7 @@ jobs:
         run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-blood.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
       - name: Test Blood and the window reader with and without its library
         run: |
+          scripts/check-blood-targets.sh
           printf 'bad archive' > "$RUNNER_TEMP/bad.tar.gz"
           if BLOOD_ARCHIVE="$RUNNER_TEMP/bad.tar.gz" scripts/build-blood.sh 2>"$RUNNER_TEMP/bad.log"; then exit 1; fi
           grep -q 'checksum mismatch' "$RUNNER_TEMP/bad.log"

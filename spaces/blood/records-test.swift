@@ -80,6 +80,12 @@ import Foundation
         for desktop in [true, false] {
             precondition(!WindowRecords.read(nil, desktop: desktop) { _, _, _, _ in preconditionFailure() })
             precondition(WindowRecords.read([] as CFArray, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+            for duplicate in [[hidden, hidden], [overlay, shown, overlay]] {
+                let batch = duplicate as CFArray
+                precondition(!WindowRecords.native(batch, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+                precondition(!WindowRecords.compatible(batch, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+                precondition(!WindowRecords.read(batch, desktop: desktop) { _, _, _, _ in preconditionFailure() })
+            }
             let invalidBounds: [Any] = ["bad", true, Double.infinity, Double.nan, -1]
             let malformed: [(CFString, Any?)] = invalidBounds.map { width in
                 (kCGWindowBounds, ["X": 0, "Y": 0, "Width": width, "Height": 42] as [String: Any])
@@ -90,6 +96,7 @@ import Foundation
                 (kCGWindowBounds, nil), (kCGWindowBounds, ["X": 3]), (kCGWindowBounds, "bad")] {
                 let valid = desktop ? hidden : overlay
                 var invalid = valid
+                invalid[kCGWindowNumber as String] = 4
                 invalid[key as String] = value
                 let partial = [valid, invalid] as CFArray
                 precondition(!WindowRecords.native(partial, desktop: desktop) { _, _, _, _ in preconditionFailure() })
