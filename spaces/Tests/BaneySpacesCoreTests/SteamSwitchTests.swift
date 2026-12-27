@@ -2,8 +2,7 @@ import XCTest
 @testable import BaneySpacesCore
 
 final class SteamSwitchTests: XCTestCase {
-    /// Only the window server and clock are simulated. Queue the entire switch's job
-    /// before changing what the server reports, just as the app does.
+    /// WindowServer observations and recheck scheduling are controlled by each test.
     private final class Desktop {
         let screens = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
         let home = CGRect(x: 8, y: 40, width: 1496, height: 934)
@@ -11,72 +10,93 @@ final class SteamSwitchTests: XCTestCase {
         var owner: [WindowID: Int32] = [11: 101, 12: 102, 13: 103]
         var library: DirectParking.Observation
         var queue: [DirectParking] = []
-        var generation = 0, moves = 0, timeoutOnWrite = false
+        var generation = 0, moves = 0, ignore = 0, attempts = 0
+        var missHome = false, timeoutOnWrite = false
 
-        init() {
-            library = (101, home, true, false, false, true)
+        init(split: Bool = false) {
+            library = (101, home, !split, split, false, true)
+            if split { owner[12] = 101 }
             model.sync(seen: [11, 12, 13], alive: [11, 12, 13])
             model.assign(12, to: 2)
         }
 
         @discardableResult func go(_ n: Int) -> Concealment {
             generation += 1
+            let plan = model.switchTo(n)
             let bundles = [Int32(101): Catalog.steamHost, 102: "editor", 103: "com.valvesoftware.steam"]
             let direct = Set(bundles.compactMap { ScanApps.movesDirectly($0.value) ? $0.key : nil })
-            let how = Concealment(plan: model.switchTo(n), owner: owner, direct: direct)
-            let job = DirectParking(how, generation: generation) { owner[$0] }
+            let how = Concealment(plan: plan, owner: owner, direct: direct)
+            if plan.show.contains(11), let frame = saved.frames[11], !library.minimized {
+                if !missHome { library.bounds = Geometry.restoreFrame(saved: frame, size: home.size, screens: screens) }
+                DirectParking.restored(11, frame: library.bounds, minimized: library.minimized, screens: screens, saved: &saved)
+            }
             let going = Set(model.windows(on: n).compactMap { owner[$0] })
-            _ = run(job, waking: how.waking(going: going, hiddenApps: saved.hiddenApps))
-            if !job.owners.isEmpty { queue.append(job) }
+            let waking = how.waking(going: going, hiddenApps: saved.hiddenApps)
+            let job = DirectParking(how, generation: generation, waking: library.hidden ? waking : []) { owner[$0] }
+            run(job, first: true)
             return how
         }
 
         func tick() {
             let ready = queue
-            queue = ready.compactMap { run($0) }
+            queue = []
+            for job in ready { run(job, first: false) }
         }
 
-        private func run(_ job: DirectParking, waking: Set<Int32> = []) -> DirectParking? {
-            let result = job.moves(generation: generation, model: model, screens: screens, waking: waking, saved: &saved) {
-                $0 == 11 ? library : nil
+        private func run(_ job: DirectParking, first: Bool) {
+            guard job.generation == generation else { return }
+            func inspect() -> DirectParking.Decision {
+                job.inspect(generation: generation, model: model, screens: screens) { $0 == 11 ? library : nil }
             }
-            if timeoutOnWrite && !result.ids.isEmpty {
-                library.responsive = false
-            } else {
-                moves += result.ids.count
-                if result.ids.contains(11) { library.bounds?.origin = Geometry.hidingSpot(screens: screens) }
+            if let f = inspect().homes[11] {
+                if saved.frames[11] == nil { saved.frames[11] = f }
+                attempts += 1
+                if timeoutOnWrite { library.responsive = false }
+                else if ignore > 0 { ignore -= 1 }
+                else { moves += 1; library.bounds?.origin = Geometry.hidingSpot(screens: screens) }
             }
-            return job.waiting(after: result) { _ in library.responsive }
+            let result = inspect()
+            if job.waking.subtracting(result.blocked).contains(101) { library.hidden = false; library.onScreen = true }
+            if let next = job.next(result, first: first) { queue.append(next) }
         }
     }
 
-    func testHiddenSplitHelperParksBeforeUnhide() {
-        let d = Desktop()
-        d.owner[12] = 101
-        d.library.hidden = true
-        d.library.onScreen = false
-        let how = d.go(2)
-        XCTAssertEqual(how.park, [11])
-        XCTAssertEqual(how.hideApps, [103])
-        XCTAssertEqual(d.saved.frames, [11: d.home])
-        XCTAssertEqual(d.moves, 1)
-        XCTAssertEqual(how.waking(going: [], hiddenApps: []), [])
-        XCTAssertEqual(how.waking(going: [], hiddenApps: [101]), [101])
-        d.library.hidden = false
-        d.library.onScreen = true
-        d.tick()
-        XCTAssertEqual(d.moves, 1)
+    func testSplitOwnerWaitsForActualParkingBeforeItWakes() {
+        for busy in [false, true] {
+            let d = Desktop(split: true)
+            d.library.responsive = !busy
+            let how = d.go(2)
+            XCTAssertEqual(how.park, [11])
+            XCTAssertEqual(how.hideApps, [103])
+            XCTAssertEqual(d.library.hidden, busy)
+            XCTAssertEqual(how.waking(going: [], hiddenApps: []), [])
+            d.library.responsive = true
+            d.tick()
+            XCTAssertFalse(d.library.hidden)
+            XCTAssertEqual(d.saved.frames, [11: d.home])
+            XCTAssertEqual(d.moves, 1)
+            if busy {
+                d.library.bounds = d.home.offsetBy(dx: 5, dy: 0)
+                d.tick()
+                XCTAssertEqual(d.moves, 2)
+                XCTAssertEqual(d.saved.frames[11], d.home)
+            }
+        }
     }
 
-    func testBusyHelperRecoversOnEitherRecheckAndOnlyWhileAway() {
+    func testBusyHelpersAndTimedOutWritesRetryOnlyWhileAway() {
         for (wait, back) in [(false, false), (true, false), (false, true), (true, true)] {
             let d = Desktop()
             d.library.responsive = false
             d.go(2)
             if wait { d.tick() }
-            XCTAssertEqual(d.moves, 0)
             XCTAssertTrue(d.saved.frames.isEmpty)
             if back { XCTAssertEqual(d.go(1).hideApps, [102]) }
+            d.library.responsive = true
+            d.timeoutOnWrite = true
+            d.tick()
+            XCTAssertEqual(d.moves, 0)
+            d.timeoutOnWrite = false
             d.library.responsive = true
             d.tick()
             XCTAssertEqual(d.moves, back ? 0 : 1)
@@ -85,25 +105,22 @@ final class SteamSwitchTests: XCTestCase {
         }
     }
 
-    func testHelperThatTimesOutOnTheMoveIsRetriedWithItsOriginalFrame() {
-        let d = Desktop()
-        d.library.responsive = false
-        d.go(2)
-        d.library.responsive = true
-        d.timeoutOnWrite = true
-        d.tick()
-        XCTAssertEqual(d.moves, 0)
-        XCTAssertEqual(d.saved.frames[11], d.home)
-        d.timeoutOnWrite = false
-        d.library.responsive = true
-        d.library.bounds = d.home.offsetBy(dx: 20, dy: 10)
-        d.tick()
-        XCTAssertEqual(d.moves, 1)
-        XCTAssertEqual(d.saved.frames[11], d.home)
-        XCTAssertTrue(d.queue.isEmpty)
+    func testResponsiveIgnoredWritesAreVerifiedAndBounded() {
+        for ignored in [2, 99] {
+            let d = Desktop(split: true)
+            d.ignore = ignored
+            d.go(2)
+            d.tick()
+            XCTAssertTrue(d.library.hidden)
+            for _ in 0..<10 { d.tick() }
+            XCTAssertEqual(d.moves, ignored == 2 ? 1 : 0)
+            XCTAssertEqual(d.library.hidden, ignored != 2)
+            XCTAssertLessThanOrEqual(d.attempts, 4)
+            XCTAssertTrue(d.queue.isEmpty)
+        }
     }
 
-    func testSecondSwitchOwnsLateReturnAndKeepsOriginalHome() throws {
+    func testLatestSwitchOwnsTheSnapbackAndSuccessfulReturnClearsHome() {
         let d = Desktop()
         d.go(2)
         d.go(3)
@@ -112,14 +129,21 @@ final class SteamSwitchTests: XCTestCase {
         d.library.bounds = d.home.offsetBy(dx: 20, dy: 10)
         let current = d.queue.removeLast()
         d.tick()
-        XCTAssertEqual(d.moves, 1, "the old switch can no longer move a window, even when still away")
+        XCTAssertEqual(d.moves, 1)
         d.queue.append(current)
         d.tick()
         XCTAssertEqual(d.moves, 2)
-        let saved = try XCTUnwrap(d.saved.frames[11])
-        let back = d.go(1)
-        XCTAssertEqual(back.showApps, [101, 103])
-        XCTAssertEqual(Geometry.restoreFrame(saved: saved, size: try XCTUnwrap(d.library.bounds).size, screens: d.screens), d.home)
+        XCTAssertEqual(d.saved.frames[11], d.home)
+        for minimized in [false, true] {
+            d.library.minimized = minimized
+            d.missHome = !minimized
+            d.go(1)
+            XCTAssertEqual(d.saved.frames[11], d.home)
+        }
+        d.library.minimized = false
+        XCTAssertEqual(d.go(1).showApps, [101, 103])
+        XCTAssertEqual(d.library.bounds, d.home)
+        XCTAssertNil(d.saved.frames[11])
     }
 
     func testFreshObservationProtectsHiddenMinimizedReplacedAndStrandedWindows() {
@@ -144,31 +168,28 @@ final class SteamSwitchTests: XCTestCase {
     }
 
     func testMenuHandoffStopsAtTheNextIntentionalActivation() {
-        let d = Desktop()
-        d.go(2)
-        d.go(1)
         let menu = "com.valvesoftware.steam"
-        XCTAssertEqual(d.model.windows(on: 1).first, 11)
         XCTAssertTrue(ScanApps.menuHandoff(frontBundle: menu, target: 11, top: 11))
         XCTAssertFalse(ScanApps.menuHandoff(frontBundle: menu, target: 11, top: 13))
         XCTAssertFalse(ScanApps.menuHandoff(frontBundle: "editor", target: 11, top: 11))
         XCTAssertFalse(ScanApps.menuHandoff(frontBundle: menu, target: 11, top: nil))
     }
 
-    func testSwitchWiresDirectRecheckAndFocusWithoutHidingTheHelper() throws {
+    func testProductionUsesOneRecheckAndVerifiesPendingMenuFocusEvenWithoutAWait() throws {
         let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
-        let apply = try XCTUnwrap(SourceText.block(after: "private func apply(", in: code))
-        XCTAssertTrue(apply.contains("ScanApps.movesDirectly("))
-        XCTAssertLessThan(try XCTUnwrap(apply.range(of: "parkAlongside(how, screens: screens, waking: waking)")).lowerBound,
-                          try XCTUnwrap(apply.range(of: "for pid in waking")).lowerBound)
-        let focus = try XCTUnwrap(SourceText.block(after: "func focused()", in: apply))
-        XCTAssertTrue(focus.contains("direct.contains(target.pid)") && focus.contains("return ScanApps.menuHandoff("))
-        let park = try XCTUnwrap(SourceText.block(after: "private func parkAlongside(", in: code))
-        XCTAssertTrue(park.contains("afterUnhide(job.generation)") && park.contains("recheckDirect(job)"))
-        XCTAssertFalse(park.contains("whileHidden("))
-        let retry = try XCTUnwrap(SourceText.block(after: "private func scheduleRetry(", in: code))
-        XCTAssertTrue(retry.contains("self.recheckDirect(job)"))
-        let home = try XCTUnwrap(SourceText.block(after: "private func bringHome(", in: code))
-        XCTAssertTrue(home.contains("if direct.contains(w.pid) { return false }"))
+        func body(_ name: String) throws -> String { try XCTUnwrap(SourceText.block(after: "func " + name + "(", in: code)) }
+        let apply = try body("apply")
+        XCTAssertTrue(apply.contains("ScanApps.movesDirectly(") && apply.contains("waking.subtracting(blocked)"))
+        XCTAssertLessThan(try XCTUnwrap(apply.range(of: "menuTarget = ")).lowerBound, try XCTUnwrap(apply.range(of: "if !waitForFocus")).lowerBound)
+        XCTAssertTrue(try body("focused").contains("verifiedMenuHandoff()"))
+        XCTAssertTrue(try body("followIfPending").contains("!verifiedMenuHandoff()"))
+        XCTAssertTrue(try body("verifiedMenuHandoff").contains("ScanApps.menuHandoff("))
+        XCTAssertFalse(try body("parkAlongside").contains("afterUnhide("))
+        let recheck = try body("recheckParked")
+        XCTAssertTrue(recheck.contains("recheckDirect(direct)") && recheck.components(separatedBy: "afterUnhide(").count == 2)
+        XCTAssertTrue(try body("scheduleRetry").contains("self.recheckDirect(job)"))
+        XCTAssertTrue(try body("bringHome").contains("DirectParking.restored("))
+        let direct = try body("parkDirect")
+        XCTAssertLessThan(try XCTUnwrap(direct.range(of: "checkpointParking(")).lowerBound, try XCTUnwrap(direct.range(of: "move(ready)")).lowerBound)
     }
 }

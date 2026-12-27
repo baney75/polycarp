@@ -53,7 +53,7 @@ final class Spaces {
     }
     /// Bumped by every switch and by `suspend()`. A timer or callback from an earlier switch
     /// checks it and stands down, so late work never lands on top of newer work.
-    private var generation = 0 { didSet { syncGen() } }
+    private var generation = 0 { didSet { staging = [:]; syncGen() } }
     /// An app activation arrived mid-switch that BaneySpaces didn't cause: check once afterwards.
     private var followPending = false
     /// The app our own switch is bringing forward. Its activation is ours, not the person's.
@@ -926,12 +926,14 @@ final class Spaces {
 
     /// Re-reads apps that a scan couldn't, once they're willing to answer again, in the
     /// background between switches, so the wait never lands on a key press.
+    private var directAfterUnhide: DirectParking?
     private var waitingDirect: DirectParking?
     private var retry: (work: DispatchWorkItem, due: Date)?
     private func scheduleRetry() {
         // When the first app that didn't answer may be asked again: within a second for one still starting. A timer
         // already set for later (a hung app's) gives way to the sooner one.
-        let delay = Windows.retryDelay()
+        let trying = waitingDirect?.owners.values.contains(where: Windows.isResponsive) == true
+        let delay = trying ? ParkRecheck.afterUnhide : Windows.retryDelay()
         let due = Date().addingTimeInterval(delay)
         if let r = retry, r.due.timeIntervalSince(due.addingTimeInterval(0.05)) <= 0 { return }
         retry?.work.cancel()
@@ -1407,7 +1409,7 @@ final class Spaces {
             if pid != expectedFront { followPending = true }
             return Trace.log("activated \(name) mid-switch: \(pid == expectedFront ? "ours" : "looked at after")")
         }
-        if pid == expectedFront, Date() < settleUntil { return Trace.log("activated \(name): ours, settling") }
+        if Date() < settleUntil, pid == expectedFront || verifiedMenuHandoff() { return Trace.log("activated \(name): ours, settling") }
         Trace.log("activated \(name) on \(model.current)")
         followFocus()
     }
@@ -2429,19 +2431,21 @@ final class Spaces {
         // parks them unseen), so they never linger among this workspace's windows.
         let going = Set(model.windows(on: model.current).compactMap { windows[$0]?.pid }).union(waiting)
         let waking = how.waking(going: going, hiddenApps: saved.hiddenApps)
-        parkAlongside(how, screens: screens, waking: waking)
+        parkAlongside(how, screens: screens, waking: waking) { [self] blocked in
+        guard gen == generation, active else { return ScreenHold.end() }
         clock.mark(.alongside)
         // An app on the parked list that BaneySpaces hid comes back once its windows from other
         // workspaces are parked, later in this switch (see `park`).
         // Going to a workspace shows its apps, even one hidden with ⌘H. An app on the other
         // display's workspace comes back only if BaneySpaces hid it: one you hid stays hidden.
-        for pid in waking {
+        for pid in waking.subtracting(blocked) {
             if let app = NSRunningApplication(processIdentifier: pid), app.isHidden { app.unhide() }
             saved.hiddenApps.remove(pid)
         }
         // A hidden app that didn't answer couldn't move its windows home; now shown, it may.
         // Even one that animates its moves: a slide beats a window missing from its workspace.
         for (w, frame) in home where saved.frames[w.id] != nil {
+            if blocked.contains(w.pid) { continue }
             if direct.contains(w.pid), isMinimized(w.id) || minimizedJustNow(w.id) { continue }
             if restore(w, to: frame, screens: screens) { saved.frames[w.id] = nil }
         }
@@ -2461,7 +2465,7 @@ final class Spaces {
         //    in front makes macOS activate another app on its own, which would look like the
         //    person picking it.
         let target = ([plan.focus].compactMap { $0 } + plan.show)
-            .compactMap { windows[$0] }.first { !isMinimized($0.id) && saved.frames[$0.id] == nil }
+            .compactMap { windows[$0] }.first { !blocked.contains($0.pid) && !isMinimized($0.id) && saved.frames[$0.id] == nil }
         let frontPid = target?.pid ?? getpid()
         if moveFocus { expectedFront = frontPid }
         var raised = false
@@ -2480,6 +2484,7 @@ final class Spaces {
                 takeFocus()
             }
         }
+        if raised, let target, direct.contains(target.pid) { menuTarget = (gen, target.pid, target.id) }
         clock.mark(.shown)
         let done = { [self] in
             guard gen == generation, active else { return ScreenHold.end() }
@@ -2489,6 +2494,7 @@ final class Spaces {
             if moveFocus, !raised, let target {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
                     guard gen == generation, active, target.focus() else { return }
+                    if direct.contains(target.pid) { menuTarget = (gen, target.pid, target.id) }
                     lastKey[target.pid] = target.id
                     intended[target.pid] = nil
                 }
@@ -2544,13 +2550,11 @@ final class Spaces {
         // BaneySpaces to be in front, or the Finder fallback would fire on stale information.
         let waitForFocus = !deferred.isEmpty || (moveFocus && target == nil) || leavingParked != nil
         func focused() -> Bool {
-            if Windows.focusedPid() == frontPid { return true }
-            guard raised, let target, direct.contains(target.pid) else { return false }
-            return ScanApps.menuHandoff(frontBundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-                                        target: target.id, top: Windows.stacking(of: self.windows).first?.id)
+            Windows.focusedPid() == frontPid || verifiedMenuHandoff()
         }
         if !waitForFocus || focused() { return done() }
         waitUntil(timeout: 0.5, interval: 0.01, focused, then: done)
+        }
         }
     }
 
@@ -2575,11 +2579,19 @@ final class Spaces {
         if !switching { DispatchQueue.main.async { [weak self] in self?.onSettled() } }
     }
 
+    private var menuTarget: (gen: Int, pid: pid_t, id: WindowID)?
+    private func verifiedMenuHandoff() -> Bool {
+        guard let target = menuTarget, target.gen == generation, target.pid == expectedFront,
+              windows[target.id]?.pid == target.pid else { return false }
+        return ScanApps.menuHandoff(frontBundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                                    target: target.id, top: Windows.stacking(of: windows).first?.id)
+    }
+
     /// One check of an activation BaneySpaces didn't cause, once no switch runs.
     private func followIfPending() {
         guard !switching, followPending else { return }
         followPending = false
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedFront { followFocus() }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedFront, !verifiedMenuHandoff() { followFocus() }
     }
 
     private func conceal(_ how: Concealment, apps: Set<pid_t>, screens: [CGRect]) {
@@ -2650,7 +2662,10 @@ final class Spaces {
             !how.direct.contains(pid) && !how.showApps.contains(pid) && saved.hiddenApps.contains(pid) && NSRunningApplication(processIdentifier: pid)?.isHidden == true
                 && !UnhideUndoesMoves.contains(pid)
         }
-        guard !todo.isEmpty || !hiddenByUs.isEmpty else { return then() }
+        guard !todo.isEmpty || !hiddenByUs.isEmpty else {
+            then()
+            return recheckParked([], spot: spot, screens: screens, gen: gen)
+        }
         let moving = Set(todo.map(\.id))
         let server = WindowMoves.bounds(of: moving)
         func path(_ w: Window) -> CGRect {
@@ -2730,8 +2745,13 @@ final class Spaces {
     /// sat in sight on the wrong workspace. So look again once it's had time. One that came back is moved in plain sight, and
     /// remembered so it never goes through this again. One that still won't stay is hidden after all.
     private func recheckParked(_ moved: [Window], spot: CGPoint, screens: [CGRect], gen: Int) {
-        guard !moved.isEmpty else { return }
+        guard gen == generation else { return }
+        let direct = directAfterUnhide
+        directAfterUnhide = nil
+        guard !moved.isEmpty || direct != nil else { return }
         afterUnhide(gen) { [self] in
+            if let direct { recheckDirect(direct) }
+            guard !moved.isEmpty else { return }
             let returned = cameBack(moved, screens: screens)
             guard !returned.isEmpty else { return }
             for pid in Set(returned.map(\.pid)) { UnhideUndoesMoves.remember(pid) }
@@ -2751,38 +2771,72 @@ final class Spaces {
         }
     }
 
-    private func directMoves(_ job: DirectParking, places: [WindowID: WindowMoves.Place], screens: [CGRect],
-                             waking: Set<pid_t> = []) -> DirectParking.Decision {
-        job.moves(generation: generation, model: model, screens: screens, waking: waking, saved: &saved) { id in
+    private func inspectDirect(_ job: DirectParking, screens: [CGRect],
+                               places: [WindowID: WindowMoves.Place]? = nil) -> DirectParking.Decision {
+        let seen = places ?? WindowMoves.places(of: Set(job.owners.keys))
+        return job.inspect(generation: generation, model: model, screens: screens) { id in
             guard let w = windows[id], let app = NSRunningApplication(processIdentifier: w.pid) else { return nil }
-            return (w.pid, places[id]?.bounds, places[id]?.onScreen == true, app.isHidden,
+            return (w.pid, seen[id]?.bounds, seen[id]?.onScreen == true, app.isHidden,
                     isMinimized(id) || minimizedJustNow(id), Windows.isResponsive(w.pid))
+        }
+    }
+
+    /// The disk write never holds the main thread. Re-read a newly recorded window
+    /// before moving it, then check where it actually landed before waking its owner.
+    private func parkDirect(_ job: DirectParking, screens: [CGRect], places: [WindowID: WindowMoves.Place]? = nil,
+                            move: @escaping ([Window]) -> Void, then: @escaping (DirectParking.Decision) -> Void) {
+        let before = inspectDirect(job, screens: screens, places: places)
+        let writing = before.homes.keys.contains { saved.frames[$0] == nil }
+        checkpointParking(before.homes, gen: job.generation) { [self] durable in
+            guard active, job.generation == generation else { return then(before) }
+            let current = writing ? inspectDirect(job, screens: screens) : before
+            var ready: [Window] = []
+            if durable {
+                for (id, frame) in current.homes where before.homes[id] == frame {
+                    guard let w = windows[id], job.owners[id] == w.pid else { continue }
+                    if saved.frames[id] == nil { saved.frames[id] = frame }
+                    ready.append(w)
+                }
+            }
+            move(ready)
+            then(ready.isEmpty ? current : inspectDirect(job, screens: screens))
         }
     }
 
     private func recheckDirect(_ job: DirectParking) {
         guard job.generation == generation, active else { return }
         let screens = Windows.screens()
-        let places = WindowMoves.places(of: Set(job.owners.keys))
-        let next = directMoves(job, places: places, screens: screens)
-        if !next.ids.isEmpty {
-            WindowMoves.move(next.ids.compactMap { windows[$0] }, to: Geometry.hidingSpot(screens: screens))
-            persist()
+        var moved = false
+        parkDirect(job, screens: screens, move: { ready in
+            if !ready.isEmpty {
+                WindowMoves.move(ready, to: Geometry.hidingSpot(screens: screens))
+                moved = true
+            }
+        }) { [self] result in
+            guard job.generation == generation, active else { return }
+            let waking = job.waking.subtracting(result.blocked)
+            for pid in waking where model.visibleWindows.contains(where: { windows[$0]?.pid == pid }) {
+                if let app = NSRunningApplication(processIdentifier: pid), app.isHidden { app.unhide() }
+                saved.hiddenApps.remove(pid)
+            }
+            if moved || !waking.isEmpty { persist() }
+            waitingDirect = job.next(result, first: false)
+            if waitingDirect != nil { scheduleRetry() }
         }
-        waitingDirect = job.waiting(after: next, responsive: Windows.isResponsive)
-        if waitingDirect != nil { scheduleRetry() }
     }
 
     /// Park the other windows of apps shown here before unhiding them. Share one
     /// WindowServer read and one set of parallel moves with the direct helpers.
-    private func parkAlongside(_ how: Concealment, screens: [CGRect], waking: Set<pid_t>) {
+    private func parkAlongside(_ how: Concealment, screens: [CGRect], waking: Set<pid_t>, then: @escaping (Set<pid_t>) -> Void) {
         waitingDirect = nil
-        let job = DirectParking(how, generation: generation) { windows[$0]?.pid }
+        directAfterUnhide = nil
+        let hidden = waking.intersection(how.direct).filter { NSRunningApplication(processIdentifier: $0)?.isHidden == true }
+        let job = DirectParking(how, generation: generation, waking: hidden) { windows[$0]?.pid }
         let candidates = how.park.compactMap { id -> Window? in
             guard let w = windows[id], !how.direct.contains(w.pid), how.showApps.contains(w.pid), !isMinimized(id) else { return nil }
             return w
         }
-        guard !candidates.isEmpty || !job.owners.isEmpty else { return }
+        guard !candidates.isEmpty || !job.owners.isEmpty else { return then([]) }
         let places = WindowMoves.places(of: Set(candidates.map(\.id)).union(job.owners.keys))
         var toPark: [Window] = []
         for w in candidates {
@@ -2795,12 +2849,15 @@ final class Spaces {
             }
             toPark.append(w)
         }
-        if !job.owners.isEmpty {
-            let now = directMoves(job, places: places, screens: screens, waking: waking)
-            toPark += now.ids.compactMap { windows[$0] }
+        let move = { (direct: [Window]) in
+            let all = toPark + direct
+            if !all.isEmpty { WindowMoves.move(all, to: Geometry.hidingSpot(screens: screens)) }
         }
-        if !toPark.isEmpty { WindowMoves.move(toPark, to: Geometry.hidingSpot(screens: screens)) }
-        if !job.owners.isEmpty { afterUnhide(job.generation) { [self] in recheckDirect(job) } }
+        guard !job.owners.isEmpty else { move([]); return then([]) }
+        parkDirect(job, screens: screens, places: places, move: move) { [self] result in
+            if active, generation == job.generation { directAfterUnhide = job.next(result, first: true) }
+            then(result.blocked)
+        }
     }
 
     /// Brings parked windows back to where they stood, unseen. A window whose whole path is
@@ -2834,8 +2891,10 @@ final class Spaces {
                 // A busy app can drop the move: the window only counts as shown once it's on
                 // screen. Otherwise it stays parked in the record and the next switch tries again.
                 let bounds = WindowMoves.bounds(of: moving)
-                for m in targets where bounds[m.window.id].map({ !Geometry.isStranded($0, screens: screens) }) == true {
-                    saved.frames[m.window.id] = nil
+                for m in targets {
+                    let id = m.window.id
+                    let minimized = direct.contains(m.window.pid) && (isMinimized(id) || minimizedJustNow(id))
+                    DirectParking.restored(id, frame: bounds[id], minimized: minimized, screens: screens, saved: &saved)
                 }
                 for pid in hid {
                     NSRunningApplication(processIdentifier: pid)?.unhide()
@@ -3077,10 +3136,38 @@ final class Spaces {
         }
     }
 
+    /// An in-flight recovery record goes to disk with every queued snapshot, but a
+    /// switch cannot mistake it for a window already moved. Only the owner of the
+    /// current generation can commit a move after the write finishes.
+    private var staging: [WindowID: CGRect] = [:]
+    private var recoverySnapshot: SavedFrames {
+        var snapshot = saved
+        snapshot.frames.merge(staging) { old, _ in old }
+        return snapshot
+    }
+
+    private func checkpointParking(_ homes: [WindowID: CGRect], gen: Int, then: @escaping (Bool) -> Void) {
+        guard active, gen == generation else { return then(false) }
+        let adding = homes.filter { saved.frames[$0.key] == nil }
+        guard !adding.isEmpty else { return then(true) }
+        staging.merge(adding) { old, _ in old }
+        let snapshot = recoverySnapshot
+        Spaces.writer.async { [weak self] in
+            snapshot.save(to: Spaces.framesURL)
+            let durable = SavedFrames.load(from: Spaces.framesURL) == snapshot
+            DispatchQueue.main.async {
+                guard let self, self.active, self.generation == gen else { return then(false) }
+                for id in adding.keys { self.staging[id] = nil }
+                then(durable)
+                if adding.contains(where: { self.saved.frames[$0.key] != $0.value }) { self.persist() }
+            }
+        }
+    }
+
     /// Saves the parked-window record and state.json. The snapshot is taken here; the disk
     /// writes happen off the main thread so they never delay a switch.
     func persist() {
-        let frames = saved
+        let frames = recoverySnapshot
         // state.json is for scripts and checks: the current workspace and where each window lives.
         let state: [String: Any] = [
             "current": model.current,

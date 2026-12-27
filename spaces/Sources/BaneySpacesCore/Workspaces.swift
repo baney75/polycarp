@@ -247,51 +247,77 @@ public struct Concealment: Equatable {
     }
 }
 
-/// A switch's complete set of away helper windows. Even a window already in the corner
-/// can jump back after the previous switch's callback has expired.
+/// Retain the complete away set across the first read, including windows already
+/// parked. Only the latest switch can move them or wake a split owner.
 public struct DirectParking {
     public let generation: Int
     public private(set) var owners: [WindowID: Int32] = [:]
+    public private(set) var waking: Set<Int32>
+    private var attempts = 2
 
-    public init(_ how: Concealment, generation: Int, owner: (WindowID) -> Int32?) {
+    public init(_ how: Concealment, generation: Int, waking: Set<Int32> = [], owner: (WindowID) -> Int32?) {
         self.generation = generation
+        self.waking = waking.intersection(how.direct)
         guard !how.direct.isEmpty else { return }
         for id in how.park {
             if let pid = owner(id), how.direct.contains(pid) { owners[id] = pid }
         }
+        self.waking.formIntersection(owners.values)
     }
 
     public typealias Observation = (pid: Int32, bounds: CGRect?, onScreen: Bool, hidden: Bool, minimized: Bool, responsive: Bool)
-
-    public typealias Decision = (ids: [WindowID], retry: DirectParking?)
-
-    /// Read each window afresh. Only the initial pass may move a hidden window, and only
-    /// when this switch will unhide its app. A missed AX read waits for the existing retry.
-    public func moves(generation: Int, model: Workspaces, screens: [CGRect], waking: Set<Int32> = [],
-                      saved: inout SavedFrames, observe: (WindowID) -> Observation?) -> Decision {
-        guard generation == self.generation else { return ([], nil) }
-        var retry = self
-        retry.owners = [:]
-        var ids: [WindowID] = []
-        for (id, pid) in owners {
-            guard let n = model.workspace(of: id), !model.isShown(n),
-                  let w = observe(id), w.pid == pid, !w.minimized, !w.hidden || waking.contains(pid) else { continue }
-            guard w.responsive else { retry.owners[id] = pid; continue }
-            guard w.onScreen || w.hidden, let frame = w.bounds, !Geometry.isStranded(frame, screens: screens) else { continue }
-            if saved.frames[id] == nil { saved.frames[id] = frame }
-            ids.append(id)
-        }
-        return (ids, retry.owners.isEmpty ? nil : retry)
+    public struct Decision {
+        public fileprivate(set) var homes: [WindowID: CGRect] = [:]
+        public fileprivate(set) var blocked: Set<Int32> = []
+        fileprivate var busy: Set<Int32> = []
     }
 
-    /// A helper can time out on the move itself, even if it was ready at the read.
-    public func waiting(after decision: Decision, responsive: (Int32) -> Bool) -> DirectParking? {
-        var waiting = self
-        waiting.owners = decision.retry?.owners ?? [:]
-        for id in decision.ids {
-            if let pid = owners[id], !responsive(pid) { waiting.owners[id] = pid }
+    /// A hidden split owner can wake only once its away windows are actually
+    /// parked. "Not on screen" alone says nothing while the whole app is hidden.
+    public func inspect(generation: Int, model: Workspaces, screens: [CGRect],
+                        observe: (WindowID) -> Observation?) -> Decision {
+        var result = Decision()
+        guard self.generation == generation else { return result }
+        for (id, pid) in owners {
+            guard let n = model.workspace(of: id), !model.isShown(n) else { continue }
+            guard let w = observe(id), w.pid == pid else {
+                if waking.contains(pid) { result.blocked.insert(pid) }
+                continue
+            }
+            guard !w.minimized, !w.hidden || waking.contains(pid) else { continue }
+            if let frame = w.bounds, !frame.isEmpty, Geometry.isStranded(frame, screens: screens) { continue }
+            if w.hidden { result.blocked.insert(pid) }
+            guard w.responsive else { result.busy.insert(pid); continue }
+            guard w.onScreen || w.hidden, let frame = w.bounds, !frame.isEmpty else { continue }
+            result.homes[id] = frame
         }
-        return waiting.owners.isEmpty ? nil : waiting
+        return result
+    }
+
+    /// Busy apps already have a backoff. A responsive app that ignores the write
+    /// gets a bounded number of further attempts, never an endless move loop.
+    public func next(_ result: Decision, first: Bool) -> DirectParking? {
+        var next = self
+        next.waking.formIntersection(result.blocked)
+        // A deferred unhide can put the window back, just like an initial one.
+        if !first && waking == next.waking {
+            var keep = result.busy
+            if attempts > 0 {
+                keep.formUnion(result.homes.keys.compactMap { owners[$0] })
+                keep.formUnion(result.blocked)
+                if !keep.subtracting(result.busy).isEmpty { next.attempts -= 1 }
+            }
+            next.owners = owners.filter { keep.contains($0.value) }
+            next.waking.formIntersection(keep)
+        }
+        return next.owners.isEmpty ? nil : next
+    }
+
+    /// A home write is an attempt. Forget the recovery record only on a fresh,
+    /// successful readback of a window that is no longer minimized or stranded.
+    public static func restored(_ id: WindowID, frame: CGRect?, minimized: Bool, screens: [CGRect], saved: inout SavedFrames) {
+        guard !minimized, let frame, !Geometry.isStranded(frame, screens: screens) else { return }
+        saved.frames[id] = nil
     }
 }
 
