@@ -52,6 +52,8 @@ final class HideVerificationTests: XCTestCase {
         XCTAssertTrue(leaks(serverPID: nil).isEmpty)
         XCTAssertTrue(leaks(serverPID: 999).isEmpty)
         XCTAssertTrue(leaks(hidden: []).isEmpty)
+        owner[12] = nil
+        XCTAssertTrue(leaks().isEmpty)
         owner[12] = 101
         XCTAssertTrue(leaks().isEmpty)
         owner[12] = 102
@@ -69,6 +71,63 @@ final class HideVerificationTests: XCTestCase {
                                   owner: { owner[$0] }) { _ in (101, self.home, true) }.isEmpty)
     }
 
+    func testActivationBeforeDeferredConcealCancelsHideAndParking() {
+        var pending = HideVerification()
+        pending.cancel(101)
+        XCTAssertEqual(Set<Int32>([101, 102]).filter(pending.mayHide), [102])
+        XCTAssertTrue(pending.candidates([11]) { owner[$0] }.isEmpty)
+        XCTAssertTrue(HideVerification().mayHide(101), "the next switch has its own intent")
+    }
+
+    func testSchedulerChecksLateRedrawOnceAndHonorsInterveningCancellation() {
+        for action in ["redraw", "activated", "stale", "hidden"] {
+            var queued: [(Double, () -> Void)] = []
+            var now = 0.0, current = true
+            var observations: [Double] = []
+            var moves: [WindowID] = []
+            let local = self.check
+            HideVerification.schedule(candidates, enqueue: { delay, work in
+                queued.append((now + delay, work))
+            }) { [self] group in
+                guard current else { return nil }
+                observations.append(now)
+                let visible = check.leaks(group, model: model, hidden: [101], front: 102, screens: screens,
+                                          owner: { owner[$0] }) { _ in (101, home, now > 0.12 && action != "hidden") }
+                moves.append(contentsOf: visible.keys)
+                return Set(visible.keys)
+            }
+            for _ in 0..<2 {
+                guard !queued.isEmpty else { return XCTFail("a redraw check was lost") }
+                let event = queued.removeFirst()
+                now = event.0
+                event.1()
+                if action == "activated" { check.cancel(101) }
+                if action == "stale" { current = false }
+            }
+            XCTAssertTrue(queued.isEmpty)
+            XCTAssertEqual(observations, action == "stale" ? [0.12] : [0.12, 0.25])
+            XCTAssertEqual(moves, action == "redraw" ? [11] : [])
+            check = local
+        }
+    }
+
+    func testCheckpointCommitsOnlyUnchangedHomesOnTheSameActiveSwitch() {
+        var saved = SavedFrames()
+        let earlier = home.offsetBy(dx: 8, dy: 0)
+        saved.frames[11] = earlier
+        func commit(_ frame: CGRect, durable: Bool = true, active: Int? = 3) -> [WindowID] {
+            HideVerification.commit([11: home, 12: home], fresh: [11: frame, 12: frame], durable: durable,
+                                    generation: 3, activeGeneration: active, saved: &saved)
+        }
+        XCTAssertTrue(commit(earlier).isEmpty)
+        XCTAssertTrue(commit(home, durable: false).isEmpty)
+        XCTAssertTrue(commit(home, active: nil).isEmpty)
+        XCTAssertTrue(commit(home, active: 4).isEmpty)
+        XCTAssertEqual(saved.frames, [11: earlier])
+        XCTAssertEqual(Set(commit(home)), [11, 12])
+        XCTAssertEqual(saved.frames, [11: earlier, 12: home])
+    }
+
     func testFallbackAndHiddenRestorationAreWiredToFreshVisibility() throws {
         let source = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let apply = try XCTUnwrap(SourceText.block(after: "private func apply(", in: source))
@@ -76,12 +135,17 @@ final class HideVerificationTests: XCTestCase {
         let activation = try XCTUnwrap(SourceText.block(after: "func appActivated(", in: source))
         XCTAssertTrue(activation.contains("hiddenCheck.cancel(pid)"))
         let verify = try XCTUnwrap(SourceText.block(after: "private func verifyHidden(", in: source))
-        XCTAssertTrue(verify.contains("guard active, gen == generation") && verify.contains("let fresh = leaks()"))
+        XCTAssertTrue(verify.contains("guard active, gen == generation") && verify.contains("HideVerification.schedule("))
         XCTAssertLessThan(try XCTUnwrap(verify.range(of: "guard !visible.isEmpty")).lowerBound,
                           try XCTUnwrap(verify.range(of: "checkpointParking(")).lowerBound)
-        XCTAssertLessThan(try XCTUnwrap(verify.range(of: "guard durable, active, gen == generation")).lowerBound,
+        XCTAssertLessThan(try XCTUnwrap(verify.range(of: "HideVerification.commit(")).lowerBound,
                           try XCTUnwrap(verify.range(of: "WindowMoves.move(")).lowerBound)
         let hide = try XCTUnwrap(SourceText.block(after: "private func conceal(", in: source))
         XCTAssertTrue(hide.contains("hiddenCheck.request(pid)") && hide.contains("Windows.allOffscreen(Set(stillHiddenTargets.map"))
+        XCTAssertLessThan(try XCTUnwrap(hide.range(of: "apps.filter(hiddenCheck.mayHide)")).lowerBound,
+                          try XCTUnwrap(hide.range(of: "app.hide()")).lowerBound)
+        let checkpoint = try XCTUnwrap(SourceText.block(after: "private func checkpointParking(", in: source))
+        let stale = try XCTUnwrap(SourceText.block(after: "guard self.active, self.generation == gen else", in: checkpoint))
+        XCTAssertTrue(stale.contains("self.recoverySnapshot") && stale.contains("current.save(to: Spaces.framesURL)"))
     }
 }

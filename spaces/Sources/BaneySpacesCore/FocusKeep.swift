@@ -41,6 +41,33 @@ public struct HideVerification {
     public init() {}
     public mutating func request(_ pid: Int32) { requested.insert(pid) }
     public mutating func cancel(_ pid: Int32) { activated.insert(pid) }
+    public func mayHide(_ pid: Int32) -> Bool { !activated.contains(pid) }
+
+    /// A hide may look settled at 120 ms and redraw just afterward. Check only
+    /// unhandled windows again at 250 ms. A stale generation ends both checks.
+    public static func schedule(_ candidates: [WindowID: Int32],
+                                enqueue: @escaping (Double, @escaping () -> Void) -> Void,
+                                inspect: @escaping ([WindowID: Int32]) -> Set<WindowID>?) {
+        guard !candidates.isEmpty else { return }
+        enqueue(ParkRecheck.afterUnhide) {
+            guard let handled = inspect(candidates) else { return }
+            let remaining = candidates.filter { !handled.contains($0.key) }
+            if !remaining.isEmpty {
+                enqueue(ParkRecheck.afterPlainMove - ParkRecheck.afterUnhide) { _ = inspect(remaining) }
+            }
+        }
+    }
+
+    public static func commit(_ proposed: [WindowID: CGRect], fresh: [WindowID: CGRect], durable: Bool,
+                              generation: Int, activeGeneration: Int?, saved: inout SavedFrames) -> [WindowID] {
+        guard durable, generation == activeGeneration else { return [] }
+        var move: [WindowID] = []
+        for (id, frame) in proposed where fresh[id] == frame {
+            if saved.frames[id] == nil { saved.frames[id] = frame }
+            move.append(id)
+        }
+        return move
+    }
 
     public func candidates(_ ids: [WindowID], owner: (WindowID) -> Int32?) -> [WindowID: Int32] {
         var result: [WindowID: Int32] = [:]
@@ -56,7 +83,11 @@ public struct HideVerification {
     public func leaks(_ candidates: [WindowID: Int32], model: Workspaces, hidden: Set<Int32>, front: Int32?,
                       screens: [CGRect], owner: (WindowID) -> Int32?, observe: (WindowID) -> Observation?) -> [WindowID: CGRect] {
         guard let front else { return [:] }
-        let here = Set(model.visibleWindows.compactMap(owner))
+        var here = Set<Int32>()
+        for id in model.visibleWindows {
+            guard let pid = owner(id) else { return [:] }
+            here.insert(pid)
+        }
         var leaks: [WindowID: CGRect] = [:]
         for (id, pid) in candidates {
             guard requested.contains(pid), !activated.contains(pid), pid != front, !here.contains(pid),

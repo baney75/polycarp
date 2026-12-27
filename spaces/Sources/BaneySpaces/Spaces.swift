@@ -2478,18 +2478,19 @@ final class Spaces {
             clock.mark(.focused)
             // An app busy coming back from hiding can miss the raise. Try again once it has had
             // a moment, unless another switch came first.
-            if moveFocus, !raised, let target {
+            let leaving = deferred.filter(hiddenCheck.mayHide)
+            if moveFocus, !raised, let target, leaving == deferred {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
-                    guard gen == generation, active, target.focus() else { return }
+                    guard gen == generation, active, deferred.allSatisfy(hiddenCheck.mayHide), target.focus() else { return }
                     lastKey[target.pid] = target.id
                     intended[target.pid] = nil
                 }
             }
-            conceal(how, apps: deferred, screens: screens)
+            conceal(how, apps: leaving, screens: screens)
             verifyHidden(plan.hide, gen: gen)
             // Hiding the app in front makes macOS activate the next one in line, often a parked
             // app whose window sits in the corner. That's this switch, not you picking it.
-            if !deferred.isEmpty { leftAt = Date() }
+            if !leaving.isEmpty { leftAt = Date() }
             // A parked app isn't hidden, so nothing forces it out of the front. If it's still
             // there, its key window is out of sight: typing must not go into it.
             var focusLanded = raised
@@ -2507,7 +2508,7 @@ final class Spaces {
                 // brings back its windows from other workspaces.
                 takeFocus(finderFallback: !how.hideApps.contains(Self.finderPid ?? -1))
             }
-            if moveFocus, !deferred.isEmpty || leavingParked != nil || target == nil { handedOffAt = Date() }
+            if moveFocus, !leaving.isEmpty || leavingParked != nil || target == nil { handedOffAt = Date() }
             clock.mark(.done)
             ScreenHold.end()
             // Only a switch that really brought an app forward vouches for the next one's idea of
@@ -2569,14 +2570,15 @@ final class Spaces {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedFront { followFocus() }
     }
 
-    /// A one-shot check after focus settles. The normal offscreen case only reads
+    /// Bounded checks after focus settles. The normal offscreen case only reads
     /// WindowServer. A fallback move must survive a restart and a new activation
     /// during the disk write must always win.
     private func verifyHidden(_ away: [WindowID], gen: Int) {
         let candidates = hiddenCheck.candidates(away) { windows[$0]?.pid }
-        guard !candidates.isEmpty else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + ParkRecheck.afterUnhide) { [self] in
-            guard active, gen == generation else { return }
+        HideVerification.schedule(candidates, enqueue: { delay, check in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
+        }) { [self] candidates in
+            guard active, gen == generation else { return nil }
             func leaks() -> [WindowID: CGRect] {
                 let seen = WindowMoves.describe(Set(candidates.keys)) { row, frame -> HideVerification.Observation in
                     let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
@@ -2592,26 +2594,24 @@ final class Spaces {
                     }
             }
             let visible = leaks()
-            guard !visible.isEmpty else { return }
+            guard !visible.isEmpty else { return [] }
             checkpointParking(visible, gen: gen) { [self] durable in
-                guard durable, active, gen == generation else { return }
-                let fresh = leaks()
-                var move: [Window] = []
-                for (id, frame) in visible where fresh[id] == frame {
-                    guard let w = windows[id] else { continue }
-                    if saved.frames[id] == nil { saved.frames[id] = frame }
-                    move.append(w)
-                }
+                let fresh = durable && active && gen == generation ? leaks() : [:]
+                let ids = HideVerification.commit(visible, fresh: fresh, durable: durable, generation: gen,
+                                                  activeGeneration: active ? generation : nil, saved: &saved)
+                let move = ids.compactMap { windows[$0] }
                 guard !move.isEmpty else { return }
                 Trace.log("hide: parked \(move.count) away window(s) still in sight")
                 WindowMoves.move(move, to: Geometry.hidingSpot(screens: Windows.screens()))
                 persist()
             }
+            return Set(visible.keys)
         }
     }
 
     private func conceal(_ how: Concealment, apps: Set<pid_t>, screens: [CGRect]) {
-        // Apps with nothing here are hidden whole, as ⌘H does.
+        // An activation can overtake the deferred hide while focus settles.
+        let apps = apps.filter(hiddenCheck.mayHide)
         for pid in apps {
             guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
             if !app.isHidden || saved.hiddenApps.contains(pid) { hiddenCheck.request(pid) }
@@ -3090,7 +3090,14 @@ final class Spaces {
             snapshot.save(to: Spaces.framesURL)
             let durable = SavedFrames.load(from: Spaces.framesURL) == snapshot
             DispatchQueue.main.async {
-                guard let self, self.active, self.generation == gen else { return then(false) }
+                guard let self else { return then(false) }
+                guard self.active, self.generation == gen else {
+                    // The superseded snapshot already reached disk. Replace it with
+                    // the latest state, including any newer in-flight recovery record.
+                    let current = self.recoverySnapshot
+                    Spaces.writer.async { current.save(to: Spaces.framesURL) }
+                    return then(false)
+                }
                 for id in adding.keys { self.staging[id] = nil }
                 then(durable)
                 if adding.contains(where: { self.saved.frames[$0.key] != $0.value }) { self.persist() }
