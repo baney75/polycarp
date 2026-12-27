@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 
 /// One press on a tiled window, from the button going down until the window holds still after it came up: what the person
 /// did with it, and what tiling does about it.
@@ -31,6 +31,24 @@ public struct TilingDrag: Equatable, Sendable {
     public init(window: WindowID, press: CGRect) {
         self.window = window
         self.press = press
+    }
+
+    // The float key may also be part of a shortcut (Shift-Command-S captures the screen).
+    // Releasing Command first must not turn the remaining Shift into a float.
+    private var chord = false
+
+    public mutating func wantsFloat(_ modifier: Surfaces.Tiling.FloatModifier, flags: NSEvent.ModifierFlags) -> Bool {
+        let key: NSEvent.ModifierFlags
+        switch modifier {
+        case .shift: key = .shift
+        case .control: key = .control
+        case .option: key = .option
+        case .command: key = .command
+        case .none: chord = false; return false
+        }
+        guard flags.contains(key) else { chord = false; return false }
+        if flags.intersection([.shift, .command, .option, .control]) != key { chord = true }
+        return !chord
     }
 
     /// Where the window is now. The first change says what the drag is, and it stays that: a window that is moved may

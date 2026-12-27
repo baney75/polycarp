@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import BaneySpacesCore
 
@@ -14,6 +15,39 @@ final class TilingDragTests: XCTestCase {
     private func end(_ d: TilingDrag, at point: CGPoint? = CGPoint(x: 700, y: 500), floating: Bool = false, taken: Bool = false,
                      under: DisplayKey? = "main") -> TilingDrag.Release {
         d.release(at: point, floating: floating, taken: taken, under: under, home: "main")
+    }
+
+    func testCaptureShortcutDoesNotFloatEvenWhenCommandComesUpFirst() {
+        var d = drag(frame.offsetBy(dx: 40, dy: 0))
+        XCTAssertTrue(d.wantsFloat(.shift, flags: .shift))
+        // No movement between the modifier changes.
+        XCTAssertFalse(d.wantsFloat(.shift, flags: [.command, .shift]))
+        XCTAssertEqual(end(d, floating: d.wantsFloat(.shift, flags: .shift)), .drop(p))
+        XCTAssertFalse(d.wantsFloat(.shift, flags: []))
+        XCTAssertTrue(d.wantsFloat(.shift, flags: [.shift, .capsLock, .function]))
+        XCTAssertFalse(d.wantsFloat(.shift, flags: [.command, .shift]))
+        XCTAssertFalse(d.wantsFloat(.shift, flags: .command))
+        XCTAssertTrue(d.wantsFloat(.shift, flags: .shift))
+        XCTAssertEqual(end(d, floating: d.wantsFloat(.shift, flags: [.shift, .command])), .drop(p))
+        var next = drag(frame.offsetBy(dx: 10, dy: 0))
+        let float = next.wantsFloat(.shift, flags: .shift)
+        XCTAssertEqual(end(next, floating: float), .float)
+    }
+
+    func testOnlyConfiguredModifierAloneFloats() {
+        let keys: [(Surfaces.Tiling.FloatModifier, NSEvent.ModifierFlags)] =
+            [(.shift, .shift), (.control, .control), (.option, .option), (.command, .command)]
+        for (modifier, key) in keys {
+            var d = drag(frame.offsetBy(dx: 40, dy: 0))
+            XCTAssertFalse(d.wantsFloat(.none, flags: key))
+            XCTAssertTrue(d.wantsFloat(modifier, flags: key))
+            for (_, other) in keys where key != other {
+                XCTAssertFalse(d.wantsFloat(modifier, flags: key.union(other)))
+                XCTAssertFalse(d.wantsFloat(modifier, flags: key))
+                XCTAssertFalse(d.wantsFloat(modifier, flags: other))
+                XCTAssertTrue(d.wantsFloat(modifier, flags: key))
+            }
+        }
     }
 
     func testTheFirstChangeSaysWhatTheDragIs() {
