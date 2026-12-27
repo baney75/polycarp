@@ -89,6 +89,21 @@ final class RoleSearchTests: XCTestCase {
         XCTAssertEqual(find(builtIn.agentSelection, []), builtIn)
     }
 
+    func testUntaggedAndExpandedGeminiURLsUseTheSameHandoff() throws {
+        let decoded = try JSONDecoder().decode(Bang.self, from: Data(#"{"trigger":"gemini","name":"Gemini","url":"https://gemini.google.com/app#prompt={q}"}"#.utf8))
+        var untagged = decoded
+        untagged.agent = false
+        let dynamic = Bang(trigger: "site", name: "Dynamic", url: "https://{q}.google.com/app?q={q}", agent: true)
+        for bang in [decoded, untagged, dynamic] {
+            var copies: [String] = []
+            var urls: [String] = []
+            XCTAssertTrue(bang.confirm("gemini", copy: { copies.append($0); return true }, open: { urls.append($0.absoluteString) }))
+            XCTAssertEqual(copies, ["gemini"])
+            XCTAssertEqual(urls, ["https://gemini.google.com/app"])
+        }
+        XCTAssertEqual(dynamic.address(for: "maps")?.absoluteString, "https://maps.google.com/app?q=maps")
+    }
+
     func testRenamedGeminiNeverPutsQuestionInURL() {
         for url in ["https://gemini.google.com/app#prompt={q}", "https://GEMINI.google.com/app?q={q}"] {
             let shortcut = Bang(trigger: "ask", name: "My chat", url: url, home: "https://gemini.google.com/app", agent: true)

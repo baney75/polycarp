@@ -35,15 +35,15 @@ public struct Bang: Codable, Equatable, Sendable {
     /// Keep compatibility with the original saved Gemini shortcut.
     public static let gemini = Bang(trigger: "gemini", name: "Gemini", url: "https://gemini.google.com/app#prompt={q}", agent: true)
 
-    private var geminiDestination: Bool {
-        guard isAgent else { return false }
+    private func geminiDestination(_ terms: String) -> Bool {
         if self == .gemini { return true }
-        let host = URL(string: url.replacingOccurrences(of: "{q}", with: ""))?.host?.lowercased()
+        let escaped = Bangs.encode(terms.trimmingCharacters(in: .whitespaces))
+        let host = URL(string: url.replacingOccurrences(of: "{q}", with: escaped))?.host?.lowercased()
         return host == "gemini.google.com" || host == "gemini.google.com."
     }
 
     public func needsPaste(_ terms: String) -> Bool {
-        geminiDestination && !terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        geminiDestination(terms) && !terms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Called by Return only. An unsuccessful copy keeps the question in the launcher.
@@ -55,7 +55,7 @@ public struct Bang: Codable, Equatable, Sendable {
 
     /// The address for these words, or the site itself when there are none.
     public func address(for terms: String) -> URL? {
-        if geminiDestination { return URL(string: "https://gemini.google.com/app") }
+        if geminiDestination(terms) { return URL(string: "https://gemini.google.com/app") }
         let t = terms.trimmingCharacters(in: .whitespaces)
         if t.isEmpty {
             if let home, let u = Bangs.safeURL(home) { return u }
