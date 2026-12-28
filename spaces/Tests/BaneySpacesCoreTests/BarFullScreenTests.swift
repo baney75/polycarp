@@ -260,6 +260,8 @@ final class BarFullScreenTests: XCTestCase {
     func testTopBarAndTilingWiringPreserveReservedFramesAndSyncOnSpaceChange() throws {
         let topBar = try Repo.text("Sources/BaneySpaces/TopBar.swift")
         XCTAssertTrue(topBar.contains("static private(set) var reservedFrames: [CGRect] = []"))
+        XCTAssertTrue(topBar.contains("appChanges = BarFullScreen.AppChanges { work in DispatchQueue.main.async { work() } }"),
+                      "Inline execution would scan on every notification before the burst drains")
         let apps = try XCTUnwrap(topBar.range(of: "for name in [NSWorkspace.didActivateApplicationNotification"))
         let fill = try XCTUnwrap(topBar.range(of: "center.addObserver(forName: Player.fillDidChange"))
         let observers = topBar[apps.lowerBound..<fill.lowerBound]
