@@ -32,7 +32,7 @@ public enum AppRole: String, CaseIterable, Codable, Sendable {
     /// Opening a page or a letter is the whole Mac's business, so these two can be set for it too.
     public var canSetEverywhere: Bool { self == .browser || self == .mail }
 
-    /// Polycarp picks no agent for you: opening one can cost you money, so the first use asks.
+    /// Ask before using a different agent when the chosen one is missing or T3 Code is unavailable.
     public var asksWhenUnset: Bool { self == .agent }
 
     public enum SystemQuestion: Hashable, Sendable { case scheme(String), type(String) }
@@ -129,6 +129,9 @@ public enum DefaultAppResolver {
             ResolvedDefault(role: role, app: c, source: s, gone: gone, candidates: list)
         }
         if let mine { return answer(mine, .you) }
+        if role == .agent, choice == nil, let t3 = list.first(where: { $0.app == .app("com.t3tools.t3code") }) {
+            return answer(t3, .firstInstalled)
+        }
         if role.asksWhenUnset { return answer(nil, .none) }
         if let system { return answer(system, .system) }
         if let first = list.first { return answer(first, .firstInstalled) }
