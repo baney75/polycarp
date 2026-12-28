@@ -150,7 +150,8 @@ public enum TemporaryPanel {
             // A background tab can change its own focus without taking the keyboard.
             // Query the active app only when this notification could undo a switch.
             if !owner, front != nil, frontmost() { front = nil }
-            return owner || !admitted.isEmpty ? begin() : nil
+            // A nonactivating panel may finish setting its title without an owner focus note.
+            return owner || !admitted.isEmpty || !pending.isEmpty ? begin() : nil
         }
 
         public func opened(_ element: Element, restored: Bool = false) {
@@ -239,7 +240,7 @@ public enum TemporaryPanel {
             guard removed(element, closed: closed, at: time), holding,
                   phase != .inspecting, !presentationQueued else { return nil }
             phase = .inspecting
-            return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
+            return inspection()
         }
 
         /// Keep a replacement's discovery alive when its predecessor closes.
@@ -285,6 +286,7 @@ public enum TemporaryPanel {
             fileprivate let gate: WriteGate
             fileprivate let pass: Int
             fileprivate let blocked: Bool
+            public let minimizeCandidate: Element?
 
             // After a clear, even the only visible editor might be one we cannot
             // present again. Its explicit focus still supersedes a recent close.
@@ -294,13 +296,22 @@ public enum TemporaryPanel {
             public var valid: Bool { gate.open(pass) }
         }
 
+        private func inspection() -> Inspection {
+            let candidate: Element?
+            switch front {
+            case .visible(let element), .closed(let element, _, true): candidate = element
+            default: candidate = nil
+            }
+            return Inspection(gate: gate, pass: gate.pass, blocked: blocked, minimizeCandidate: candidate)
+        }
+
         public func begin() -> Inspection? {
             if blocked && pending.isEmpty && admitted.isEmpty {
                 guard case .closed = front else { return nil }
             }
             gate.cut()
             phase = .inspecting
-            return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
+            return inspection()
         }
 
         func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {

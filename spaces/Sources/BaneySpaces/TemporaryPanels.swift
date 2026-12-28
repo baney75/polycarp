@@ -189,8 +189,19 @@ final class TemporaryPanels {
               let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
         var result = Snapshot()
         var byID = [WindowID: AXUIElement]()
+        var priorMinimized: NSNumber?
         for element in list {
             AXUIElementSetMessagingTimeout(element, 0.1)
+            // The last switch source can lose its title, ID or on-screen entry
+            // before AX posts the minimize note. Read its flag just once.
+            if let prior = lookup.minimizeCandidate, CFEqual(prior, element) {
+                guard lookup.valid else { return nil }
+                priorMinimized = element.value(kAXMinimizedAttribute)
+                if priorMinimized?.boolValue == true {
+                    result.minimized.append(element)
+                    continue
+                }
+            }
             guard let id = element.windowID else { result.unresolved.append(element); continue }
             byID[id] = element
         }
@@ -207,8 +218,9 @@ final class TemporaryPanels {
             guard role == kAXWindowRole, subrole == kAXSystemDialogSubrole else { continue }
             guard let title = text(kAXTitleAttribute) else { result.unresolved.append(element); continue }
             guard TemporaryPanel.isEditor(owner: owner, title: title) else { continue }
+            let isPrior = lookup.minimizeCandidate.map { CFEqual($0, element) } ?? false
             guard let modal: NSNumber = element.value(kAXModalAttribute),
-                  let minimized: NSNumber = element.value(kAXMinimizedAttribute) else {
+                  let minimized: NSNumber = isPrior ? priorMinimized : element.value(kAXMinimizedAttribute) else {
                 result.unresolved.append(element); continue
             }
             if minimized.boolValue {

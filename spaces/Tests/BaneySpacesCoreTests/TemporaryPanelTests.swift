@@ -75,6 +75,64 @@ final class TemporaryPanelTests: XCTestCase {
 
     typealias Session = TemporaryPanel.Session<Int>
 
+    func testRegularActivationRetriesOnlyLivePendingEditors() throws {
+        for cancel in 0...3 {
+            let s = Session(same: ==)
+            s.clear()
+            s.opened(78)
+            let initial = try XCTUnwrap(s.begin())
+            XCTAssertNil(s.observed(visible: [78], editors: [], for: initial, unresolved: [78]))
+            switch cancel {
+            case 1: s.clear()
+            case 2: s.removed(78, closed: true, at: 1)
+            case 3: s.removed(78, closed: false, at: 1)
+            default: break
+            }
+            let retry = s.focusChanged(owner: false)
+            if cancel != 0 {
+                XCTAssertNil(retry)
+                continue
+            }
+            let match = try XCTUnwrap(s.observed(visible: [78, 77], editors: [78, 77], for: XCTUnwrap(retry)))
+            XCTAssertEqual(match.map(\.index), [0])
+            s.removed(78, closed: true, at: 2)
+            XCTAssertNil(s.focusChanged(owner: false))
+        }
+    }
+
+    func testOffscreenMinimizeBeforeNotificationCannotBecomeAClose() throws {
+        for gap in [false, true] {
+            for minimized in [77, 78] {
+                let s = Session(same: ==)
+                let first = try XCTUnwrap(s.begin())
+                XCTAssertNil(first.minimizeCandidate)
+                let placement = try XCTUnwrap(s.accept(77, foremost: true, for: first))
+                if gap {
+                    _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
+                }
+                let next = try XCTUnwrap(s.begin())
+                XCTAssertEqual(next.minimizeCandidate, 77)
+                XCTAssertNil(s.observed(visible: [], editors: [], for: next, minimized: [minimized], at: 1.01))
+                XCTAssertFalse(placement.valid)
+                XCTAssertFalse(s.holding)
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02), minimized == 77 ? nil : 1)
+                XCTAssertNil(try XCTUnwrap(s.begin()).minimizeCandidate)
+                s.removed(minimized, closed: false, at: 1.03)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.04))
+            }
+        }
+    }
+
+    func testRemovalRefreshChecksOnlyTheSurvivingSwitchSource() throws {
+        let s = Session(same: ==)
+        let first = try XCTUnwrap(s.begin())
+        _ = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: first, focused: 77))
+        let refresh = try XCTUnwrap(s.refreshAfterRemoval(78, closed: true, at: 1))
+        XCTAssertEqual(refresh.minimizeCandidate, 77)
+        s.removed(77, closed: true, at: 1.01)
+        XCTAssertNil(try XCTUnwrap(s.begin()).minimizeCandidate)
+    }
+
     func testSwitchDuringStartupRejectsDelayedActivationAndSettingsUntilANewEditorOpens() throws {
         let session = Session(same: ==)
         let lookup = try XCTUnwrap(session.begin())
