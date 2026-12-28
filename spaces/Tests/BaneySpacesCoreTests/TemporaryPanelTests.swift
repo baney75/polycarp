@@ -405,6 +405,9 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertTrue(try inspect(79) === c)
         XCTAssertNil(try inspect(77))
         session.opened(77)
+        XCTAssertNil(try inspect(77), "a duplicate creation cannot reverse a workspace choice")
+        session.removed(77, closed: true, at: 1)
+        session.opened(77)
         XCTAssertNotNil(try inspect(77))
     }
 
@@ -740,6 +743,57 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testDismissalSurvivesDelayedCreationUntilTheLifetimeEnds() throws {
+        for pending in [false, true] {
+            for boundary in 0...3 {
+                let s = Session(same: ==)
+                s.opened(77)
+                let first = try XCTUnwrap(s.begin())
+                if !pending {
+                    let placement = try XCTUnwrap(s.accept(77, foremost: true, for: first))
+                    placement.centerOnce { true }
+                }
+                for _ in 0..<3 {
+                    s.clear()
+                    s.opened(77)
+                    XCTAssertNil(s.begin())
+                    XCTAssertFalse(s.holding)
+                }
+                XCTAssertFalse(first.valid)
+                switch boundary {
+                case 0: s.removed(77, closed: true, at: 1)
+                case 1: s.removed(77, closed: false, at: 1)
+                case 2: s.opened(77, restored: true)
+                default: s.clear(restart: true)
+                }
+                s.opened(77)
+                let reopened = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                var writes = 0
+                reopened.centerOnce { writes += 1; return true }
+                XCTAssertEqual(writes, 1)
+            }
+        }
+    }
+
+    func testTapDuringSameIdentityReopenBelongsToPreviousClose() throws {
+        for restored in [true, false] {
+            for duplicate in [true, false] {
+                let s = Session(same: ==)
+                _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                s.removed(77, closed: true, at: 1)
+                s.opened(77, restored: restored)
+                let next = try XCTUnwrap(s.begin())
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+                if duplicate { s.opened(77) }
+                XCTAssertNotNil(s.observed(visible: [77], editors: [77], for: next, focused: 77, at: 1.03))
+                s.removed(77, closed: true, at: 5)
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.01), 2)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.02))
+            }
+        }
+    }
+
     func testRemovalOrClearRevokesSuspendedAdmission() throws {
         for closed: Bool? in [true, false, nil] {
             let s = Session(same: ==)
@@ -753,6 +807,11 @@ final class TemporaryPanelTests: XCTestCase {
             XCTAssertNil(s.observed(visible: [78, 12], editors: [78], for: retry, focused: 78))
             XCTAssertFalse(first.valid)
             XCTAssertFalse(s.holding)
+            if closed == nil {
+                s.opened(78)
+                XCTAssertNil(s.begin(), "still dismissed until a genuine restore")
+                s.opened(78, restored: true)
+            }
             s.opened(78)
             let reopened = try XCTUnwrap(s.accept(78, foremost: true, for: XCTUnwrap(s.begin())))
             var writes = 0

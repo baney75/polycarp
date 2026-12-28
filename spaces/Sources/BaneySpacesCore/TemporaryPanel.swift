@@ -88,6 +88,8 @@ public enum TemporaryPanel {
         }
         private var admitted: [Editor] = []
         private var pending: [Element] = []
+        // A workspace change ends presentation, not the AX window's lifetime.
+        private var dismissed: [Element] = []
         private var watched: [Element] = []
         // A stale owner snapshot may still list a window after its removal.
         private var retired: [(element: Element, pass: Int)] = []
@@ -126,6 +128,13 @@ public enum TemporaryPanel {
             gate.cut()
             discovery = restart ? .startup : .dismissed
             phase = .idle
+            if restart {
+                dismissed.removeAll()
+            } else {
+                for element in admitted.map(\.element) + pending where !dismissed.contains(where: { same($0, element) }) {
+                    dismissed.append(element)
+                }
+            }
             for editor in admitted { editor.placement?.cancel() }
             admitted.removeAll()
             pending.removeAll()
@@ -147,7 +156,10 @@ public enum TemporaryPanel {
         public func opened(_ element: Element, restored: Bool = false) {
             // A restore may reuse an identity even if the minimize note was lost.
             // Duplicate creation alone never ends a suspended editor's lifetime.
-            if restored { admitted.removeAll { $0.placement == nil && same($0.element, element) } }
+            if restored {
+                dismissed.removeAll { same($0, element) }
+                admitted.removeAll { $0.placement == nil && same($0.element, element) }
+            } else if dismissed.contains(where: { same($0, element) }) { return }
             if consumed(element), !admitted.contains(where: { same($0.element, element) }) { front = nil }
             retired.removeAll { same($0.element, element) }
             remember(element)
@@ -233,6 +245,7 @@ public enum TemporaryPanel {
         /// Keep a replacement's discovery alive when its predecessor closes.
         @discardableResult
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
+            dismissed.removeAll { same($0, element) }
             let affected = watches(element) || admitted.contains { same($0.element, element) }
             let wasPending = pending.contains { same($0, element) }
             let attributed = front.map { same($0.element, element) } == true
@@ -314,8 +327,9 @@ public enum TemporaryPanel {
             case let .closed(_, at, _): eligible = time >= at && time - at < WindowSwitchOrder.landing
             case .consumed: return front
             }
-            // Keep centering independent of the one-shot switch decision.
-            self.front = .consumed(source.element)
+            // Only a still-admitted editor can reappear from the same lifetime.
+            // A tap during a reopen belongs to the previous, already removed editor.
+            self.front = admitted.contains { same($0.element, source.element) } ? .consumed(source.element) : nil
             return front ?? (ownerActive && eligible ? underneath : nil)
         }
     }
