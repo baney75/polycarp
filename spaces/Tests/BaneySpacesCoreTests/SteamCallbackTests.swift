@@ -13,7 +13,9 @@ final class SteamCallbackTests: XCTestCase {
             .replacingOccurrences(of: "DispatchQueue.main.asyncAfter(deadline: .now() + ParkRecheck.afterUnhide)", with: "later")
             .replacingOccurrences(of: "DispatchQueue.main.asyncAfter(deadline: .now() + ParkRecheck.afterPlainMove)", with: "later")
         let restore = try part("    private func restore(_ w:", "    /// Called when BaneySpaces stops")
-        let focus = try part("    private var menuTarget:", "    private func conceal(")
+        let focus = try part("    private var menuTarget:", "    private func followIfPending()") +
+            "    private func followIfPending() " +
+            XCTUnwrap(SourceText.block(after: "private func followIfPending()", in: code))
         let target = try part("        if raised, let target, direct.contains(target.pid)", "        clock.mark(.shown)")
         let wait = try part("        let waitForFocus = ", "        }\n        }\n    }")
         let plan = try part("        let heldAway = ", "        // One tiling keeps")
