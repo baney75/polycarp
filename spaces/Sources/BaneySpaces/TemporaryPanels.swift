@@ -114,7 +114,7 @@ final class TemporaryPanels {
                 guard let self, lookup.valid else { return }
                 let editors = snapshot?.editors ?? []
                 let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
-                                                     for: lookup, unresolved: snapshot?.unresolved ?? [],
+                                                     for: lookup, listed: snapshot?.listed ?? [], unresolved: snapshot?.unresolved ?? [],
                                                      minimized: snapshot?.minimized ?? [], excludedSources: snapshot?.excludedSources ?? [],
                                                      focused: snapshot?.focused)
                 guard let snapshot else {
@@ -178,6 +178,7 @@ final class TemporaryPanels {
 
     /// nil means the observation did not finish. An empty, successful list is different.
     private struct Snapshot {
+        let listed: [AXUIElement]
         var visible: [Window] = []
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
@@ -200,7 +201,7 @@ final class TemporaryPanels {
         guard let list: [AXUIElement] = ax.value(kAXWindowsAttribute),
               let sample = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID),
               let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
-        var result = Snapshot()
+        var result = Snapshot(listed: list)
         let order = Array(WindowStack(sample))
         var byID = [WindowID: (AXUIElement, TemporaryPanel.PresentationState?)]()
         for element in list {

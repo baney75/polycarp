@@ -75,6 +75,57 @@ final class TemporaryPanelTests: XCTestCase {
 
     typealias Session = TemporaryPanel.Session<Int>
 
+    func testOwnerListedWindowCanAppearAfterRegularRetriesStop() throws {
+        for startup in [true, false] {
+            for incomplete in [true, false] {
+                let s = Session(same: ==)
+                if !startup {
+                    s.clear()
+                    s.opened(78)
+                }
+                func waiting(_ lookup: Session.Inspection) {
+                    XCTAssertNil(s.observed(visible: [], editors: [], for: lookup, listed: [78],
+                                            unresolved: incomplete ? [78] : []))
+                    XCTAssertFalse(s.holding)
+                }
+                waiting(try XCTUnwrap(s.begin()))
+                for _ in 0..<4 { waiting(try XCTUnwrap(s.focusChanged(owner: false))) }
+                XCTAssertNil(s.focusChanged(owner: false))
+                for _ in 0..<8 { waiting(try XCTUnwrap(s.focusChanged())) }
+                XCTAssertNil(s.focusChanged(owner: false))
+                let drawn = try XCTUnwrap(s.focusChanged())
+                XCTAssertNotNil(s.observed(visible: [78], editors: [78], for: drawn, listed: [78]))
+                XCTAssertTrue(s.holding)
+            }
+        }
+    }
+
+    func testConfirmedOwnerAbsenceExpiresOnlyTheMissingCandidate() throws {
+        let s = Session(same: ==)
+        s.clear()
+        s.opened(77)
+        s.opened(78, restored: true)
+        for _ in 0..<4 {
+            _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.focusChanged()), listed: [78])
+        }
+        let drawn = try XCTUnwrap(s.focusChanged())
+        let result = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: drawn, listed: [77, 78]))
+        XCTAssertEqual(result.map(\.index), [1])
+    }
+
+    func testRetiredEditorStillListedOffscreenCannotBeRediscoveredAtStartup() throws {
+        let s = Session(same: ==)
+        let startup = try XCTUnwrap(s.begin())
+        s.removed(77, closed: true, at: 1)
+        _ = s.observed(visible: [], editors: [], for: startup, listed: [77])
+        for _ in 0..<5 {
+            _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.focusChanged()), listed: [77])
+        }
+        XCTAssertNil(s.observed(visible: [77], editors: [77], for: try XCTUnwrap(s.focusChanged()), listed: [77]))
+        s.opened(77)
+        XCTAssertNotNil(s.observed(visible: [77], editors: [77], for: try XCTUnwrap(s.begin()), listed: [77]))
+    }
+
     func testChangingFocusToAnotherEditorWithMissingDetailsHonorsItsModalState() throws {
         for missingID in [false, true] {
             for modal in [false, true] {
