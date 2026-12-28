@@ -27,6 +27,7 @@ final class TopBar {
     private var noticeCount: AnyCancellable?
     private var panels: [CGDirectDisplayID: NSPanel] = [:]
     private var fullScreenTimer: Timer?
+    private let appChanges = BarFullScreen.AppChanges { work in DispatchQueue.main.async { work() } }
     private var tick: Timer?
     private let network = NWPathMonitor()
     private var powerSource: CFRunLoopSource?
@@ -137,12 +138,12 @@ final class TopBar {
             self.syncFullScreen()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.syncFullScreen() }
         }
-        // Switching to, hiding or quitting a borderless full-screen game or video updates the bar right away.
+        // A switch can post several app changes together. Space and fill changes still sync immediately.
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
                      NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
                      NSWorkspace.didTerminateApplicationNotification] {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.syncFullScreen()
+                self?.appChanges.request { [weak self] in self?.syncFullScreen() }
             }
         }
         center.addObserver(forName: Player.fillDidChange, object: nil, queue: .main) { [weak self] _ in
