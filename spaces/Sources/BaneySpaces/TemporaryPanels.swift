@@ -115,7 +115,7 @@ final class TemporaryPanels {
                 let editors = snapshot?.editors ?? []
                 let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
                                                      for: lookup, unresolved: snapshot?.unresolved ?? [],
-                                                     minimized: snapshot?.minimized ?? [], excludedSource: snapshot?.excludedSource,
+                                                     minimized: snapshot?.minimized ?? [], excludedSources: snapshot?.excludedSources ?? [],
                                                      focused: snapshot?.focused)
                 guard let snapshot else {
                     if let retry = session.retryAfterFailure() { inspect(retry) }
@@ -182,7 +182,7 @@ final class TemporaryPanels {
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
         var minimized: [AXUIElement] = []
-        var excludedSource: AXUIElement?
+        var excludedSources: [AXUIElement] = []
         var focused: AXUIElement?
     }
 
@@ -201,25 +201,30 @@ final class TemporaryPanels {
               let sample = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID),
               let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
         var result = Snapshot()
-        var byID = [WindowID: AXUIElement]()
-        var priorState: TemporaryPanel.PresentationState?
+        let order = Array(WindowStack(sample))
+        var byID = [WindowID: (AXUIElement, TemporaryPanel.PresentationState?)]()
         for element in list {
+            guard lookup.valid else { return nil }
             AXUIElementSetMessagingTimeout(element, 0.1)
-            // A definite state change wins even if the title, ID or stack is incomplete.
-            if let prior = lookup.switchSource, CFEqual(prior, element) {
-                guard lookup.valid else { return nil }
-                priorState = state(element)
-                if priorState == .minimized {
+            let id = element.windowID
+            // Only the previous switch source needs checking offscreen. A tracked
+            // editor without an ID can still acquire focus and become modal.
+            var cached: TemporaryPanel.PresentationState?
+            let prior = lookup.switchSource.map { CFEqual($0, element) } ?? false
+            if prior || (lookup.tracked.contains(where: { CFEqual($0, element) }) && (id.map(order.contains) ?? true)) {
+                cached = state(element)
+                if cached == .minimized {
                     result.minimized.append(element)
                     continue
                 }
-                if priorState == .excluded { result.excludedSource = element }
+                if cached == .excluded { result.excludedSources.append(element) }
             }
-            guard let id = element.windowID else { result.unresolved.append(element); continue }
-            byID[id] = element
+            guard let id else { result.unresolved.append(element); continue }
+            byID[id] = (element, cached)
         }
-        for id in WindowStack(sample) {
-            guard let element = byID[id] else { continue }
+        for id in order {
+            guard let (element, cached) = byID[id] else { continue }
+            guard lookup.valid else { return nil }
             let window = Window(id: id, element: element, pid: pid, appName: "Yapshot")
             result.visible.append(window)
             func text(_ attribute: String) -> String? {
@@ -231,7 +236,6 @@ final class TemporaryPanels {
             guard role == kAXWindowRole, subrole == kAXSystemDialogSubrole else { continue }
             guard let title = text(kAXTitleAttribute) else { result.unresolved.append(element); continue }
             guard TemporaryPanel.isEditor(owner: owner, title: title) else { continue }
-            let cached = lookup.switchSource.flatMap { CFEqual($0, element) ? priorState : nil }
             switch cached ?? state(element) {
             case .eligible: result.editors.append(window)
             case .minimized: result.minimized.append(element)

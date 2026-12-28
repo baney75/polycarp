@@ -88,7 +88,15 @@ public enum TemporaryPanel {
     public final class Session<Element> {
         private let same: (Element, Element) -> Bool
         private let gate = WriteGate()
+        // Allow three empty snapshots between creation and visibility. After the
+        // fourth, unrelated apps should not keep waking an absent candidate.
+        private static var absenceLimit: Int { 4 }
+        private struct Candidate {
+            let element: Element
+            var misses = 0
+        }
         private struct Editor {
+            var misses = 0
             let element: Element
             let centering = Centering()
             var placement: Placement?
@@ -98,7 +106,7 @@ public enum TemporaryPanel {
             }
         }
         private var admitted: [Editor] = []
-        private var pending: [Element] = []
+        private var pending: [Candidate] = []
         // A workspace change ends presentation, not the AX window's lifetime.
         private var dismissed: [Element] = []
         private var watched: [Element] = []
@@ -144,7 +152,7 @@ public enum TemporaryPanel {
             if restart {
                 dismissed.removeAll()
             } else {
-                for element in admitted.map(\.element) + pending where !dismissed.contains(where: { same($0, element) }) {
+                for element in admitted.map(\.element) + pending.map(\.element) where !dismissed.contains(where: { same($0, element) }) {
                     dismissed.append(element)
                 }
             }
@@ -163,7 +171,7 @@ public enum TemporaryPanel {
             // A background tab can change its own focus without taking the keyboard.
             if !owner, front != nil, frontmost() { front = nil }
             // A nonactivating panel may finish setting its title without an owner focus note.
-            if owner || !admitted.isEmpty || !pending.isEmpty { return begin() }
+            if owner || !pending.isEmpty || admitted.contains(where: { $0.misses < Self.absenceLimit }) { return begin() }
             if discovery == .retryOnFocus, frontmost() { return begin() }
             if discovery == .startup, phase == .inspecting, frontmost() { discovery = .activationPending }
             return nil
@@ -187,14 +195,20 @@ public enum TemporaryPanel {
         }
 
         private func remember(_ element: Element) {
-            if !pending.contains(where: { same($0, element) }) { pending.append(element) }
+            if let index = pending.firstIndex(where: { same($0.element, element) }) {
+                pending[index].misses = 0
+            } else if let index = admitted.firstIndex(where: { same($0.element, element) }) {
+                admitted[index].misses = 0
+            } else {
+                pending.append(Candidate(element: element))
+            }
         }
 
         /// A complete observation can retire missing editors. An incomplete one can
         /// still place verified editors, without losing a drag or classifying a toast.
         public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection,
                              unresolved: [Element] = [], minimized: [Element] = [],
-                             excludedSource: Element? = nil, focused: Element? = nil,
+                             excludedSources: [Element] = [], focused: Element? = nil,
                              at time: Double = ProcessInfo.processInfo.systemUptime)
             -> [(index: Int, placement: Placement)]? {
             guard lookup.valid else { return nil }
@@ -205,7 +219,7 @@ public enum TemporaryPanel {
             }
             if !blocked { discovery = .open }
             func shown(_ e: Element) -> Bool { visible.contains { same(e, $0) } }
-            func excluded(_ e: Element) -> Bool { excludedSource.map { same(e, $0) } ?? false }
+            func excluded(_ e: Element) -> Bool { excludedSources.contains { same(e, $0) } }
             func unknown(_ e: Element) -> Bool { !excluded(e) && unresolved.contains { same(e, $0) } }
             func minimizedNow(_ e: Element) -> Bool { minimized.contains { same(e, $0) } }
             func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
@@ -232,18 +246,29 @@ public enum TemporaryPanel {
             }
             // A successful but empty stack is not proof of destruction. Revoke
             // the write, keeping admission until a removal or workspace clear.
+            func misses(_ element: Element, after previous: Int) -> Int {
+                if shown(element) || unknown(element) || known(element) || minimizedNow(element) || excluded(element) { return 0 }
+                return min(Self.absenceLimit, previous + 1)
+            }
             for index in admitted.indices {
                 let element = admitted[index].element
+                admitted[index].misses = misses(element, after: admitted[index].misses)
                 if !known(element) && !unknown(element) { admitted[index].suspend() }
             }
             // A restore notification can precede the AX flag change. Keep only
             // already pending editors eligible. A clear or minimize still wins.
-            pending.removeAll { shown($0) && !unknown($0) && !known($0) && !minimizedNow($0) }
+            for index in pending.indices {
+                pending[index].misses = misses(pending[index].element, after: pending[index].misses)
+            }
+            pending.removeAll { candidate in
+                let e = candidate.element
+                return candidate.misses >= Self.absenceLimit || (shown(e) && !unknown(e) && !known(e) && !minimizedNow(e))
+            }
             watched.removeAll()
             // AX can confirm a focus choice before it supplies a window ID.
             // Only a fully identified editor in the stack may be presented.
             let confirmed = focused.flatMap { element -> Element? in
-                guard shown(element) || unknown(element), !removed(element), !minimizedNow(element) else { return nil }
+                guard shown(element) || unknown(element) || excluded(element), !removed(element), !minimizedNow(element) else { return nil }
                 if case let .closed(prior, _, _) = front, same(prior, element), !known(element) { return nil }
                 return element
             }
@@ -279,7 +304,7 @@ public enum TemporaryPanel {
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
             dismissed.removeAll { same($0, element) }
             let affected = watches(element) || admitted.contains { same($0.element, element) }
-            let wasPending = pending.contains { same($0, element) }
+            let wasPending = pending.contains { same($0.element, element) }
             let attributed = front.map { same($0.element, element) } == true
             // Startup can capture a window that has never sent a creation notification.
             guard phase == .inspecting || discovery == .retryOnFocus || affected || wasPending || attributed else { return false }
@@ -296,7 +321,7 @@ public enum TemporaryPanel {
                 default: break
                 }
             }
-            pending.removeAll { same($0, element) }
+            pending.removeAll { same($0.element, element) }
             admitted.removeAll { old in
                 guard same(old.element, element) else { return false }
                 old.placement?.cancel()
@@ -318,6 +343,7 @@ public enum TemporaryPanel {
             fileprivate let pass: Int
             fileprivate let blocked: Bool
             public let switchSource: Element?
+            public let tracked: [Element]
 
             // After a clear, even the only visible editor might be one we cannot
             // present again. Its explicit focus still supersedes a recent close.
@@ -333,7 +359,7 @@ public enum TemporaryPanel {
             case .visible(let element), .closed(let element, _, true): candidate = element
             default: candidate = nil
             }
-            return Inspection(gate: gate, pass: gate.pass, blocked: blocked, switchSource: candidate)
+            return Inspection(gate: gate, pass: gate.pass, blocked: blocked, switchSource: candidate, tracked: admitted.map(\.element))
         }
 
         public func begin() -> Inspection? {
@@ -349,8 +375,8 @@ public enum TemporaryPanel {
         func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {
             guard lookup.valid, !retired.contains(where: { same($0.element, element) }) else { return nil }
             let existing = admitted.firstIndex { same($0.element, element) }
-            guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else { return nil }
-            pending.removeAll { same($0, element) }
+            guard !blocked || existing != nil || pending.contains(where: { same($0.element, element) }) else { return nil }
+            pending.removeAll { same($0.element, element) }
             phase = .presented
             if foremost, !consumed(element) { front = .visible(element) }
             let index = existing ?? admitted.endIndex

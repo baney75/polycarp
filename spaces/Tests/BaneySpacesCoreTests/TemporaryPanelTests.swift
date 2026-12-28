@@ -75,6 +75,56 @@ final class TemporaryPanelTests: XCTestCase {
 
     typealias Session = TemporaryPanel.Session<Int>
 
+    func testChangingFocusToAnotherEditorWithMissingDetailsHonorsItsModalState() throws {
+        for missingID in [false, true] {
+            for modal in [false, true] {
+                let s = Session(same: ==)
+                let first = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78],
+                                                     for: XCTUnwrap(s.begin()), focused: 77))
+                let change = try XCTUnwrap(s.focusChanged())
+                XCTAssertEqual(change.switchSource, 77)
+                XCTAssertEqual(change.tracked, [77, 78])
+                _ = s.observed(visible: missingID ? [77] : [77, 78], editors: [77], for: change,
+                               unresolved: [78], excludedSources: modal ? [78] : [], focused: 78)
+                XCTAssertTrue(first[0].placement.valid)
+                XCTAssertEqual(first[1].placement.valid, !modal)
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1), modal ? nil : 1)
+            }
+        }
+    }
+
+    func testVanishedCandidateStopsRegularFocusReadsButFailedReadsDoNotAgeIt() throws {
+        for restore in [false, true] {
+            let s = Session(same: ==)
+            if restore { s.clear(); s.opened(78, restored: true) }
+            _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), unresolved: [78])
+            for _ in 0..<5 {
+                _ = s.observed(visible: nil, editors: [], for: try XCTUnwrap(s.focusChanged(owner: false)))
+            }
+            for _ in 0..<4 {
+                _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.focusChanged(owner: false)))
+            }
+            for _ in 0..<32 { XCTAssertNil(s.focusChanged(owner: false)) }
+            s.opened(78)
+            XCTAssertNotNil(s.observed(visible: [78], editors: [78], for: try XCTUnwrap(s.begin())))
+        }
+    }
+
+    func testSuspendedEditorStopsWakingOnOtherAppsButRetainsItsDrag() throws {
+        let s = Session(same: ==)
+        s.clear()
+        s.opened(78)
+        let original = try XCTUnwrap(s.accept(78, foremost: true, for: XCTUnwrap(s.begin())))
+        original.centerOnce { true }
+        for _ in 0..<4 {
+            _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.focusChanged(owner: false)))
+        }
+        XCTAssertNil(s.focusChanged(owner: false))
+        let back = try XCTUnwrap(s.observed(visible: [78], editors: [78], for: XCTUnwrap(s.focusChanged())))
+        back[0].placement.centerOnce { XCTFail("a quiet interval must preserve the drag"); return true }
+        XCTAssertNotNil(s.focusChanged(owner: false))
+    }
+
     func testDefiniteExclusionsWinOverOtherMissingFlags() {
         typealias State = TemporaryPanel.PresentationState
         for missing: Bool? in [nil, false] {
@@ -99,7 +149,7 @@ final class TemporaryPanelTests: XCTestCase {
                     let lookup = try XCTUnwrap(s.begin())
                     XCTAssertEqual(lookup.switchSource, 77)
                     XCTAssertNil(s.observed(visible: shown ? [77] : [], editors: [], for: lookup,
-                                            unresolved: [77], excludedSource: excluded, focused: 77, at: 1.01))
+                                            unresolved: [77], excludedSources: [excluded].compactMap { $0 }, focused: 77, at: 1.01))
                     XCTAssertEqual(first.valid, !gap && excluded == nil)
                     let tap = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02)
                     XCTAssertEqual(tap, excluded == nil ? 1 : nil)
