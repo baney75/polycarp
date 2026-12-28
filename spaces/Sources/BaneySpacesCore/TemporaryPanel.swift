@@ -87,19 +87,21 @@ public enum TemporaryPanel {
         private enum Front {
             case visible(Element)
             case closed(Element, at: Double, inferred: Bool)
-            case consumed(Element, pass: Int)
+            case consumed(Element)
 
             var element: Element {
                 switch self {
-                case .visible(let e), .closed(let e, _, _), .consumed(let e, _): return e
+                case .visible(let e), .closed(let e, _, _), .consumed(let e): return e
                 }
             }
         }
         private var front: Front?
 
-        private func canFocus(_ element: Element, during lookup: Inspection) -> Bool {
-            if case let .consumed(prior, pass) = front, pass == lookup.pass { return !same(prior, element) }
-            return true
+        // A new owner snapshot is not a new editor. Toasts can trigger many
+        // inspections between the first switch and the editor's destruction.
+        private func consumed(_ element: Element) -> Bool {
+            guard case let .consumed(prior) = front else { return false }
+            return same(prior, element)
         }
 
         public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
@@ -126,7 +128,9 @@ public enum TemporaryPanel {
         }
 
         public func opened(_ element: Element) {
-            // Creation alone says nothing about focus. Toasts come and go without taking it.
+            // Restore can reuse the same AX identity. A duplicate creation
+            // while this placement is alive must not reset the first tap.
+            if consumed(element), !placements.contains(where: { same($0.element, element) }) { front = nil }
             retired.removeAll { same($0.element, element) }
             remember(element)
         }
@@ -176,7 +180,7 @@ public enum TemporaryPanel {
             guard let top = visible.first else { return nil }
             // Stacking alone cannot tell a nonactivating toast from a focus choice.
             let confirmed = focused.flatMap { shown($0) && !removed($0) && !minimizedNow($0) ? $0 : nil }
-            if let confirmed, canFocus(confirmed, during: lookup) {
+            if let confirmed, !consumed(confirmed) {
                 // A visible focus choice ends the previous close fallback, even for
                 // an incomplete or dismissed window. Preserve an existing editor.
                 front = placements.first { same($0.element, confirmed) }.map { .visible($0.element) }
@@ -217,6 +221,8 @@ public enum TemporaryPanel {
                 switch front {
                 case .visible:
                     front = closed ? .closed(element, at: time, inferred: false) : nil
+                case .consumed:
+                    front = nil
                 case let .closed(_, original, true):
                     // A late destruction confirms the original deadline without extending it.
                     front = closed ? .closed(element, at: original, inferred: false) : nil
@@ -257,7 +263,6 @@ public enum TemporaryPanel {
             if blocked && pending.isEmpty && !holding {
                 guard case .closed = front else { return nil }
             }
-            if case .consumed = front { front = nil }
             gate.cut()
             phase = .inspecting
             return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
@@ -269,7 +274,7 @@ public enum TemporaryPanel {
             guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else { return nil }
             pending.removeAll { same($0, element) }
             phase = .presented
-            if foremost, canFocus(element, during: lookup) { front = .visible(element) }
+            if foremost, !consumed(element) { front = .visible(element) }
             if let existing { return existing.placement }
             let placement = Placement()
             placements.append((element, placement))
@@ -285,9 +290,8 @@ public enum TemporaryPanel {
             case let .closed(_, at, _): eligible = time >= at && time - at < WindowSwitchOrder.landing
             case .consumed: return front
             }
-            // A delayed observation may still present this editor. Only a distinct
-            // editor can earn a new close action in the same inspection.
-            self.front = .consumed(source.element, pass: gate.pass)
+            // Keep centering independent of the one-shot switch decision.
+            self.front = .consumed(source.element)
             return front ?? (ownerActive && eligible ? underneath : nil)
         }
     }

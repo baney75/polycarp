@@ -606,6 +606,56 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testToastAndRepeatedOwnerSnapshotsDoNotRearmConsumedEditor() throws {
+        for focus: Int? in [nil, 77] {
+            for order in [[12, 77], [77, 12]] {
+                let s = Session(same: ==)
+                let placement = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1), 1)
+                s.opened(12)
+                for _ in 0..<3 {
+                    let lookup = try XCTUnwrap(s.focusChanged())
+                    let rows = try XCTUnwrap(s.observed(visible: order, editors: [77], for: lookup, focused: focus))
+                    XCTAssertTrue(rows.first?.placement === placement)
+                }
+                s.removed(77, closed: true, at: 1.02)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.03))
+            }
+        }
+    }
+
+    func testConsumedEditorCanEarnAnotherSwitchInANewLifetime() throws {
+        for closeBeforeTap in [false, true] {
+            for destroy in [false, true] {
+                let s = Session(same: ==)
+                let original = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                if closeBeforeTap { s.removed(77, closed: destroy, at: 1) }
+                let first = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01)
+                XCTAssertEqual(first, closeBeforeTap && !destroy ? nil : 1)
+                if !closeBeforeTap { s.removed(77, closed: destroy, at: 1.02) }
+                s.opened(77)
+                let restored = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                XCTAssertFalse(restored === original)
+                s.removed(77, closed: true, at: 5)
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.01), 2)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.02))
+            }
+        }
+    }
+
+    func testConfirmedCompetingFocusAllowsReturnToConsumedEditor() throws {
+        let s = Session(same: ==)
+        _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+        XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1), 1)
+        for focus in [12, 77] {
+            let lookup = try XCTUnwrap(s.focusChanged())
+            _ = s.observed(visible: [12, 77], editors: [77], for: lookup, focused: focus)
+        }
+        s.removed(77, closed: true, at: 5)
+        XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.01), 2)
+        XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.02))
+    }
+
     func testTapBeforeDelayedSnapshotCannotRearmTheSameClose() throws {
         for focus: Int? in [nil, 77] {
             let s = Session(same: ==)
