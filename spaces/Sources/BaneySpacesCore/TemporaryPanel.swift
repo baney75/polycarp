@@ -205,11 +205,16 @@ public enum TemporaryPanel {
             if discovery != .dismissed {
                 for element in unresolved where !removed(element) { remember(element) }
             }
+            // A visible window can become modal or full screen. Only absence
+            // suggests a close, and repeat observations cannot extend its deadline.
             switch front {
-            case let .visible(prior) where !unknown(prior) && !known(prior):
-                front = minimizedNow(prior) ? nil : .closed(prior, at: time, inferred: true)
-            case let .closed(prior, _, true) where minimizedNow(prior):
-                front = nil
+            case let .visible(prior), let .closed(prior, _, true):
+                if minimizedNow(prior) {
+                    front = nil
+                } else if !unknown(prior) && !known(prior) {
+                    if shown(prior) { front = nil }
+                    else if case .visible = front { front = .closed(prior, at: time, inferred: true) }
+                }
             default: break
             }
             // A successful but empty stack is not proof of destruction. Revoke

@@ -75,6 +75,40 @@ final class TemporaryPanelTests: XCTestCase {
 
     typealias Session = TemporaryPanel.Session<Int>
 
+    func testVisibleIneligibleEditorDoesNotCountAsClosed() throws {
+        for gap in [false, true] {
+            for focused: Int? in [77, nil] {
+                for destroyed in [false, true] {
+                    let s = Session(same: ==)
+                    let first = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                    if gap {
+                        _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
+                    }
+                    if destroyed { s.removed(77, closed: true, at: 1.01) }
+                    let change = try XCTUnwrap(s.focusChanged())
+                    XCTAssertNil(s.observed(visible: [77], editors: [], for: change, focused: focused, at: 1.02))
+                    XCTAssertFalse(first.valid)
+                    XCTAssertFalse(s.holding)
+                    let tap = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.03)
+                    XCTAssertEqual(tap, destroyed ? 1 : nil, "a stale list cannot undo a confirmed destruction")
+                    XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.04))
+                }
+            }
+        }
+    }
+
+    func testReturningFromModalStatePreservesDragAndAllowsAnActualClose() throws {
+        let s = Session(same: ==)
+        let first = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+        first.centerOnce { true }
+        _ = s.observed(visible: [77], editors: [], for: try XCTUnwrap(s.begin()), focused: 77, at: 1)
+        XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01))
+        let back = try XCTUnwrap(s.observed(visible: [77], editors: [77], for: XCTUnwrap(s.begin()), focused: 77))
+        back[0].placement.centerOnce { XCTFail("leaving a modal state must preserve a drag"); return true }
+        s.removed(77, closed: true, at: 2)
+        XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.01), 1)
+    }
+
     func testStartupFailureAndForegroundActivationAllowOneRetryInEitherOrder() throws {
         for early in [true, false] {
             for failsAgain in [true, false] {
