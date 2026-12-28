@@ -215,7 +215,8 @@ final class TemporaryPanels {
             }
         }
         // With several surfaces the focused editor can be below a toast or another editor.
-        if lookup.needsFocus(visible: result.visible.count, editors: result.editors.count) {
+        if lookup.needsFocus(visible: result.visible.count, editors: result.editors.count,
+                             unresolved: result.unresolved.count) {
             result.focused = ax.value(kAXFocusedWindowAttribute)
         }
         return result

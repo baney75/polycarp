@@ -55,15 +55,20 @@ public enum TemporaryPanel {
         return true
     }
 
-    /// One instance per editor lifetime, used only on the serial presentation queue.
-    /// An inspection arriving during a successful write cannot undo the acknowledgement.
+    /// Only the serial presentation queue reads or changes this acknowledgement.
+    /// A transient loss of visibility must not undo a drag or an in-flight success.
+    fileprivate final class Centering { var done = false }
+
+    /// Each visible interval gets its own write permission. A suspended placement
+    /// can never become valid again, even if the same editor later reappears.
     public final class Placement {
         private let lifetime = WriteGate()
         public var valid: Bool { lifetime.open(0) }
         fileprivate func cancel() { lifetime.cut() }
-        private var centered = false
+        private let centering: Centering
+        fileprivate init(_ centering: Centering) { self.centering = centering }
         public func centerOnce(_ write: () -> Bool) {
-            if valid && !centered { centered = write() }
+            if valid && !centering.done { centering.done = write() }
         }
     }
 
@@ -72,7 +77,16 @@ public enum TemporaryPanel {
     public final class Session<Element> {
         private let same: (Element, Element) -> Bool
         private let gate = WriteGate()
-        private var placements: [(element: Element, placement: Placement)] = []
+        private struct Editor {
+            let element: Element
+            let centering = Centering()
+            var placement: Placement?
+            mutating func suspend() {
+                placement?.cancel()
+                placement = nil
+            }
+        }
+        private var admitted: [Editor] = []
         private var pending: [Element] = []
         private var watched: [Element] = []
         // A stale owner snapshot may still list a window after its removal.
@@ -105,14 +119,15 @@ public enum TemporaryPanel {
         }
 
         public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
-        public var holding: Bool { !placements.isEmpty }
+        public var holding: Bool { admitted.contains { $0.placement != nil } }
         public func watches(_ element: Element) -> Bool { watched.contains { same($0, element) } }
 
         public func clear(restart: Bool = false) {
             gate.cut()
             discovery = restart ? .startup : .dismissed
             phase = .idle
-            placements.removeAll()
+            for editor in admitted { editor.placement?.cancel() }
+            admitted.removeAll()
             pending.removeAll()
             watched.removeAll()
             retired.removeAll()
@@ -124,13 +139,14 @@ public enum TemporaryPanel {
         @discardableResult
         public func focusChanged(owner: Bool = true) -> Inspection? {
             if !owner { front = nil }
-            return owner || holding ? begin() : nil
+            return owner || !admitted.isEmpty ? begin() : nil
         }
 
         public func opened(_ element: Element) {
             // Restore can reuse the same AX identity. A duplicate creation
             // while this placement is alive must not reset the first tap.
-            if consumed(element), !placements.contains(where: { same($0.element, element) }) { front = nil }
+            admitted.removeAll { $0.placement == nil && same($0.element, element) }
+            if consumed(element), !admitted.contains(where: { same($0.element, element) }) { front = nil }
             retired.removeAll { same($0.element, element) }
             remember(element)
         }
@@ -168,23 +184,27 @@ public enum TemporaryPanel {
                 front = nil
             default: break
             }
-            placements.removeAll { old in
-                guard !unknown(old.element), !known(old.element) else { return false }
-                old.placement.cancel()
-                return true
+            // A successful but empty stack is not proof of destruction. Revoke
+            // the write, keeping admission until a removal or workspace clear.
+            for index in admitted.indices {
+                let element = admitted[index].element
+                if !known(element) && !unknown(element) { admitted[index].suspend() }
             }
             // A restore notification can precede the AX flag change. Keep only
             // already pending editors eligible. A clear or minimize still wins.
             pending.removeAll { shown($0) && !unknown($0) && !known($0) && !minimizedNow($0) }
             watched.removeAll()
-            guard let top = visible.first else { return nil }
-            // Stacking alone cannot tell a nonactivating toast from a focus choice.
-            let confirmed = focused.flatMap { shown($0) && !removed($0) && !minimizedNow($0) ? $0 : nil }
-            if let confirmed, !consumed(confirmed) {
-                // A visible focus choice ends the previous close fallback, even for
-                // an incomplete or dismissed window. Preserve an existing editor.
-                front = placements.first { same($0.element, confirmed) }.map { .visible($0.element) }
+            // AX can confirm a focus choice before it supplies a window ID.
+            // Only a fully identified editor in the stack may be presented.
+            let confirmed = focused.flatMap { element -> Element? in
+                guard shown(element) || unknown(element), !removed(element), !minimizedNow(element) else { return nil }
+                if case let .closed(prior, _, _) = front, same(prior, element), !known(element) { return nil }
+                return element
             }
+            if let confirmed, !consumed(confirmed) {
+                front = admitted.first { $0.placement != nil && same($0.element, confirmed) }.map { .visible($0.element) }
+            }
+            guard let top = visible.first else { return nil }
             let accepted = editors.enumerated().compactMap { index, element -> (Int, Placement)? in
                 let foremost = same(confirmed ?? top, element)
                 guard let placement = accept(element, foremost: foremost, for: lookup) else { return nil }
@@ -192,7 +212,7 @@ public enum TemporaryPanel {
             }
             // Watch the editors and owner surfaces above them. A nonactivating
             // toast can uncover an ordinary tile without changing focus.
-            if let last = visible.lastIndex(where: { e in placements.contains { same($0.element, e) } }) {
+            if let last = visible.lastIndex(where: { e in admitted.contains { $0.placement != nil && same($0.element, e) } }) {
                 watched = visible[...last].filter { !removed($0) }
             }
             return accepted.isEmpty ? nil : accepted
@@ -211,7 +231,7 @@ public enum TemporaryPanel {
         /// Keep a replacement's discovery alive when its predecessor closes.
         @discardableResult
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
-            let affected = watches(element) || placements.contains { same($0.element, element) }
+            let affected = watches(element) || admitted.contains { same($0.element, element) }
             let wasPending = pending.contains { same($0, element) }
             let attributed = front.map { same($0.element, element) } == true
             // Startup can capture a window that has never sent a creation notification.
@@ -230,9 +250,9 @@ public enum TemporaryPanel {
                 }
             }
             pending.removeAll { same($0, element) }
-            placements.removeAll { old in
+            admitted.removeAll { old in
                 guard same(old.element, element) else { return false }
-                old.placement.cancel()
+                old.placement?.cancel()
                 return true
             }
             // Reject only this element, preserving the lookup for other startup editors.
@@ -253,14 +273,14 @@ public enum TemporaryPanel {
 
             // After a clear, even the only visible editor might be one we cannot
             // present again. Its explicit focus still supersedes a recent close.
-            public func needsFocus(visible: Int, editors: Int) -> Bool {
-                visible > 0 && (blocked || visible > 1 || editors == 0)
+            public func needsFocus(visible: Int, editors: Int, unresolved: Int = 0) -> Bool {
+                unresolved > 0 || (visible > 0 && (blocked || visible > 1 || editors == 0))
             }
             public var valid: Bool { gate.open(pass) }
         }
 
         public func begin() -> Inspection? {
-            if blocked && pending.isEmpty && !holding {
+            if blocked && pending.isEmpty && admitted.isEmpty {
                 guard case .closed = front else { return nil }
             }
             gate.cut()
@@ -270,14 +290,16 @@ public enum TemporaryPanel {
 
         func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {
             guard lookup.valid, !retired.contains(where: { same($0.element, element) }) else { return nil }
-            let existing = placements.first { same($0.element, element) }
+            let existing = admitted.firstIndex { same($0.element, element) }
             guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else { return nil }
             pending.removeAll { same($0, element) }
             phase = .presented
             if foremost, !consumed(element) { front = .visible(element) }
-            if let existing { return existing.placement }
-            let placement = Placement()
-            placements.append((element, placement))
+            let index = existing ?? admitted.endIndex
+            if existing == nil { admitted.append(Editor(element: element)) }
+            if let active = admitted[index].placement { return active }
+            let placement = Placement(admitted[index].centering)
+            admitted[index].placement = placement
             return placement
         }
 

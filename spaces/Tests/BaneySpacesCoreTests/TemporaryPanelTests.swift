@@ -656,6 +656,74 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.02))
     }
 
+    func testMissingStackSuspendsOnlyWritesAndPreservesTheDrag() throws {
+        for tap in [false, true] {
+            let s = Session(same: ==)
+            s.clear()
+            s.opened(78)
+            let initial = try XCTUnwrap(s.observed(visible: [78, 77], editors: [78, 77],
+                                                    for: XCTUnwrap(s.begin()), focused: 78))
+            XCTAssertEqual(initial.map(\.index), [0])
+            let first = initial[0].placement
+            first.centerOnce { true }
+            for _ in 0..<3 {
+                _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.focusChanged()), at: 1)
+                XCTAssertFalse(first.valid)
+                XCTAssertFalse(s.holding)
+            }
+            if tap { XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1) }
+            let result = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78],
+                                                   for: XCTUnwrap(s.focusChanged()), focused: 78))
+            XCTAssertEqual(result.map(\.index), [1], "a dismissed predecessor must stay dismissed")
+            XCTAssertFalse(first.valid)
+            XCTAssertTrue(result[0].placement.valid)
+            result[0].placement.centerOnce { XCTFail("reappearance must preserve a drag"); return true }
+            s.removed(78, closed: true, at: 5)
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.01), tap ? nil : 2)
+        }
+    }
+
+    func testRemovalOrClearRevokesSuspendedAdmission() throws {
+        for closed: Bool? in [true, false, nil] {
+            let s = Session(same: ==)
+            s.clear()
+            s.opened(78)
+            let first = try XCTUnwrap(s.accept(78, foremost: true, for: XCTUnwrap(s.begin())))
+            _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
+            if let closed { s.removed(78, closed: closed, at: 1.01) } else { s.clear() }
+            s.opened(12)
+            let retry = try XCTUnwrap(s.begin())
+            XCTAssertNil(s.observed(visible: [78, 12], editors: [78], for: retry, focused: 78))
+            XCTAssertFalse(first.valid)
+            XCTAssertFalse(s.holding)
+            s.opened(78)
+            let reopened = try XCTUnwrap(s.accept(78, foremost: true, for: XCTUnwrap(s.begin())))
+            var writes = 0
+            reopened.centerOnce { writes += 1; return true }
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
+    func testFocusWithoutWindowIDDoesNotRequirePresentation() throws {
+        for focused: Int? in [12, nil, 77, 99] {
+            for retired in [false, true] {
+                let s = Session(same: ==)
+                _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                s.removed(77, closed: true, at: 1)
+                s.opened(12)
+                let note = try XCTUnwrap(s.focusChanged())
+                if retired { s.removed(12, closed: true, at: 1.001) }
+                XCTAssertTrue(note.needsFocus(visible: 0, editors: 0, unresolved: 1))
+                XCTAssertTrue(note.needsFocus(visible: 1, editors: 1, unresolved: 1))
+                XCTAssertNil(s.observed(visible: [], editors: [], for: note, unresolved: [12], focused: focused, at: 1.005))
+                XCTAssertFalse(s.holding)
+                let tap = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01)
+                XCTAssertEqual(tap, focused == 12 && !retired ? nil : 1)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+            }
+        }
+    }
+
     func testTapBeforeDelayedSnapshotCannotRearmTheSameClose() throws {
         for focus: Int? in [nil, 77] {
             let s = Session(same: ==)
