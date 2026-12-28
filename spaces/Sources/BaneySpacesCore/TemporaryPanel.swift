@@ -82,11 +82,25 @@ public enum TemporaryPanel {
         private var blocked: Bool { discovery != .startup }
         private enum Phase { case idle, inspecting, presented }
         private var phase = Phase.idle
-        private var foremost: Element?
-        // A disappearance is provisional until AX distinguishes a close from a minimize.
-        private var recentClose: (time: Double, inferred: Element?)?
-        // A tap consumes focus attribution, but must not cancel pending positioning.
-        private var consumedPass: Int?
+        // A missing window may have closed or minimized. Keep its identity until
+        // AX confirms the reason, another editor takes focus or a tap consumes it.
+        private enum Front {
+            case visible(Element)
+            case closed(Element, at: Double, inferred: Bool)
+            case consumed(Element, pass: Int)
+
+            var element: Element {
+                switch self {
+                case .visible(let e), .closed(let e, _, _), .consumed(let e, _): return e
+                }
+            }
+        }
+        private var front: Front?
+
+        private func canFocus(_ element: Element, during lookup: Inspection) -> Bool {
+            if case let .consumed(prior, pass) = front, pass == lookup.pass { return !same(prior, element) }
+            return true
+        }
 
         public init(same: @escaping (Element, Element) -> Bool) { self.same = same }
         public var holding: Bool { !placements.isEmpty }
@@ -100,19 +114,14 @@ public enum TemporaryPanel {
             pending.removeAll()
             watched.removeAll()
             retired.removeAll()
-            forgetFront()
-        }
-
-        private func forgetFront() {
-            foremost = nil
-            recentClose = nil
+            front = nil
         }
 
         /// A focus note from the owner may simply precede the editor's destruction.
         /// Wait for the new window list before treating it as a different choice.
         @discardableResult
         public func focusChanged(owner: Bool = true) -> Inspection? {
-            if !owner { forgetFront() }
+            if !owner { front = nil }
             return owner || holding ? begin() : nil
         }
 
@@ -148,9 +157,12 @@ public enum TemporaryPanel {
             if discovery != .dismissed {
                 for element in unresolved where !removed(element) { remember(element) }
             }
-            if let prior = foremost, !unknown(prior), !known(prior) {
-                foremost = nil
-                recentClose = minimizedNow(prior) ? nil : (time, prior)
+            switch front {
+            case let .visible(prior) where !unknown(prior) && !known(prior):
+                front = minimizedNow(prior) ? nil : .closed(prior, at: time, inferred: true)
+            case let .closed(prior, _, true) where minimizedNow(prior):
+                front = nil
+            default: break
             }
             placements.removeAll { old in
                 guard !unknown(old.element), !known(old.element) else { return false }
@@ -161,17 +173,16 @@ public enum TemporaryPanel {
             // already pending editors eligible. A clear or minimize still wins.
             pending.removeAll { shown($0) && !unknown($0) && !known($0) && !minimizedNow($0) }
             watched.removeAll()
-            guard let front = visible.first else { return nil }
+            guard let top = visible.first else { return nil }
             // Stacking alone cannot tell a nonactivating toast from a focus choice.
-            let confirmed = focused.flatMap { shown($0) && !removed($0) ? $0 : nil }
-            if let confirmed, lookup.pass != consumedPass {
+            let confirmed = focused.flatMap { shown($0) && !removed($0) && !minimizedNow($0) ? $0 : nil }
+            if let confirmed, canFocus(confirmed, during: lookup) {
                 // A visible focus choice ends the previous close fallback, even for
                 // an incomplete or dismissed window. Preserve an existing editor.
-                foremost = placements.first { same($0.element, confirmed) }?.element
-                recentClose = nil
+                front = placements.first { same($0.element, confirmed) }.map { .visible($0.element) }
             }
             let accepted = editors.enumerated().compactMap { index, element -> (Int, Placement)? in
-                let foremost = same(confirmed ?? front, element)
+                let foremost = same(confirmed ?? top, element)
                 guard let placement = accept(element, foremost: foremost, for: lookup) else { return nil }
                 return (index, placement)
             }
@@ -198,18 +209,19 @@ public enum TemporaryPanel {
         public func removed(_ element: Element, closed: Bool, at time: Double) -> Bool {
             let affected = watches(element) || placements.contains { same($0.element, element) }
             let wasPending = pending.contains { same($0, element) }
-            let wasFront = foremost.map { same($0, element) } == true
-            let inferred = recentClose?.inferred.map { same($0, element) } == true
-            if inferred {
-                // A late destruction confirms the original time, never extends it.
-                if closed { recentClose?.inferred = nil } else { recentClose = nil }
-            }
+            let attributed = front.map { same($0.element, element) } == true
             // Startup can capture a window that has never sent a creation notification.
-            guard phase == .inspecting || affected || wasPending || wasFront || inferred else { return false }
+            guard phase == .inspecting || affected || wasPending || attributed else { return false }
             watched.removeAll { same($0, element) }
-            if wasFront {
-                recentClose = closed ? (time, nil) : nil
-                foremost = nil
+            if attributed {
+                switch front {
+                case .visible:
+                    front = closed ? .closed(element, at: time, inferred: false) : nil
+                case let .closed(_, original, true):
+                    // A late destruction confirms the original deadline without extending it.
+                    front = closed ? .closed(element, at: original, inferred: false) : nil
+                default: break
+                }
             }
             pending.removeAll { same($0, element) }
             placements.removeAll { old in
@@ -242,7 +254,10 @@ public enum TemporaryPanel {
         }
 
         public func begin() -> Inspection? {
-            guard !blocked || !pending.isEmpty || holding || recentClose != nil else { return nil }
+            if blocked && pending.isEmpty && !holding {
+                guard case .closed = front else { return nil }
+            }
+            if case .consumed = front { front = nil }
             gate.cut()
             phase = .inspecting
             return Inspection(gate: gate, pass: gate.pass, blocked: blocked)
@@ -254,10 +269,7 @@ public enum TemporaryPanel {
             guard !blocked || existing != nil || pending.contains(where: { same($0, element) }) else { return nil }
             pending.removeAll { same($0, element) }
             phase = .presented
-            if foremost, lookup.pass != consumedPass {
-                self.foremost = element
-                recentClose = nil
-            }
+            if foremost, canFocus(element, during: lookup) { front = .visible(element) }
             if let existing { return existing.placement }
             let placement = Placement()
             placements.append((element, placement))
@@ -266,10 +278,17 @@ public enum TemporaryPanel {
 
         /// Consume a stale accessory activation only on the first tap following this editor.
         public func switchFrom(front: WindowID?, ownerActive: Bool, underneath: WindowID?, at time: Double) -> WindowID? {
-            consumedPass = gate.pass
-            defer { forgetFront() }
-            let recent = recentClose.map { time >= $0.time && time - $0.time < WindowSwitchOrder.landing } ?? false
-            return front ?? (ownerActive && ((holding && foremost != nil) || recent) ? underneath : nil)
+            guard let source = self.front else { return front }
+            let eligible: Bool
+            switch source {
+            case .visible: eligible = holding
+            case let .closed(_, at, _): eligible = time >= at && time - at < WindowSwitchOrder.landing
+            case .consumed: return front
+            }
+            // A delayed observation may still present this editor. Only a distinct
+            // editor can earn a new close action in the same inspection.
+            self.front = .consumed(source.element, pass: gate.pass)
+            return front ?? (ownerActive && eligible ? underneath : nil)
         }
     }
 }

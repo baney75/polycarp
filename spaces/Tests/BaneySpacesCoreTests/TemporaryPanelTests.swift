@@ -565,6 +565,47 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testTapDuringReplacementInspectionConsumesOnlyItsPredecessor() throws {
+        for inferred in [false, true] {
+            for focus: Int? in [78, nil] {
+                let s = Session(same: ==)
+                _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                if inferred {
+                    _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
+                } else {
+                    s.removed(77, closed: true, at: 1)
+                }
+                s.opened(78)
+                let pending = try XCTUnwrap(s.begin())
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01), 1)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02))
+                XCTAssertNotNil(s.observed(visible: [78], editors: [78], for: pending, focused: focus, at: 1.03))
+                s.removed(78, closed: true, at: 5)
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.01), 2)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.02))
+            }
+        }
+    }
+
+    func testMinimizedSnapshotCancelsOnlyMatchingProvisionalClose() throws {
+        for minimized in [77, 78] {
+            for delayedNote in [false, true] {
+                for destroyed in [false, true] {
+                    let s = Session(same: ==)
+                    _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                    _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 2)
+                    if destroyed { s.removed(77, closed: true, at: 2.005) }
+                    let update = try XCTUnwrap(s.begin())
+                    _ = s.observed(visible: [minimized], editors: [], for: update, minimized: [minimized], at: 2.01)
+                    if delayedNote { s.removed(minimized, closed: false, at: 2.015) }
+                    let tap = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.02)
+                    XCTAssertEqual(tap, destroyed || minimized != 77 ? 1 : nil)
+                    XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.03))
+                }
+            }
+        }
+    }
+
     func testTapBeforeDelayedSnapshotCannotRearmTheSameClose() throws {
         for focus: Int? in [nil, 77] {
             let s = Session(same: ==)
