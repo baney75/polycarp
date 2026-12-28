@@ -50,8 +50,16 @@ public enum RoleSearch {
     /// The row for a prompt: Return sends it, nothing before that does.
     public static func ask(_ prompt: String, _ agent: ResolvedDefault?) -> Row {
         let name = agent?.app?.name
+        let subtitle: String
+        switch agent?.app?.app {
+        case nil: subtitle = "Choose a local agent first"
+        case .app: subtitle = "Opens the app and copies your prompt to paste with ⌘V"
+        case .command(let id):
+            subtitle = AgentLaunch.argv(id, at: id, prompt: prompt).clipboard == nil
+                ? "Starts the agent with your prompt in Terminal" : "Opens the agent and copies your prompt to paste with ⌘V"
+        }
         return Row(id: "role:ask", title: "Ask \(name ?? "your agent") “\(prompt)”",
-                   subtitle: name == nil ? "Asks which agent first" : "Opens it where you are working, with this as the first message",
+                   subtitle: subtitle,
                    action: .ask(prompt), app: agent?.app)
     }
 
@@ -87,10 +95,29 @@ public enum RoleSearch {
     }
 
     /// The web agent a "?" question goes to when none was picked: the one your agent is, where it has a page that takes one.
+    public static func browserAgent(choice: String, local: DefaultApp?, bangs: [Bang]) -> Bang? {
+        if choice.isEmpty {
+            // Following an app must not route a question to a custom site shadowing its trigger.
+            guard let trigger = webAgent(local), let original = Bangs.find(trigger, in: Bangs.agents),
+                  Bangs.find(trigger, in: bangs) == original else { return nil }
+            return original
+        }
+        if choice.hasPrefix("custom:") {
+            guard let data = Data(base64Encoded: String(choice.dropFirst(7))),
+                  let saved = try? JSONDecoder().decode(Bang.self, from: data),
+                  saved.isAgent, Bangs.find(saved.trigger, in: bangs) == saved else { return nil }
+            return saved
+        }
+        guard let selected = Bangs.find(choice, in: Bangs.agents),
+              Bangs.find(choice, in: bangs) == selected else { return nil }
+        return selected
+    }
+
     public static func webAgent(_ app: DefaultApp?) -> String? {
         switch app {
         case .command("claude"), .app("com.anthropic.claudefordesktop"): "claude"
         case .command("codex"), .app("com.openai.chat"), .app("com.openai.codex"): "chatgpt"
+        case .command("gemini"): "gemini"
         case .command("grok"): "grok"
         case .command("copilot"): "copilot"
         default: nil

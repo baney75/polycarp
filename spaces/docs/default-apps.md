@@ -9,8 +9,20 @@ agent, browser, terminal, editor, files, mail, messages, calendar, notes, music,
 2. macOS's own default for that job: browser, mail, calendar, editor, files, and a terminal you told macOS to use.
 3. The first app Polycarp knows for the job that is installed.
 
-A choice you uninstall is kept. Settings says it is gone and the next in the list does the job until it is back. Polycarp
-picks no AI agent for you, because an agent can cost money: the first time you open one, it asks.
+Polycarp remembers uninstalled choices. Most roles use the next available app until yours is back.
+
+## Browser and local agents
+
+**Launcher > Web agent** controls Ask and `?`. Choose Gemini or another site, including a custom shortcut
+marked as an AI agent. Follow local agent uses the matching website when available. If there is no match
+or your chosen shortcut disappears, choose a site for this question. Return on Gemini copies the question
+and opens Gemini. Paste with ⌘V and review it before sending. Other sites can receive the question in the URL.
+
+**Default apps > Agent** controls `>` and `polycarp-spaces open agent`. With no saved choice, Polycarp opens
+T3 Code if installed. Otherwise it asks. A missing explicit choice always prompts you to choose again.
+Desktop agents open with your prompt copied for ⌘V. Supported terminal agents can receive the prompt
+directly. Choose Codex with `polycarp-spaces defaults set agent codex`, or list installed options with
+`polycarp-spaces defaults candidates agent`.
 
 ## Choosing
 
