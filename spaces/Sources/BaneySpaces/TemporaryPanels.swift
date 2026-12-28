@@ -116,7 +116,10 @@ final class TemporaryPanels {
                 let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
                                                      for: lookup, unresolved: snapshot?.unresolved ?? [],
                                                      minimized: snapshot?.minimized ?? [], focused: snapshot?.focused)
-                guard let snapshot else { return }
+                guard let snapshot else {
+                    if let retry = session.retryAfterFailure() { inspect(retry) }
+                    return
+                }
                 let watched = snapshot.visible.filter { self.session.watches($0.element) }
                 watcher.watchWindows(watched.map { (pid, $0.id, $0.element) })
                 guard let presentations else { return }

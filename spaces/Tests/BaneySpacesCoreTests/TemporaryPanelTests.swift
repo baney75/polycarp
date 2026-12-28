@@ -75,6 +75,56 @@ final class TemporaryPanelTests: XCTestCase {
 
     typealias Session = TemporaryPanel.Session<Int>
 
+    func testStartupFailureAndForegroundActivationAllowOneRetryInEitherOrder() throws {
+        for early in [true, false] {
+            for failsAgain in [true, false] {
+                let s = Session(same: ==)
+                let first = try XCTUnwrap(s.begin())
+                XCTAssertNil(s.focusChanged(owner: false, frontmost: false))
+                if early {
+                    XCTAssertNil(s.focusChanged(owner: false))
+                    XCTAssertNil(s.focusChanged(owner: false))
+                    XCTAssertTrue(first.valid)
+                }
+                XCTAssertNil(s.observed(visible: nil, editors: [], for: first))
+                if !early {
+                    XCTAssertNil(s.retryAfterFailure())
+                    XCTAssertNil(s.focusChanged(owner: false, frontmost: false))
+                }
+                let retry = try XCTUnwrap(early ? s.retryAfterFailure() : s.focusChanged(owner: false))
+                XCTAssertNil(s.retryAfterFailure())
+                XCTAssertNil(s.focusChanged(owner: false))
+                if failsAgain {
+                    XCTAssertNil(s.observed(visible: nil, editors: [], for: retry))
+                    XCTAssertNil(s.retryAfterFailure())
+                    XCTAssertNil(s.focusChanged(owner: false))
+                    XCTAssertNotNil(s.focusChanged(), "a real owner event still works")
+                } else {
+                    XCTAssertNotNil(s.observed(visible: [77], editors: [77], for: retry))
+                    XCTAssertTrue(s.holding)
+                }
+            }
+        }
+    }
+
+    func testStartupRetryRespectsClearAndRemovalBeforeTheFirstSuccessfulList() throws {
+        for clear in [false, true] {
+            let s = Session(same: ==)
+            let first = try XCTUnwrap(s.begin())
+            _ = s.observed(visible: nil, editors: [], for: first)
+            if clear {
+                s.clear()
+                XCTAssertNil(s.focusChanged(owner: false))
+                XCTAssertNil(s.retryAfterFailure())
+            } else {
+                s.removed(77, closed: true, at: 1)
+                let retry = try XCTUnwrap(s.focusChanged(owner: false))
+                let found = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: retry))
+                XCTAssertEqual(found.map(\.index), [1])
+            }
+        }
+    }
+
     func testRegularActivationRetriesOnlyLivePendingEditors() throws {
         for cancel in 0...3 {
             let s = Session(same: ==)

@@ -93,9 +93,11 @@ public enum TemporaryPanel {
         private var watched: [Element] = []
         // A stale owner snapshot may still list a window after its removal.
         private var retired: [(element: Element, pass: Int)] = []
-        private enum Discovery { case startup, retired, dismissed }
+        // An ordinary activation can arrive on either side of the first AX
+        // response. Pair it with one failed read, never a timer or a poll.
+        private enum Discovery { case startup, activationPending, retryOnFocus, open, retired, dismissed }
         private var discovery = Discovery.startup
-        private var blocked: Bool { discovery != .startup }
+        private var blocked: Bool { discovery == .retired || discovery == .dismissed }
         private enum Phase { case idle, inspecting, presented }
         private var phase = Phase.idle
         // A missing window may have closed or minimized. Keep its identity until
@@ -148,10 +150,17 @@ public enum TemporaryPanel {
         @discardableResult
         public func focusChanged(owner: Bool = true, frontmost: @autoclosure () -> Bool = true) -> Inspection? {
             // A background tab can change its own focus without taking the keyboard.
-            // Query the active app only when this notification could undo a switch.
             if !owner, front != nil, frontmost() { front = nil }
             // A nonactivating panel may finish setting its title without an owner focus note.
-            return owner || !admitted.isEmpty || !pending.isEmpty ? begin() : nil
+            if owner || !admitted.isEmpty || !pending.isEmpty { return begin() }
+            if discovery == .retryOnFocus, frontmost() { return begin() }
+            if discovery == .startup, phase == .inspecting, frontmost() { discovery = .activationPending }
+            return nil
+        }
+
+        public func retryAfterFailure() -> Inspection? {
+            guard discovery == .activationPending, phase == .idle else { return nil }
+            return begin()
         }
 
         public func opened(_ element: Element, restored: Bool = false) {
@@ -178,7 +187,11 @@ public enum TemporaryPanel {
             -> [(index: Int, placement: Placement)]? {
             guard lookup.valid else { return nil }
             phase = .idle
-            guard let visible else { return nil }
+            guard let visible else {
+                if discovery == .startup { discovery = .retryOnFocus }
+                return nil
+            }
+            if !blocked { discovery = .open }
             func shown(_ e: Element) -> Bool { visible.contains { same(e, $0) } }
             func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
             func minimizedNow(_ e: Element) -> Bool { minimized.contains { same(e, $0) } }
@@ -251,7 +264,7 @@ public enum TemporaryPanel {
             let wasPending = pending.contains { same($0, element) }
             let attributed = front.map { same($0.element, element) } == true
             // Startup can capture a window that has never sent a creation notification.
-            guard phase == .inspecting || affected || wasPending || attributed else { return false }
+            guard phase == .inspecting || discovery == .retryOnFocus || affected || wasPending || attributed else { return false }
             watched.removeAll { same($0, element) }
             if attributed {
                 switch front {
@@ -277,7 +290,7 @@ public enum TemporaryPanel {
             if !holding && phase == .presented {
                 gate.cut()
                 phase = .idle
-                if discovery == .startup { discovery = .retired }
+                if !blocked { discovery = .retired }
             }
             return affected
         }
@@ -309,6 +322,7 @@ public enum TemporaryPanel {
             if blocked && pending.isEmpty && admitted.isEmpty {
                 guard case .closed = front else { return nil }
             }
+            if discovery == .retryOnFocus || discovery == .activationPending { discovery = .open }
             gate.cut()
             phase = .inspecting
             return inspection()
