@@ -95,6 +95,7 @@ public enum TemporaryPanel {
             let element: Element
             var ownerMisses = 0
             var regularRetries = 0
+            var titleProbes = 0
         }
         private struct Editor {
             var misses = 0
@@ -123,13 +124,13 @@ public enum TemporaryPanel {
         // A missing window may have closed or minimized. Keep its identity until
         // AX confirms the reason, another editor takes focus or a tap consumes it.
         private enum Front {
-            case visible(Element)
+            case visible(Element, inheritedClose: Double? = nil)
             case closed(Element, at: Double, inferred: Bool)
             case consumed(Element)
 
             var element: Element {
                 switch self {
-                case .visible(let e), .closed(let e, _, _), .consumed(let e): return e
+                case .visible(let e, _), .closed(let e, _, _), .consumed(let e): return e
                 }
             }
         }
@@ -177,6 +178,12 @@ public enum TemporaryPanel {
                 admitted.contains(where: { $0.misses < Self.absenceLimit }) {
                 return begin(regularFocus: true)
             }
+            // Probe only the titles of previously visible, unresolved dialogs.
+            if phase != .inspecting, pending.contains(where: { $0.titleProbes > 0 }), frontmost() {
+                let titles = pending.filter { $0.titleProbes > 0 }.map(\.element)
+                for index in pending.indices where pending[index].titleProbes > 0 { pending[index].titleProbes -= 1 }
+                return begin(regularFocus: true, titles: titles)
+            }
             if discovery == .retryOnFocus, frontmost() { return begin() }
             if discovery == .startup, phase == .inspecting, frontmost() { discovery = .activationPending }
             return nil
@@ -213,7 +220,7 @@ public enum TemporaryPanel {
         /// still place verified editors, without losing a drag or classifying a toast.
         public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection,
                              listed: [Element] = [], unresolved: [Element] = [], minimized: [Element] = [],
-                             excludedSources: [Element] = [], focused: Element? = nil,
+                             excludedSources: [Element] = [], untitled: [Element] = [], focused: Element? = nil,
                              at time: Double = ProcessInfo.processInfo.systemUptime)
             -> [(index: Int, placement: Placement)]? {
             guard lookup.valid else { return nil }
@@ -244,7 +251,7 @@ public enum TemporaryPanel {
             // A visible window can become modal or full screen. Only absence
             // suggests a close, and repeat observations cannot extend its deadline.
             switch front {
-            case let .visible(prior), let .closed(prior, _, true):
+            case let .visible(prior, _), let .closed(prior, _, true):
                 if minimizedNow(prior) || excluded(prior) {
                     front = nil
                 } else if !unknown(prior) && !known(prior) {
@@ -261,13 +268,16 @@ public enum TemporaryPanel {
             }
             for index in admitted.indices {
                 let element = admitted[index].element
-                admitted[index].misses = misses(element, after: admitted[index].misses)
+                admitted[index].misses = excluded(element) || minimizedNow(element)
+                    ? Self.absenceLimit : misses(element, after: admitted[index].misses)
                 if !known(element) && !unknown(element) { admitted[index].suspend() }
             }
             // AX can list the window long before WindowServer draws it. Exhausting
             // retries from other apps does not revoke a listed editor's admission.
             for index in pending.indices {
                 let e = pending[index].element
+                if !shown(e) || !unknown(e) || !untitled.contains(where: { same(e, $0) }) { pending[index].titleProbes = 0 }
+                else if lookup.titles.isEmpty { pending[index].titleProbes = Self.absenceLimit }
                 pending[index].ownerMisses = present(e) ? 0 : misses(e, after: pending[index].ownerMisses)
                 if lookup.regularFocus {
                     pending[index].regularRetries = min(Self.absenceLimit, pending[index].regularRetries + 1)
@@ -275,13 +285,13 @@ public enum TemporaryPanel {
             }
             pending.removeAll { candidate in
                 let e = candidate.element
-                return candidate.ownerMisses >= Self.absenceLimit || (shown(e) && !unknown(e) && !known(e) && !minimizedNow(e))
+                return candidate.ownerMisses >= Self.absenceLimit || (shown(e) && !unknown(e) && !known(e) && !minimizedNow(e) && !excluded(e))
             }
             watched.removeAll()
             // AX can confirm a focus choice before it supplies a window ID.
             // Only a fully identified editor in the stack may be presented.
             let confirmed = focused.flatMap { element -> Element? in
-                guard shown(element) || unknown(element) || excluded(element), !removed(element), !minimizedNow(element) else { return nil }
+                guard shown(element) || unknown(element) || excluded(element) || present(element), !removed(element), !minimizedNow(element) else { return nil }
                 if case let .closed(prior, _, _) = front, same(prior, element), !known(element) { return nil }
                 return element
             }
@@ -325,7 +335,14 @@ public enum TemporaryPanel {
             if attributed {
                 switch front {
                 case .visible:
-                    front = closed ? .closed(element, at: time, inferred: false) : nil
+                    // Use the last confirmed stack even if the next AX read times out.
+                    let survivor = watched.first { candidate in
+                        admitted.contains { $0.placement != nil && same($0.element, candidate) }
+                    }
+                    // Until focus confirms the successor, only the original close
+                    // deadline permits a tap. Its own close starts a fresh deadline.
+                    front = survivor.map { .visible($0, inheritedClose: closed ? time : -.infinity) }
+                        ?? (closed ? .closed(element, at: time, inferred: false) : nil)
                 case .consumed:
                     front = nil
                 case let .closed(_, original, true):
@@ -358,33 +375,49 @@ public enum TemporaryPanel {
             fileprivate let regularFocus: Bool
             public let switchSource: Element?
             public let tracked: [Element]
+            public let titles: [Element]
+            fileprivate let recentClose: Bool
 
             // After a clear, even the only visible editor might be one we cannot
             // present again. Its explicit focus still supersedes a recent close.
-            public func needsFocus(visible: Int, editors: Int, unresolved: Int = 0) -> Bool {
-                unresolved > 0 || (visible > 0 && (blocked || visible > 1 || editors == 0))
+            public func needsFocus(visible: Int, editors: Int, unresolved: Int = 0, listed: Int = 0) -> Bool {
+                (recentClose && listed > 0) || unresolved > 0 || (visible > 0 && (blocked || visible > 1 || editors == 0))
             }
             public var valid: Bool { gate.open(pass) }
         }
 
-        private func inspection(regularFocus: Bool = false) -> Inspection {
+        private func inspection(regularFocus: Bool = false, titles: [Element] = []) -> Inspection {
             let candidate: Element?
             switch front {
-            case .visible(let element), .closed(let element, _, true): candidate = element
+            case .visible(let element, _), .closed(let element, _, true): candidate = element
             default: candidate = nil
             }
+            let recentClose: Bool
+            if case .closed = front { recentClose = true } else { recentClose = false }
             return Inspection(gate: gate, pass: gate.pass, blocked: blocked, regularFocus: regularFocus,
-                              switchSource: candidate, tracked: admitted.map(\.element))
+                              switchSource: candidate, tracked: admitted.map(\.element), titles: titles, recentClose: recentClose)
         }
 
-        public func begin(regularFocus: Bool = false) -> Inspection? {
+        public func creation(presentationQueued: Bool) -> Inspection? {
+            // A new toast must not cancel work already accepted for another
+            // editor. Both operations run in order on the presentation queue.
+            if presentationQueued && phase == .presented && holding {
+                phase = .inspecting
+                return inspection()
+            }
+            return begin()
+        }
+
+        public func begin() -> Inspection? { begin(regularFocus: false) }
+
+        private func begin(regularFocus: Bool, titles: [Element] = []) -> Inspection? {
             if blocked && pending.isEmpty && admitted.isEmpty {
                 guard case .closed = front else { return nil }
             }
             if discovery == .retryOnFocus || discovery == .activationPending { discovery = .open }
             gate.cut()
             phase = .inspecting
-            return inspection(regularFocus: regularFocus)
+            return inspection(regularFocus: regularFocus, titles: titles)
         }
 
         func accept(_ element: Element, foremost: Bool, for lookup: Inspection) -> Placement? {
@@ -407,8 +440,9 @@ public enum TemporaryPanel {
             guard let source = self.front else { return front }
             let eligible: Bool
             switch source {
-            case .visible: eligible = holding
-            case let .closed(_, at, _): eligible = time >= at && time - at < WindowSwitchOrder.landing
+            case .visible(_, nil): eligible = holding
+            case let .visible(_, at?), let .closed(_, at, _):
+                eligible = time >= at && time - at < WindowSwitchOrder.landing
             case .consumed: return front
             }
             // Only a still-admitted editor can reappear from the same lifetime.

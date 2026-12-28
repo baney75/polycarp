@@ -533,6 +533,118 @@ final class TemporaryPanelTests: XCTestCase {
         }
     }
 
+    func testLateTitleUsesOnlyTheVisibleCandidateAndHonorsDismissal() throws {
+        for cancel in [false, true] {
+            let s = Session(same: ==)
+            s.clear()
+            s.opened(78)
+            for _ in 0..<4 {
+                let retry = try XCTUnwrap(s.focusChanged(owner: false))
+                XCTAssertTrue(retry.titles.isEmpty)
+                _ = s.observed(visible: [78], editors: [], for: retry, listed: [78], unresolved: [78], untitled: [78])
+            }
+            XCTAssertNil(s.focusChanged(owner: false, frontmost: false))
+            for _ in 0..<3 { _ = s.observed(visible: nil, editors: [], for: try XCTUnwrap(s.focusChanged(owner: false))) }
+            let probe = try XCTUnwrap(s.focusChanged(owner: false))
+            XCTAssertEqual(probe.titles, [78])
+            XCTAssertNil(s.focusChanged(owner: false))
+            if cancel {
+                _ = s.observed(visible: nil, editors: [], for: probe)
+                XCTAssertNil(s.focusChanged(owner: false))
+                s.clear()
+            }
+            let result = s.observed(visible: [78], editors: [78], for: probe)
+            XCTAssertEqual(result?.count, cancel ? nil : 1)
+        }
+    }
+
+    func testQueuedPlacementSurvivesCreationTimeoutButNotClear() throws {
+        let s = Session(same: ==)
+        let initial = try XCTUnwrap(s.begin())
+        let editor = try XCTUnwrap(s.observed(visible: [77], editors: [77], for: initial)?.first)
+        s.opened(12)
+        let next = try XCTUnwrap(s.creation(presentationQueued: true))
+        _ = s.observed(visible: nil, editors: [], for: next)
+        XCTAssertTrue(initial.valid && editor.placement.valid)
+        s.clear()
+        XCTAssertFalse(initial.valid || editor.placement.valid)
+    }
+
+    func testRapidTapAdvancesPastTheActualOutstandingPick() throws {
+        let s = Session(same: ==)
+        var order = WindowSwitchOrder()
+        let windows = [1, 2, 3].map { WindowSwitchOrder.Window(id: WindowID($0), workspace: 2) }
+        [3, 1].forEach { order.note($0) }
+        func next(_ at: Double) -> WindowID {
+            let front = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: at)
+            let list = order.list(front: front, stacking: [1, 2, 3], windows: windows, current: 2, recent: [], at: at)
+            return list.ids[SwitcherSelection.first(count: list.ids.count, forward: true, inFront: list.front != nil)]
+        }
+        _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+        s.removed(77, closed: true, at: 1)
+        let first = next(1.01)
+        XCTAssertEqual(first, 3)
+        order.pick(first, at: 1.01)
+        XCTAssertEqual(next(1.02), 1)
+        XCTAssertEqual(next(4), 3, "without an outstanding pick the first MRU window wins")
+    }
+
+    func testClosingFocusedEditorHandsTheNextCloseToTheSurvivor() throws {
+        for queued in [true, false] {
+            for focus in [77, 78] {
+                for closed in [true, false] {
+                    for clear in [true, false] {
+                        let s = Session(same: ==)
+                        let lookup = try XCTUnwrap(s.begin())
+                        let pair = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: lookup, focused: focus))
+                        let other = focus == 77 ? 78 : 77
+                        let survivor = pair[focus == 77 ? 1 : 0].placement
+                        let refresh = s.refreshAfterRemoval(focus, closed: closed, at: 1, presentationQueued: queued)
+                        if let refresh { _ = s.observed(visible: nil, editors: [], for: refresh) }
+                        XCTAssertTrue(lookup.valid && survivor.valid)
+                        survivor.centerOnce { true }
+                        if clear { s.clear() }
+                        s.removed(other, closed: true, at: 5)
+                        XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 5.01), clear ? nil : 1)
+                        XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 5.02))
+                        XCTAssertFalse(survivor.valid)
+                    }
+                }
+            }
+        }
+    }
+
+    func testSettingsCanTakeFocusBeforeItAppearsInTheWindowStack() throws {
+        let s = Session(same: ==)
+        _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+        s.removed(77, closed: true, at: 1)
+        s.opened(12)
+        let lookup = try XCTUnwrap(s.begin())
+        XCTAssertNil(s.observed(visible: [], editors: [], for: lookup, listed: [12], focused: 12))
+        XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.01))
+    }
+
+    func testModalEditorRetainsAdmissionWithoutContinualRegularReads() throws {
+        for initial in [true, false] {
+            let s = Session(same: ==)
+            s.clear()
+            s.opened(77)
+            if !initial { _ = s.observed(visible: [77], editors: [77], for: try XCTUnwrap(s.begin())) }
+            XCTAssertNil(s.observed(visible: [77], editors: [], for: try XCTUnwrap(s.begin()), excludedSources: [77]))
+            XCTAssertFalse(s.holding)
+            var reads = 0
+            for _ in 0..<32 {
+                if let lookup = s.focusChanged(owner: false) {
+                    reads += 1
+                    _ = s.observed(visible: [77], editors: [], for: lookup, excludedSources: [77])
+                }
+            }
+            XCTAssertLessThanOrEqual(reads, 4)
+            let ready = try XCTUnwrap(s.focusChanged())
+            XCTAssertNotNil(s.observed(visible: [77], editors: [77], for: ready))
+        }
+    }
+
     func testQueuedPresentationAbsorbsRemovalAndStillHonorsWorkspaceClear() throws {
         let s = Session(same: ==)
         let accepted = try XCTUnwrap(s.begin())

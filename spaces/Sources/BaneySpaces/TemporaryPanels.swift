@@ -18,7 +18,7 @@ final class TemporaryPanels {
         switch note {
         case .created, .restored:
             session.opened(element, restored: note == .restored)
-            inspect()
+            if let lookup = session.creation(presentationQueued: queuedPresentation?.open(0) == true) { inspect(lookup) }
         case .destroyed, .minimized:
             let now = ProcessInfo.processInfo.systemUptime
             let queued = queuedPresentation?.open(0) == true
@@ -116,7 +116,7 @@ final class TemporaryPanels {
                 let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
                                                      for: lookup, listed: snapshot?.listed ?? [], unresolved: snapshot?.unresolved ?? [],
                                                      minimized: snapshot?.minimized ?? [], excludedSources: snapshot?.excludedSources ?? [],
-                                                     focused: snapshot?.focused)
+                                                     untitled: snapshot?.untitled ?? [], focused: snapshot?.focused)
                 guard let snapshot else {
                     if let retry = session.retryAfterFailure() { inspect(retry) }
                     return
@@ -182,6 +182,7 @@ final class TemporaryPanels {
         var visible: [Window] = []
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
+        var untitled: [AXUIElement] = []
         var minimized: [AXUIElement] = []
         var excludedSources: [AXUIElement] = []
         var focused: AXUIElement?
@@ -196,6 +197,10 @@ final class TemporaryPanels {
     }
 
     private static func snapshot(_ pid: pid_t, _ lookup: TemporaryPanel.Session<AXUIElement>.Inspection) -> Snapshot? {
+        if !lookup.titles.isEmpty {
+            guard lookup.titles.contains(where: { lookup.valid && TemporaryPanel.identifyingText($0.string(kAXTitleAttribute)) != nil }),
+                  lookup.valid else { return nil }
+        }
         let ax = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(ax, 0.1)
         guard let list: [AXUIElement] = ax.value(kAXWindowsAttribute),
@@ -235,18 +240,22 @@ final class TemporaryPanels {
                 result.unresolved.append(element); continue
             }
             guard role == kAXWindowRole, subrole == kAXSystemDialogSubrole else { continue }
-            guard let title = text(kAXTitleAttribute) else { result.unresolved.append(element); continue }
+            guard let title = text(kAXTitleAttribute) else {
+                result.untitled.append(element)
+                result.unresolved.append(element)
+                continue
+            }
             guard TemporaryPanel.isEditor(owner: owner, title: title) else { continue }
             switch cached ?? state(element) {
             case .eligible: result.editors.append(window)
             case .minimized: result.minimized.append(element)
             case .unresolved: result.unresolved.append(element)
-            case .excluded: break
+            case .excluded: if cached == nil { result.excludedSources.append(element) }
             }
         }
         // With several surfaces the focused editor can be below a toast or another editor.
         if lookup.needsFocus(visible: result.visible.count, editors: result.editors.count,
-                             unresolved: result.unresolved.count) {
+                             unresolved: result.unresolved.count, listed: list.count) {
             result.focused = ax.value(kAXFocusedWindowAttribute)
         }
         return result
