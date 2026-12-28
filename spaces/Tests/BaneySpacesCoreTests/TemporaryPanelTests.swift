@@ -75,6 +75,40 @@ final class TemporaryPanelTests: XCTestCase {
 
     typealias Session = TemporaryPanel.Session<Int>
 
+    func testDefiniteExclusionsWinOverOtherMissingFlags() {
+        typealias State = TemporaryPanel.PresentationState
+        for missing: Bool? in [nil, false] {
+            XCTAssertEqual(State(minimized: missing, modal: true, fullScreen: false), .excluded)
+            XCTAssertEqual(State(minimized: missing, modal: nil, fullScreen: true), .excluded)
+            XCTAssertEqual(State(minimized: true, modal: missing, fullScreen: true), .minimized)
+        }
+        XCTAssertEqual(State(minimized: false, modal: nil, fullScreen: false), .unresolved)
+        XCTAssertEqual(State(minimized: nil, modal: false, fullScreen: false), .unresolved)
+        XCTAssertEqual(State(minimized: false, modal: false, fullScreen: false), .eligible)
+    }
+
+    func testModalOrFullScreenSourceWithMissingTitleOrIDCannotSkipATile() throws {
+        for gap in [false, true] {
+            for shown in [false, true] {
+                for excluded: Int? in [77, nil] {
+                    let s = Session(same: ==)
+                    let first = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                    if gap {
+                        _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
+                    }
+                    let lookup = try XCTUnwrap(s.begin())
+                    XCTAssertEqual(lookup.switchSource, 77)
+                    XCTAssertNil(s.observed(visible: shown ? [77] : [], editors: [], for: lookup,
+                                            unresolved: [77], excludedSource: excluded, focused: 77, at: 1.01))
+                    XCTAssertEqual(first.valid, !gap && excluded == nil)
+                    let tap = s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02)
+                    XCTAssertEqual(tap, excluded == nil ? 1 : nil)
+                    XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.03))
+                }
+            }
+        }
+    }
+
     func testVisibleIneligibleEditorDoesNotCountAsClosed() throws {
         for gap in [false, true] {
             for focused: Int? in [77, nil] {
@@ -189,18 +223,18 @@ final class TemporaryPanelTests: XCTestCase {
             for minimized in [77, 78] {
                 let s = Session(same: ==)
                 let first = try XCTUnwrap(s.begin())
-                XCTAssertNil(first.minimizeCandidate)
+                XCTAssertNil(first.switchSource)
                 let placement = try XCTUnwrap(s.accept(77, foremost: true, for: first))
                 if gap {
                     _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
                 }
                 let next = try XCTUnwrap(s.begin())
-                XCTAssertEqual(next.minimizeCandidate, 77)
+                XCTAssertEqual(next.switchSource, 77)
                 XCTAssertNil(s.observed(visible: [], editors: [], for: next, minimized: [minimized], at: 1.01))
                 XCTAssertFalse(placement.valid)
                 XCTAssertFalse(s.holding)
                 XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02), minimized == 77 ? nil : 1)
-                XCTAssertNil(try XCTUnwrap(s.begin()).minimizeCandidate)
+                XCTAssertNil(try XCTUnwrap(s.begin()).switchSource)
                 s.removed(minimized, closed: false, at: 1.03)
                 XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.04))
             }
@@ -212,9 +246,9 @@ final class TemporaryPanelTests: XCTestCase {
         let first = try XCTUnwrap(s.begin())
         _ = try XCTUnwrap(s.observed(visible: [77, 78], editors: [77, 78], for: first, focused: 77))
         let refresh = try XCTUnwrap(s.refreshAfterRemoval(78, closed: true, at: 1))
-        XCTAssertEqual(refresh.minimizeCandidate, 77)
+        XCTAssertEqual(refresh.switchSource, 77)
         s.removed(77, closed: true, at: 1.01)
-        XCTAssertNil(try XCTUnwrap(s.begin()).minimizeCandidate)
+        XCTAssertNil(try XCTUnwrap(s.begin()).switchSource)
     }
 
     func testSwitchDuringStartupRejectsDelayedActivationAndSettingsUntilANewEditorOpens() throws {

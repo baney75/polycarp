@@ -10,6 +10,17 @@ public enum TemporaryPanel {
         return value
     }
 
+    public enum PresentationState {
+        case eligible, minimized, excluded, unresolved
+
+        public init(minimized: Bool?, modal: Bool?, fullScreen: Bool) {
+            if minimized == true { self = .minimized }
+            else if modal == true || fullScreen { self = .excluded }
+            else if minimized == nil || modal == nil { self = .unresolved }
+            else { self = .eligible }
+        }
+    }
+
     public static func isEditor(owner: String?, title: String) -> Bool {
         guard owner == bundle else { return false }
         return title == "Capture & Redact" ||
@@ -183,7 +194,8 @@ public enum TemporaryPanel {
         /// still place verified editors, without losing a drag or classifying a toast.
         public func observed(visible: [Element]?, editors: [Element], for lookup: Inspection,
                              unresolved: [Element] = [], minimized: [Element] = [],
-                             focused: Element? = nil, at time: Double = ProcessInfo.processInfo.systemUptime)
+                             excludedSource: Element? = nil, focused: Element? = nil,
+                             at time: Double = ProcessInfo.processInfo.systemUptime)
             -> [(index: Int, placement: Placement)]? {
             guard lookup.valid else { return nil }
             phase = .idle
@@ -193,7 +205,8 @@ public enum TemporaryPanel {
             }
             if !blocked { discovery = .open }
             func shown(_ e: Element) -> Bool { visible.contains { same(e, $0) } }
-            func unknown(_ e: Element) -> Bool { unresolved.contains { same(e, $0) } }
+            func excluded(_ e: Element) -> Bool { excludedSource.map { same(e, $0) } ?? false }
+            func unknown(_ e: Element) -> Bool { !excluded(e) && unresolved.contains { same(e, $0) } }
             func minimizedNow(_ e: Element) -> Bool { minimized.contains { same(e, $0) } }
             func known(_ e: Element) -> Bool { editors.contains { same(e, $0) } }
             retired.removeAll { old in
@@ -203,13 +216,13 @@ public enum TemporaryPanel {
             // Existing windows at startup never sent a creation note. After a
             // workspace clear, only a genuine open or restore can qualify one.
             if discovery != .dismissed {
-                for element in unresolved where !removed(element) { remember(element) }
+                for element in unresolved where !removed(element) && !excluded(element) { remember(element) }
             }
             // A visible window can become modal or full screen. Only absence
             // suggests a close, and repeat observations cannot extend its deadline.
             switch front {
             case let .visible(prior), let .closed(prior, _, true):
-                if minimizedNow(prior) {
+                if minimizedNow(prior) || excluded(prior) {
                     front = nil
                 } else if !unknown(prior) && !known(prior) {
                     if shown(prior) { front = nil }
@@ -304,7 +317,7 @@ public enum TemporaryPanel {
             fileprivate let gate: WriteGate
             fileprivate let pass: Int
             fileprivate let blocked: Bool
-            public let minimizeCandidate: Element?
+            public let switchSource: Element?
 
             // After a clear, even the only visible editor might be one we cannot
             // present again. Its explicit focus still supersedes a recent close.
@@ -320,7 +333,7 @@ public enum TemporaryPanel {
             case .visible(let element), .closed(let element, _, true): candidate = element
             default: candidate = nil
             }
-            return Inspection(gate: gate, pass: gate.pass, blocked: blocked, minimizeCandidate: candidate)
+            return Inspection(gate: gate, pass: gate.pass, blocked: blocked, switchSource: candidate)
         }
 
         public func begin() -> Inspection? {

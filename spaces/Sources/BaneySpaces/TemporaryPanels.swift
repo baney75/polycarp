@@ -115,7 +115,8 @@ final class TemporaryPanels {
                 let editors = snapshot?.editors ?? []
                 let presentations = session.observed(visible: snapshot?.visible.map(\.element), editors: editors.map(\.element),
                                                      for: lookup, unresolved: snapshot?.unresolved ?? [],
-                                                     minimized: snapshot?.minimized ?? [], focused: snapshot?.focused)
+                                                     minimized: snapshot?.minimized ?? [], excludedSource: snapshot?.excludedSource,
+                                                     focused: snapshot?.focused)
                 guard let snapshot else {
                     if let retry = session.retryAfterFailure() { inspect(retry) }
                     return
@@ -181,7 +182,16 @@ final class TemporaryPanels {
         var editors: [Window] = []
         var unresolved: [AXUIElement] = []
         var minimized: [AXUIElement] = []
+        var excludedSource: AXUIElement?
         var focused: AXUIElement?
+    }
+
+    private static func state(_ element: AXUIElement) -> TemporaryPanel.PresentationState {
+        let minimized: NSNumber? = element.value(kAXMinimizedAttribute)
+        if minimized?.boolValue == true { return .minimized }
+        let modal: NSNumber? = element.value(kAXModalAttribute)
+        return .init(minimized: minimized?.boolValue, modal: modal?.boolValue,
+                     fullScreen: element.bool("AXFullScreen"))
     }
 
     private static func snapshot(_ pid: pid_t, _ lookup: TemporaryPanel.Session<AXUIElement>.Inspection) -> Snapshot? {
@@ -192,18 +202,18 @@ final class TemporaryPanels {
               let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
         var result = Snapshot()
         var byID = [WindowID: AXUIElement]()
-        var priorMinimized: NSNumber?
+        var priorState: TemporaryPanel.PresentationState?
         for element in list {
             AXUIElementSetMessagingTimeout(element, 0.1)
-            // The last switch source can lose its title, ID or on-screen entry
-            // before AX posts the minimize note. Read its flag just once.
-            if let prior = lookup.minimizeCandidate, CFEqual(prior, element) {
+            // A definite state change wins even if the title, ID or stack is incomplete.
+            if let prior = lookup.switchSource, CFEqual(prior, element) {
                 guard lookup.valid else { return nil }
-                priorMinimized = element.value(kAXMinimizedAttribute)
-                if priorMinimized?.boolValue == true {
+                priorState = state(element)
+                if priorState == .minimized {
                     result.minimized.append(element)
                     continue
                 }
+                if priorState == .excluded { result.excludedSource = element }
             }
             guard let id = element.windowID else { result.unresolved.append(element); continue }
             byID[id] = element
@@ -221,15 +231,12 @@ final class TemporaryPanels {
             guard role == kAXWindowRole, subrole == kAXSystemDialogSubrole else { continue }
             guard let title = text(kAXTitleAttribute) else { result.unresolved.append(element); continue }
             guard TemporaryPanel.isEditor(owner: owner, title: title) else { continue }
-            let isPrior = lookup.minimizeCandidate.map { CFEqual($0, element) } ?? false
-            guard let modal: NSNumber = element.value(kAXModalAttribute),
-                  let minimized: NSNumber = isPrior ? priorMinimized : element.value(kAXMinimizedAttribute) else {
-                result.unresolved.append(element); continue
-            }
-            if minimized.boolValue {
-                result.minimized.append(element)
-            } else if !modal.boolValue, !element.bool("AXFullScreen") {
-                result.editors.append(window)
+            let cached = lookup.switchSource.flatMap { CFEqual($0, element) ? priorState : nil }
+            switch cached ?? state(element) {
+            case .eligible: result.editors.append(window)
+            case .minimized: result.minimized.append(element)
+            case .unresolved: result.unresolved.append(element)
+            case .excluded: break
             }
         }
         // With several surfaces the focused editor can be below a toast or another editor.
