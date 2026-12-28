@@ -137,15 +137,17 @@ public enum TemporaryPanel {
         /// A focus note from the owner may simply precede the editor's destruction.
         /// Wait for the new window list before treating it as a different choice.
         @discardableResult
-        public func focusChanged(owner: Bool = true) -> Inspection? {
-            if !owner { front = nil }
+        public func focusChanged(owner: Bool = true, frontmost: @autoclosure () -> Bool = true) -> Inspection? {
+            // A background tab can change its own focus without taking the keyboard.
+            // Query the active app only when this notification could undo a switch.
+            if !owner, front != nil, frontmost() { front = nil }
             return owner || !admitted.isEmpty ? begin() : nil
         }
 
-        public func opened(_ element: Element) {
-            // Restore can reuse the same AX identity. A duplicate creation
-            // while this placement is alive must not reset the first tap.
-            admitted.removeAll { $0.placement == nil && same($0.element, element) }
+        public func opened(_ element: Element, restored: Bool = false) {
+            // A restore may reuse an identity even if the minimize note was lost.
+            // Duplicate creation alone never ends a suspended editor's lifetime.
+            if restored { admitted.removeAll { $0.placement == nil && same($0.element, element) } }
             if consumed(element), !admitted.contains(where: { same($0.element, element) }) { front = nil }
             retired.removeAll { same($0.element, element) }
             remember(element)

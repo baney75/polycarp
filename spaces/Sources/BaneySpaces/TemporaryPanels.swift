@@ -17,7 +17,7 @@ final class TemporaryPanels {
         guard let self, pid == self.pid else { return }
         switch note {
         case .created, .restored:
-            session.opened(element)
+            session.opened(element, restored: note == .restored)
             inspect()
         case .destroyed, .minimized:
             let now = ProcessInfo.processInfo.systemUptime
@@ -93,7 +93,10 @@ final class TemporaryPanels {
     }
 
     func changed(_ owner: pid_t) {
-        if let lookup = session.focusChanged(owner: owns(owner)) { inspect(lookup) }
+        if let lookup = session.focusChanged(owner: owns(owner),
+                                             frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier == owner) {
+            inspect(lookup)
+        }
     }
 
     private func inspect(_ pending: TemporaryPanel.Session<AXUIElement>.Inspection? = nil) {

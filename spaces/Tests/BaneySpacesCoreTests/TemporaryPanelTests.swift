@@ -656,6 +656,63 @@ final class TemporaryPanelTests: XCTestCase {
         XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 2, at: 5.02))
     }
 
+    func testOnlyFrontmostRegularFocusCancelsARecentClose() throws {
+        for inferred in [false, true] {
+            for frontmost in [false, true] {
+                let s = Session(same: ==)
+                _ = try XCTUnwrap(s.accept(77, foremost: true, for: XCTUnwrap(s.begin())))
+                if inferred {
+                    _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1)
+                } else {
+                    s.removed(77, closed: true, at: 1)
+                }
+                for _ in 0..<3 {
+                    if let lookup = s.focusChanged(owner: false, frontmost: frontmost) {
+                        _ = s.observed(visible: [], editors: [], for: lookup, at: 1.01)
+                    }
+                }
+                XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.02), frontmost ? nil : 1)
+                XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1.03))
+            }
+        }
+    }
+
+    func testBackgroundFocusStillInspectsStackAndSkipsUnneededWorkspaceReads() throws {
+        let s = Session(same: ==)
+        var reads = 0
+        func check() -> Bool { reads += 1; return false }
+        XCTAssertNil(s.focusChanged(owner: false, frontmost: check()))
+        let first = try XCTUnwrap(s.focusChanged(owner: true, frontmost: check()))
+        _ = try XCTUnwrap(s.accept(77, foremost: true, for: first))
+        XCTAssertEqual(reads, 0)
+        let pending = try XCTUnwrap(s.focusChanged(owner: false, frontmost: check()))
+        XCTAssertEqual(reads, 1)
+        XCTAssertFalse(first.valid)
+        XCTAssertNotNil(s.observed(visible: [77], editors: [77], for: pending))
+    }
+
+    func testDuplicateCreationDuringStackGapPreservesDragAndConsumedTap() throws {
+        for restored in [false, true] {
+            let s = Session(same: ==)
+            s.clear()
+            s.opened(78)
+            let original = try XCTUnwrap(s.accept(78, foremost: true, for: XCTUnwrap(s.begin())))
+            var writes = 0
+            original.centerOnce { writes += 1; return true }
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 1), 1)
+            _ = s.observed(visible: [], editors: [], for: try XCTUnwrap(s.begin()), at: 1.01)
+            s.opened(78, restored: restored)
+            s.opened(78)
+            let placement = try XCTUnwrap(s.accept(78, foremost: true, for: XCTUnwrap(s.begin())))
+            XCTAssertFalse(original.valid)
+            placement.centerOnce { writes += 1; return true }
+            XCTAssertEqual(writes, restored ? 2 : 1)
+            s.removed(78, closed: true, at: 2)
+            XCTAssertEqual(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.01), restored ? 1 : nil)
+            XCTAssertNil(s.switchFrom(front: nil, ownerActive: true, underneath: 1, at: 2.02))
+        }
+    }
+
     func testMissingStackSuspendsOnlyWritesAndPreservesTheDrag() throws {
         for tap in [false, true] {
             let s = Session(same: ==)
