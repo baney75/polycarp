@@ -318,13 +318,13 @@ public struct TilingEngine: Equatable, Sendable {
             let held = a.heldBack
             (a.flying, a.heldBack) = (false, false)
             asked[id] = a
-            let there = Self.near(now, a.target)
-            if !a.back, !there, a.tries < Self.mostTries,
+            if !a.back, a.tries < Self.mostTries,
                Self.missedPosition(from: a.from, to: a.target, now: now)
                 || reached.contains(id) && Self.shrank(now, below: a.target) {
                 learned = true
                 continue
             }
+            let there = Self.near(now, a.target)
             let over = CGSize(width: now.width - a.target.width, height: now.height - a.target.height)
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
             let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
