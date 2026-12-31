@@ -15,6 +15,15 @@ public enum ScanApps {
         regular || (accessory && bundleID() == Catalog.steamHost)
     }
 
+    /// The Library belongs to an accessory process which can stay visible after hide().
+    public static func movesDirectly(_ bundle: String?) -> Bool { bundle == Catalog.steamHost }
+
+    /// The helper raises the window, then its menu process can take focus. Only count
+    /// that handoff if the requested window really is the front managed window.
+    public static func menuHandoff(frontBundle: String?, target: WindowID, top: @autoclosure () -> WindowID?) -> Bool {
+        frontBundle == "com.valvesoftware.steam" && top() == target
+    }
+
     /// Whether the cached list of regular apps must be read again before a refresh decides nothing changed.
     /// `outsiders` are the apps drawing an app-level window on screen now that the list leaves out; `before` are the
     /// ones the last refresh saw. A new one may be an app that just turned regular. One that stays (a menu bar app's
