@@ -299,7 +299,7 @@ if [ -z "$TEST" ] && [ "$IN_PLACE" = 0 ] && [ "${BANEYSPACES_NO_LAUNCH:-}" != 1 
     echo "install: the installed parts don't all report one commit (above); polycarp update brings the odd one up" >&2
     exit 1
   elif [ "$same" != 0 ]; then
-    echo "install: version check failed (exit $same). Run polycarp version --check to retry." >&2
+    printf 'install: version check failed (exit %s). Retry with %q version --check --wait 30\n' "$same" "$DEST/Contents/Resources/bin/polycarp" >&2
     exit "$same"
   fi
 fi

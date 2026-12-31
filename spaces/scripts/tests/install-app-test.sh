@@ -7,6 +7,8 @@
 # - Also reloads loaded Polycarp LaunchAgents on --in-place installs.
 # Runs on Linux and macOS with stubbed system tools; never touches real ~/Applications or launchd.
 set -uo pipefail
+# A parent installer may have exported a real destination. No fixture inherits it.
+unset BANEYSPACES_DEST_DIR BANEYSPACES_NO_LAUNCH BANEYSPACES_INSTALL_DIR
 cd "$(dirname "$0")/../.."
 status=0
 bad() { echo "install-app-test: $*" >&2; status=1; }
@@ -235,16 +237,17 @@ fi
 exit 0
 SH
   rc=0
-  result=$(env HOME="$check/home" BANEYSPACES_INSTALL_DIR="$check/home/Applications" \
+  result=$(env BANEYSPACES_DEST_DIR= BANEYSPACES_NO_LAUNCH=0 HOME="$check/home" BANEYSPACES_INSTALL_DIR="$check/home/Applications" \
     POLYCARP_LAUNCHCTL="$check/bin/launchctl" POLYCARP_LSREGISTER="$check/bin/lsregister" \
     CHECK_CODE="$code" TEST_DEST="$check/home/Applications/Polycarp.app" PATH="$check/bin:/usr/bin:/bin" \
     bash scripts/install-app.sh "$check/src/Polycarp.app" 2>&1) || rc=$?
   grep -q 'checking version --check --wait 30' <<<"$result" || bad "missing check: $result"
   case $code in
     0) [ "$rc" = 0 ] && ! grep -Eq 'no answer|one commit|check failed' <<<"$result" ;;
-    1) [ "$rc" = 1 ] && grep -q 'one commit' <<<"$result" ;;
-    75) [ "$rc" = 0 ] && grep -q 'no answer' <<<"$result" ;;
-    2) [ "$rc" = 2 ] && grep -q 'version check failed (exit 2)' <<<"$result" && ! grep -q 'one commit' <<<"$result" ;;
+    1) [ "$rc" = 1 ] && grep -q 'one commit' <<<"$result" && ! grep -Eq 'no answer|check failed' <<<"$result" ;;
+    75) [ "$rc" = 0 ] && grep -q 'no answer' <<<"$result" && ! grep -Eq 'one commit|check failed' <<<"$result" ;;
+    2) retry=$(printf '%q version --check --wait 30' "$check/home/Applications/Polycarp.app/Contents/Resources/bin/polycarp")
+       [ "$rc" = 2 ] && grep -Fq "version check failed (exit 2). Retry with $retry" <<<"$result" && ! grep -q 'one commit' <<<"$result" ;;
   esac || bad "check $code returned $rc: $result"
 done
 
