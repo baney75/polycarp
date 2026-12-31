@@ -1,4 +1,7 @@
 import Foundation
+#if BLOOD_LAUNCHER
+@_implementationOnly import BloodLauncher
+#endif
 
 /// The launcher's matcher. Every typed letter must appear in the name in order, and the score
 /// says how well, in the manner fzf describes its own: a letter at the start of a word, after a
@@ -245,38 +248,36 @@ public enum Match {
     /// One letter wrong, missing, extra or two swapped, against the start of some word of the
     /// name (optimal string alignment distance of at most 1 to a prefix of that word).
     static func typo(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Bool {
-        let m = q.count
-        let wide = m + 2
-        let chars = n.chars
-        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: wide * 3) { rows in
-            for start in n.starts {
-                let s = Int(start)
-                // One edit leaves one of the first two typed letters at the word's first or second letter.
-                let w0 = chars[s], w1 = s + 1 < chars.count ? chars[s + 1] : 0
-                guard q[0] == w0 || q[1] == w1 || q[1] == w0 || q[0] == w1 else { continue }
-                // The word's letters from `start`, up to one more than was typed.
-                let k = min(chars.count - s, m + 1)
-                guard k >= m - 1 else { continue }
-                // rows: two back, one back, this one; each m + 1 wide over the typed letters.
-                var r2 = 0, r1 = wide, r0 = wide * 2
-                for i in 0...m { rows[r1 + i] = Int32(i) }
-                var best = Int32.max
-                for j in 1...k {
-                    let c = chars[s + j - 1]
-                    rows[r0] = Int32(j)
-                    for i in 1...m {
-                        let cost: Int32 = q[i - 1] == c ? 0 : 1
-                        var d = min(rows[r1 + i] + 1, rows[r0 + i - 1] + 1, rows[r1 + i - 1] + cost)
-                        if i > 1, j > 1, q[i - 1] == chars[s + j - 2], q[i - 2] == c { d = min(d, rows[r2 + i - 2] + 1) }
-                        rows[r0 + i] = d
-                    }
-                    if j >= m - 1 { best = min(best, rows[r0 + m]) }
-                    (r2, r1, r0) = (r1, r0, r2)
-                }
-                if best <= 1 { return true }
+        guard q.count >= typoMinimum else { return false }
+        for start in n.starts {
+            let s = Int(start)
+            guard n.chars.count - s >= q.count - 1 else { break }
+            let a = n.chars[s], b = n.chars[s + 1]
+            guard q[0] == a || q[1] == b || q[1] == a || q[0] == b else { continue }
+            let suffix = UnsafeBufferPointer(rebasing: n.chars[s...])
+            #if BLOOD_LAUNCHER
+            let result = polycarp_typo(q.baseAddress, q.count, suffix.baseAddress, suffix.count)
+            if blood_last_trap_code() == 0 {
+                if result == 1 { return true }
+                continue
             }
-            return false
+            #endif
+            if oneEdit(q, suffix) { return true }
         }
+        return false
+    }
+
+    /// Intel and compiler-free builds use the same first-mismatch rule as blood/launcher.
+    private static func oneEdit(_ q: UnsafeBufferPointer<UInt32>, _ n: UnsafeBufferPointer<UInt32>) -> Bool {
+        func tail(_ from: Int, _ at: Int) -> Bool {
+            guard n.count - at >= q.count - from else { return false }
+            for k in from..<q.count where q[k] != n[at + (k - from)] { return false }
+            return true
+        }
+        var i = 0
+        while i < q.count && i < n.count && q[i] == n[i] { i += 1 }
+        return i == q.count || tail(i + 1, i) || tail(i + 1, i + 1) || tail(i, i + 1)
+            || (i + 1 < q.count && i + 1 < n.count && q[i] == n[i + 1] && q[i + 1] == n[i] && tail(i + 2, i + 2))
     }
 
     // MARK: Letters

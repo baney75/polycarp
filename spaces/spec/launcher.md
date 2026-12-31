@@ -1,8 +1,11 @@
 # Launcher rules
 
 What the launcher finds for what you type, and in what order. The macOS app's implementation is the
-`LauncherMatch` module (`Sources/LauncherMatch/LauncherMatch.swift`), which uses Foundation only and
-no Apple frameworks. Another platform either builds that module or ports it to these rules, then
+`LauncherMatch` module (`Sources/LauncherMatch/LauncherMatch.swift`), which prepares Unicode names with Foundation.
+Apple silicon releases link the Blood one-edit matcher in `blood/launcher`. From `spaces/`, run
+`scripts/build-launcher.sh && POLYCARP_BLOOD=1 swift test --filter LauncherMatchTests` on Apple silicon.
+The script verifies the compiler archive and builds into `.build/launcher`. Intel and plain
+`swift test` use the Swift implementation of the same rule and run the same parity tests. Another platform either builds that module or ports it to these rules, then
 passes the same ranking table (`Tests/LauncherMatchTests/RankingTableTests.swift`): every query
 there must put its listed entry first.
 
