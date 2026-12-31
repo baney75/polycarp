@@ -273,8 +273,33 @@ final class SurfacesTests: XCTestCase {
         XCTAssertEqual(d.surfaces.bar.height, 30)
         XCTAssertEqual(d.surfaces.bar.style, .glass)
         _ = try SurfacesOps.apply([("tiling.keys.float", .string("ctrl+opt+X")), ("tiling.keys.flip", .string("ctrl+opt+Y"))], file: file).get()
-        XCTAssertThrowsError(try SurfacesOps.set("tiling.keys.flip", .string("ctrl+opt+X"), file: file).get())
-        _ = try SurfacesOps.apply([("tiling.keys.float", .string("ctrl+opt+Y")), ("tiling.keys.flip", .string("ctrl+opt+X"))], file: file).get()
+        guard case .failure(let conflict) = SurfacesOps.set("tiling.keys.flip", .string("ctrl+opt+X"), file: file) else { return XCTFail() }
+        XCTAssertEqual(conflict.code, "invalid_value")
+        XCTAssertTrue(conflict.issues.contains { ["tiling.keys.flip", "tiling.keys.float"].contains($0.path) })
+        for (a, b) in [("ctrl+opt+Y", "ctrl+opt+X"), ("ctrl+opt+X", "ctrl+opt+Y")] {
+            _ = try SurfacesOps.apply([("tiling.keys.float", .string(a)), ("tiling.keys.flip", .string(b))], file: file).get()
+            XCTAssertEqual(try SurfacesOps.get("tiling.keys.float", file: file).get().at(["value"]), .string(a))
+            XCTAssertEqual(try SurfacesOps.get("tiling.keys.flip", file: file).get().at(["value"]), .string(b))
+        }
+    }
+
+    func testQueuedTilingChangeCannotLoseAnInterveningAgentEdit() throws {
+        _ = try SurfacesOps.set("tiling.on", .array([.string("1")]), file: file).get()
+        guard case .document(let d) = SurfacesFile.load(path: file) else { return XCTFail() }
+        let was = TilingOptions(d.surfaces.tiling, agentWorkspace: nil)
+        let next = was.toggled(2)
+        let changed = SurfaceValue.array([.string("1"), .string("3")])
+        _ = try SurfacesOps.apply([("tiling.on", changed)], file: file).get()
+        guard case .failure(let f) = SurfacesOps.applyTiling(from: was, to: next, file: file) else { return XCTFail() }
+        XCTAssertEqual(f.code, "busy")
+        XCTAssertEqual(try SurfacesOps.get("tiling.on", file: file).get().at(["value"]), changed)
+    }
+
+    func testInvalidBatchDoesNotCreateASettingsFolder() {
+        let parent = dir.appendingPathComponent("missing")
+        let path = parent.appendingPathComponent("surfaces.json").path
+        XCTAssertThrowsError(try SurfacesOps.apply([("bar.style", .string("glass")), ("bar.height", .number(99))], file: path).get())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parent.path))
     }
 
     func testBadBatchNeverLeavesAPartialEdit() throws {

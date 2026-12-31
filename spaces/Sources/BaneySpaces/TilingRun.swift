@@ -133,11 +133,7 @@ extension Tiling {
 
     /// The two lists in surfaces.json; what went wrong. Off the main thread.
     static func write(from was: TilingOptions, to next: TilingOptions) -> String? {
-        var changes: [(String, SurfaceValue)] = []
-        for (path, old, new) in [("tiling.on", was.on, next.on), ("tiling.off", was.off, next.off)] where old != new {
-            changes.append((path, .array(new.sorted().map { .string(String($0)) })))
-        }
-        return changes.isEmpty ? nil : SurfacesOps.apply(changes, file: SurfacesFile.path()).failure
+        SurfacesOps.applyTiling(from: was, to: next, file: SurfacesFile.path()).failure
     }
 
     private func cross(_ d: TileDirection, from n: Int, carrying id: WindowID?) -> String? {

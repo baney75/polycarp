@@ -150,6 +150,25 @@ final class PaperTests: XCTestCase {
         XCTAssertEqual(store.pictures(), [name])
     }
 
+    func testBusyPictureWriterLeavesTheOtherWritersCopyAlone() throws {
+        let data = try picture(width: 32, height: 20)
+        let path = try write(data, "shared.png")
+        _ = try PaperOps.set(path, on: [], file: file, cwd: "/").get()
+        guard case .picture(let name)? = try surfaces().paper else { return XCTFail() }
+        let kept = store.url(name)
+        let old = Date(timeIntervalSince1970: 123456)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: kept.path)
+        _ = try SurfacesOps.withWriter(file) {
+            if case .failure(let f) = PaperOps.set(path, on: [], file: file, cwd: "/") {
+                XCTAssertEqual(f.code, "busy")
+            } else { XCTFail("second writer should be busy") }
+            return .success(.null)
+        }.get()
+        XCTAssertEqual(try Data(contentsOf: kept), data)
+        XCTAssertEqual(try kept.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old)
+        XCTAssertEqual(try surfaces().paper, .picture(name))
+    }
+
     func testAllClearsEachPlacesOwnAndFewerSetOnlyThose() throws {
         _ = try PaperOps.set("#112233", on: [.newtab], file: file, cwd: "/").get()
         XCTAssertEqual(tree()?.at(["newtab", "paper"]), .string("#112233"))

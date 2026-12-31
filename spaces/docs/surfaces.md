@@ -32,8 +32,9 @@ Each argument names one field. Use JSON for arrays, numbers, booleans and quoted
 strings. Plain text works too. A field may appear once. Changes are checked
 together and written in one replacement. A refusal leaves the file alone.
 A `busy` reply means another writer has the file. Retry after it finishes.
-For rollback, note the previous values with `surfaces get`. Apply those values
-again and use `surfaces reset <path>` for fields that were unset.
+Before editing, run `surfaces get <path> --json` for each field. Save both
+`data.set` and `data.value`. To undo, reapply values with `set: true` and
+use `surfaces reset <path>` for fields with `set: false`.
 
 ## Commands
 

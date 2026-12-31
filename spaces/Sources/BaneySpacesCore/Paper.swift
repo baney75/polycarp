@@ -232,6 +232,10 @@ public struct PaperStore {
     /// Checks `data` is a picture that decodes (PNG, JPEG, HEIC or WebP, at most `maxBytes`), and keeps it as
     /// `paper-<hash>.<ext>`. The same picture twice is the same file, made newest again. Returns its name.
     public func add(_ data: Data, now: Date = Date()) -> Result<String, PaperFailure> {
+        Self.checkedName(data).flatMap { save(data, name: $0, now: now) }
+    }
+
+    fileprivate static func checkedName(_ data: Data) -> Result<String, PaperFailure> {
         guard data.count <= Self.maxBytes else {
             return .failure(PaperFailure("too_large", "the picture is \(data.count / (1024 * 1024)) MB; a paper may be at most 25 MB"))
         }
@@ -248,7 +252,10 @@ public struct PaperStore {
             return .failure(PaperFailure("not_a_picture", "the picture doesn't decode; it may be cut short or damaged"))
         }
         let hash = SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let name = "paper-\(hash).\(ext)"
+        return .success("paper-\(hash).\(ext)")
+    }
+
+    fileprivate func save(_ data: Data, name: String, now: Date) -> Result<String, PaperFailure> {
         let target = url(name)
         let fm = FileManager.default
         do {
@@ -554,36 +561,46 @@ public enum PaperOps {
         let store = PaperStore.beside(surfacesFile: file)
         let input: PaperInput
         switch PaperInput.parse(what, cwd: cwd) { case .failure(let f): return .failure(f); case .success(let i): input = i }
-        let value: Paper
-        // A picture new to Papers/ is taken back out if the write fails, so a refused set leaves nothing behind.
-        var added: String?
+        var picture: (String, Data)?
+        func prepare(_ load: () -> Swift.Result<Data, PaperFailure>) -> Swift.Result<Paper, PaperFailure> {
+            if let f = precheck(file) { return .failure(f) }
+            return load().flatMap { data in
+                PaperStore.checkedName(data).map { name in
+                    picture = (name, data)
+                    return .picture(name)
+                }
+            }
+        }
+        let prepared: Swift.Result<Paper, PaperFailure>
         switch input {
-        case .color(let c): value = .color(c)
-        case .scene(let s): value = .scene(s)
-        case .file(let path):
-            switch keep(file: file, store: store, { read(path) }) {
-            case .failure(let f): return .failure(f)
-            case .success(let k): value = .picture(k.name); added = k.new ? k.name : nil
-            }
-        case .url(let u):
-            switch keep(file: file, store: store, { fetch(u) }) {
-            case .failure(let f): return .failure(f)
-            case .success(let k): value = .picture(k.name); added = k.new ? k.name : nil
-            }
+        case .color(let c): prepared = .success(.color(c))
+        case .scene(let s): prepared = .success(.scene(s))
+        case .file(let path): prepared = prepare { read(path) }
+        case .url(let url): prepared = prepare { fetch(url) }
         }
-        let places = places.isEmpty ? Set(PaperPlace.allCases) : places
-        let result = write(file: file, store: store) { tree in
-            var t = tree
-            if places.count == PaperPlace.allCases.count {
-                t = t.setting(["paper"], to: .string(value.id))
-                for p in PaperPlace.allCases { t = t.removing([p.rawValue, "paper"]) }
-            } else {
-                for p in places { t = t.setting([p.rawValue, "paper"], to: .string(value.id)) }
+        let value: Paper
+        switch prepared { case .failure(let f): return .failure(f); case .success(let v): value = v }
+        return SurfacesOps.withWriter(file) {
+            var added: String?
+            if let (name, data) = picture {
+                let exists = FileManager.default.fileExists(atPath: store.url(name).path)
+                if case .failure(let f) = store.save(data, name: name, now: Date()) { return .failure(f) }
+                if !exists { added = name }
             }
-            return t
+            let places = places.isEmpty ? Set(PaperPlace.allCases) : places
+            let result = writeLocked(file: file, store: store) { tree in
+                var t = tree
+                if places.count == PaperPlace.allCases.count {
+                    t = t.setting(["paper"], to: .string(value.id))
+                    for p in PaperPlace.allCases { t = t.removing([p.rawValue, "paper"]) }
+                } else {
+                    for p in places { t = t.setting([p.rawValue, "paper"], to: .string(value.id)) }
+                }
+                return t
+            }
+            if case .failure = result, let added { try? FileManager.default.removeItem(at: store.url(added)) }
+            return result
         }
-        if case .failure = result, let added { try? FileManager.default.removeItem(at: store.url(added)) }
-        return result
     }
 
     /// `paper reset [--on ...]`: those places back to what they showed before paper. A shared `paper` stays on the
@@ -667,17 +684,6 @@ public enum PaperOps {
         let data = read ?? Data()
         guard data.count <= PaperStore.maxBytes else { return .failure(tooLarge) }
         return .success(data)
-    }
-
-    /// Checks the file can take a paper, then gets the picture and keeps it in Papers/: its name, and whether it is new
-    /// there. Nothing is fetched or copied for a file that would refuse it.
-    private static func keep(file: String, store: PaperStore,
-                             _ get: () -> Swift.Result<Data, PaperFailure>) -> Swift.Result<(name: String, new: Bool), PaperFailure> {
-        if let f = precheck(file) { return .failure(f) }
-        let data: Data
-        switch get() { case .failure(let f): return .failure(f); case .success(let d): data = d }
-        let before = Set(store.pictures())
-        return store.add(data).map { ($0, !before.contains($0)) }
     }
 
     /// Why the file can't take a paper as it stands (it can't be read, or it has errors of its own), or nil.

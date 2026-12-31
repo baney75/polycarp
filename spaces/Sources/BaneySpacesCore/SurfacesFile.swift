@@ -235,7 +235,17 @@ public enum SurfacesOps {
         update(edits, file: file, batch: true, preview: preview)
     }
 
-    private static func update(_ edits: [(String, SurfaceValue)], file: String, batch: Bool, preview: Bool) -> Result {
+    public static func applyTiling(from was: TilingOptions, to next: TilingOptions, file: String) -> Result {
+        var changes: [(String, SurfaceValue)] = []
+        for (path, old, new) in [("tiling.on", was.on, next.on), ("tiling.off", was.off, next.off)] where old != new {
+            changes.append((path, .array(new.sorted().map { .string(String($0)) })))
+        }
+        if changes.isEmpty { return .success(.null) }
+        return update(changes, file: file, batch: true, preview: false, expected: was)
+    }
+
+    private static func update(_ edits: [(String, SurfaceValue)], file: String, batch: Bool, preview: Bool,
+                               expected: TilingOptions? = nil) -> Result {
         guard let (path, value) = edits.first else { return .failure(.usage("apply needs at least one field")) }
         var patch = SurfaceValue.object([:])
         var fields: [String: SurfaceValue] = [:]
@@ -260,9 +270,16 @@ public enum SurfacesOps {
             return .failure(SurfacesFailure("invalid_value", why, issues: retired))
         }
 
-        func edit() -> Result {
+        func edit(preview: Bool) -> Result {
             var tree: SurfaceValue
             switch editable(file) { case .failure(let f): return .failure(f); case .success(let t): tree = t }
+            if let expected {
+                guard case .success(let checked) = Surfaces.check(tree),
+                      checked.surfaces.tiling.on == expected.on, checked.surfaces.tiling.off == expected.off,
+                      checked.surfaces.tiling.enabled == expected.everywhere else {
+                    return .failure(SurfacesFailure("busy", "tiling settings changed while saving", suggestion: "Refresh and retry."))
+                }
+            }
             for (name, v) in edits { tree = tree.setting(name.split(separator: ".").map(String.init), to: v) }
             if tree.at(["version"]) == nil { tree = tree.setting(["version"], to: .number(Double(Surfaces.version))) }
             switch Surfaces.check(tree) {
@@ -285,7 +302,10 @@ public enum SurfacesOps {
                 return .success(.object(data))
             }
         }
-        return preview ? edit() : withWriter(file, edit: edit)
+        if preview { return edit(preview: true) }
+        if batch, !FileManager.default.fileExists(atPath: URL(fileURLWithPath: file).deletingLastPathComponent().path),
+           case .failure(let f) = edit(preview: true) { return .failure(f) }
+        return withWriter(file) { edit(preview: false) }
     }
 
     /// `reset [path]`: the path back to its default (it leaves the file), or the whole file when no path is given.
