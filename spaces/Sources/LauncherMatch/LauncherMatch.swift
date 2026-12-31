@@ -267,7 +267,7 @@ public enum Match {
         return false
     }
 
-    /// Intel and compiler-free builds use the same first-mismatch rule as blood/launcher.
+    /// Intel and compiler-free builds use the same first-mismatch rule as launcher-blood/launcher.
     private static func oneEdit(_ q: UnsafeBufferPointer<UInt32>, _ n: UnsafeBufferPointer<UInt32>) -> Bool {
         func tail(_ from: Int, _ at: Int) -> Bool {
             guard n.count - at >= q.count - from else { return false }

@@ -19,7 +19,7 @@ let terminal: Bool = {
 }()
 
 // The signed release is arm64. Blood does not emit an Intel Mac static library.
-let blood = ProcessInfo.processInfo.environment["POLYCARP_BLOOD"] == "1"
+let launcherBlood = ProcessInfo.processInfo.environment["POLYCARP_LAUNCHER_BLOOD"] == "1"
 let matcher = "\(root)/.build/launcher"
 
 let package = Package(
@@ -35,8 +35,8 @@ let package = Package(
         // debug builds too, so `swift test` times the matcher as it ships (LatencyTests).
         .target(name: "LauncherMatch",
                 swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
-                    + (blood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
-                linkerSettings: blood ? [.unsafeFlags(["\(matcher)/liblauncher.a"])] : []),
+                    + (launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
+                linkerSettings: launcherBlood ? [.unsafeFlags(["\(matcher)/liblauncher.a"])] : []),
         // The launcher's people matcher (docs/contacts.md): no Foundation, optimized in debug builds too, so
         // `swift test` times it as it ships (ContactsSpeedTests).
         .target(name: "ContactsMatch", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
