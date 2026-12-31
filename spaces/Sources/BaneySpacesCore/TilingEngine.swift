@@ -160,6 +160,8 @@ public struct TilingEngine: Equatable, Sendable {
         var tries: Int
         /// Its app moved it when asked, so it isn't busy.
         var answered: Bool
+        /// Settling saw the exact frame before a smaller grid response or a rollback.
+        var accepted = false
         /// It is on its way back to its frame from before tiling.
         var back: Bool
         /// Written, and its settle hasn't said where it landed (spec/tiling-speed.md R-TS5).
@@ -315,6 +317,7 @@ public struct TilingEngine: Equatable, Sendable {
             if let targets, let a = asked[id], let t = targets[id], !Self.near(a.target, t) { continue }
             guard var a = asked[id] else { continue }
             if a.returned { asked[id] = nil; learned = true; continue }
+            a.accepted = reached.contains(id)
             let held = a.heldBack
             (a.flying, a.heldBack) = (false, false)
             asked[id] = a
@@ -396,12 +399,19 @@ public struct TilingEngine: Equatable, Sendable {
         target.width - frame.width > grid || target.height - frame.height > grid
     }
 
+    private static func roundedDown(_ frame: CGRect, _ target: CGRect) -> Bool {
+        abs(frame.minX - target.minX) <= close && abs(frame.minY - target.minY) <= close
+            && frame.width <= target.width + close && frame.height <= target.height + close
+            && !shrank(frame, below: target)
+    }
+
     /// Read only successful, current tiles. The callback can request a new plan, never replay a saved frame.
     public func confirming(_ ids: Set<WindowID>) -> [WindowID: CGRect] {
         var result: [WindowID: CGRect] = [:]
         for id in ids {
             guard let a = asked[id], !a.flying, !a.back, a.tries < Self.mostTries, let f = a.landed,
-                  Self.near(f, a.target), let w = seen[id], !w.away, inSight.contains(w.workspace), options.tiles(w.workspace),
+                  Self.near(f, a.target) || a.accepted && Self.roundedDown(f, a.target),
+                  let w = seen[id], !w.away, inSight.contains(w.workspace), options.tiles(w.workspace),
                   stowed[id] == nil else { continue }
             result[id] = a.target
         }
@@ -648,9 +658,7 @@ public struct TilingEngine: Equatable, Sendable {
         if let a, let landed = a.landed, Self.near(w.frame, landed) { return nil }
         // Another window's rollback can wake the whole workspace. Leave a late cell-grid rounding alone.
         if let a, !back, let landed = a.landed, Self.near(landed, target),
-           abs(w.frame.minX - target.minX) <= Self.close, abs(w.frame.minY - target.minY) <= Self.close,
-           w.frame.width <= target.width + Self.close, w.frame.height <= target.height + Self.close,
-           !Self.shrank(w.frame, below: target) { return nil }
+           Self.roundedDown(w.frame, target) { return nil }
         // On its way there already: asking again would only use up a try.
         if a?.flying == true {
             asked[w.id]?.heldBack = true
@@ -674,6 +682,14 @@ public struct TilingEngine: Equatable, Sendable {
     private mutating func noteBounce(_ w: TilingWindow) {
         guard var a = asked[w.id], !a.flying, !a.back, let landed = a.landed, Self.near(landed, a.target),
               abs(w.frame.minX - landed.minX) <= Self.grid, abs(w.frame.minY - landed.minY) <= Self.grid else { return }
+        // An exact landing followed by a loss can look like both a movie and a larger floor on the other axis.
+        // Keep the original target and attempt count. A real minimum still participates in the next layout.
+        if a.accepted && Self.shrank(w.frame, below: a.target) {
+            if w.frame.width > a.target.width + Self.grid || w.frame.height > a.target.height + Self.grid {
+                _ = learn(w.id, now: w.frame, target: a.target)
+            }
+            return
+        }
         if fitMovie(w.id, a, w.frame) { return }
         guard w.frame.width > a.target.width + Self.close || w.frame.height > a.target.height + Self.close else { return }
         learn(w.id, now: w.frame, target: a.target)

@@ -174,6 +174,11 @@ final class TilingRecoveryTests: XCTestCase {
         XCTAssertTrue(watch.contains(".leftMouseUp") && watch.contains("waitingForRelease == true { self?.lookSoon(0) }"))
         XCTAssertTrue(code.contains("if let delay = recovery.next(after: now) { lookSoon(delay) }"))
         XCTAssertTrue(code.contains("self.confirm(ids, pass, serial)"))
+        let confirmation = try XCTUnwrap(SourceText.block(after: "private func confirm(", in: code))
+        XCTAssertTrue(confirmation.contains("for delay in TilingWrites.checks"))
+        XCTAssertTrue(confirmation.contains("asyncAfter(deadline: .now() + delay)"))
+        let retry = try XCTUnwrap(SourceText.block(after: "if self.writes.needsLook(", in: confirmation))
+        XCTAssertTrue(retry.contains("self.look()"))
         XCTAssertTrue(code.contains("reached: state.reached"))
         XCTAssertTrue(code.contains("if look || !complete { self.look() }"))
     }
@@ -299,6 +304,49 @@ final class TilingRecoveryTests: XCTestCase {
                 if !retry { break }
             }
             XCTAssertEqual(f.writes, loss > 24 ? 3 : 1)
+        }
+    }
+
+    func testSmallLossDuringSettleDoesNotHideALaterLargeRollback() throws {
+        var f = FakeWindows(), writes = TilingWrites(), state = TilingWrites.Settle()
+        f.open(1); f.open(2)
+        let moves = f.engine.plan(f.shot)
+        let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) })
+        let from = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) })
+        let serial = writes.wrote([1, 2])
+        var now = targets
+        now[2] = from[2]
+        XCTAssertFalse(state.ready(now, complete: true, from: from, targets: targets))
+        now[2] = targets[2]
+        now[1]!.size.width -= 12
+        for _ in 0..<5 { _ = state.ready(now, complete: true, from: from, targets: targets) }
+        XCTAssertFalse(f.engine.landed(now, reached: state.reached))
+        let check = f.engine.confirming([1, 2])
+        XCTAssertEqual(check[1], targets[1])
+        writes.done([1, 2], serial, confirming: Set(check.keys))
+        XCTAssertFalse(writes.needsLook([1, 2], serial, final: false, allowed: true, targets: check) { _ in now })
+        now[1]!.size.width -= 150
+        XCTAssertTrue(writes.needsLook([1, 2], serial, final: true, allowed: true, targets: check) { _ in now })
+        for (id, frame) in now { f.wins[id]!.w.frame = frame }
+        f.look()
+        XCTAssertEqual(f.log.map { $0.0.id }, [1])
+        XCTAssertEqual(f.wins[1]!.w.frame, targets[1])
+    }
+
+    func testConfirmedShrinkRecoversEvenWhenItLooksLikeAspectFitOrMixedRounding() throws {
+        let target = CGRect(x: 8, y: 8, width: 800, height: 700)
+        for size in [CGSize(width: 800, height: 600), CGSize(width: 802, height: 550), CGSize(width: 650, height: 702)] {
+            var f = FakeWindows(area: target.insetBy(dx: -8, dy: -8))
+            f.open(1, frame: CGRect(x: 30, y: 40, width: 400, height: 300))
+            let first = try XCTUnwrap(f.engine.plan(f.shot).first)
+            XCTAssertEqual(first.to, target)
+            XCTAssertFalse(f.engine.landed([1: target], reached: [1]))
+            f.wins[1]!.w.frame = CGRect(origin: target.origin, size: size)
+            f.look()
+            XCTAssertEqual(f.log.count, 1)
+            XCTAssertEqual(f.wins[1]!.w.frame, target)
+            XCTAssertEqual(f.engine.asked[1]?.tries, 2)
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
         }
     }
 
