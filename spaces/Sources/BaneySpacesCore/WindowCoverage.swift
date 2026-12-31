@@ -4,16 +4,17 @@ import CoreGraphics
 /// One switch phase, one front-to-back sample. Never carry a sample past a hide, move or unhide.
 public final class WindowCoverage {
     public struct Row {
-        let id: WindowID
+        let id: WindowID?
         let pid: Int32
         let frame: CGRect
         let opaque: Bool
 
         public init?(id: WindowID?, pid: Int32?, frame: CGRect?, layer: Int?, alpha: Double?) {
-            guard let id, id != 0, let pid, pid > 0, layer == 0, let frame,
+            guard let pid, pid > 0, layer == 0, let frame,
                   !frame.isNull, !frame.isInfinite, frame.size.width > 0, frame.size.height > 0,
                   frame.maxX.isFinite, frame.maxY.isFinite else { return nil }
-            self.id = id
+            // A missing number cannot prove coverage, but the visible app would still blink if hidden.
+            self.id = id == 0 ? nil : id
             self.pid = pid
             self.frame = frame
             opaque = alpha == 1
@@ -39,7 +40,7 @@ public final class WindowCoverage {
         guard !usable.isEmpty, !path.isNull, !path.isEmpty, !path.isInfinite,
               let index = rows.firstIndex(where: { $0.id == id }) else { return false }
         let walls = rows[..<index].compactMap { row -> CGRect? in
-            guard row.opaque, !moving.contains(row.id), !leaving.contains(row.pid), row.frame.intersects(path) else { return nil }
+            guard let number = row.id, row.opaque, !moving.contains(number), !leaving.contains(row.pid), row.frame.intersects(path) else { return nil }
             return row.frame
         }
         return usable.allSatisfy { display in

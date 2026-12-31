@@ -26,6 +26,29 @@ final class WindowCoverageTests: XCTestCase {
         XCTAssertEqual(reads, 2)
     }
 
+    func testVisibleSiblingWithoutANumberPreventsHidingButCannotCover() {
+        for number: WindowID? in [nil, 0] {
+            let rows = [row(number, pid: 51), row(8, pid: 51, bounds: CGRect(x: 2000, y: 0, width: 500, height: 500))]
+                .compactMap { $0 }
+            let snapshot = WindowCoverage(screens: [area], usable: [area]) { rows }
+            XCTAssertTrue(snapshot.inSight.contains(51))
+            XCTAssertFalse(snapshot.covers(8, ignoring: [8], apps: [], path: area))
+            XCTAssertFalse(snapshot.covers(0, ignoring: [], apps: [], path: area))
+        }
+    }
+
+    func testBothMoveBatchesShareTheSampleOutsideTheFilter() throws {
+        let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
+        for name in ["park", "bringHome"] {
+            let body = try XCTUnwrap(SourceText.block(after: "private func " + name + "(", in: code))
+            XCTAssertEqual(body.components(separatedBy: "Windows.coverage(").count, 2)
+            let sample = try XCTUnwrap(body.range(of: "lazy var coverage = Windows.coverage("))
+            let filter = try XCTUnwrap(body.range(of: "let exposed = "))
+            XCTAssertLessThan(sample.lowerBound, filter.lowerBound)
+            XCTAssertTrue(body[filter.upperBound...].contains("coverage.covers("))
+        }
+    }
+
     func testMissingTargetOrIneligibleCoverLeavesPathExposed() {
         let target = row(9, pid: 31)
         func covered(_ rows: [Row?], moving: Set<WindowID> = [], leaving: Set<Int32> = []) -> Bool {
@@ -52,7 +75,9 @@ final class WindowCoverageTests: XCTestCase {
                 let shifted = right.offsetBy(dx: gap, dy: 0)
                 let rows = [row(1, bounds: left), row(2, bounds: shifted), row(3)].compactMap { $0 }
                 let batch = WindowCoverage(screens: [area], usable: [area]) { rows }
-                XCTAssertEqual(batch.covers(3, ignoring: [3], apps: [], path: area), Geometry.covers([left, shifted], area: area))
+                let covered = batch.covers(3, ignoring: [3], apps: [], path: area)
+                XCTAssertEqual(covered, gap == 0)
+                XCTAssertEqual(covered, Geometry.covers([left, shifted], area: area))
             }
         }
     }
@@ -76,6 +101,11 @@ final class WindowCoverageTests: XCTestCase {
         HiddenMove.finish(3, current: 3, active: false, move: { XCTFail() }, then: { XCTFail() })
         let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let wait = try XCTUnwrap(SourceText.block(after: "private func whileHidden(", in: code))
+        let record = try XCTUnwrap(wait.range(of: "saved.hiddenApps.formUnion(hid)"))
+        let hide = try XCTUnwrap(wait.range(of: "apps.forEach { $0.hide() }"))
+        let finish = try XCTUnwrap(wait.range(of: "HiddenMove.finish("))
+        XCTAssertLessThan(record.lowerBound, hide.lowerBound)
+        XCTAssertLessThan(hide.lowerBound, finish.lowerBound)
         XCTAssertTrue(wait.contains("HiddenMove.finish(gen, current: generation, active: active, move: move)"))
         let restore = try XCTUnwrap(SourceText.block(after: "func restoreAll()", in: code))
         XCTAssertTrue(restore.contains("generation += 1") && restore.contains("for pid in saved.hiddenApps"))
