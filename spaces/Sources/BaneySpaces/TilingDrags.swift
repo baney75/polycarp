@@ -10,6 +10,7 @@ extension Tiling {
     /// A window's button went down. Any drag before it is over.
     func pressed(_ id: WindowID?, frame: CGRect?) {
         endDrag()
+        if let id { cancelConfirmation(id) }
         guard let id, let frame, spaces.shownWorkspaces.contains(where: engine.options.tiles), engine.tile(of: id) != nil else { return }
         drag = TilingDrag(window: id, press: frame)
     }

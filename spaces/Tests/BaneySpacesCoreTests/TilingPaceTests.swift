@@ -119,7 +119,7 @@ final class TilingPaceTests: XCTestCase {
         let settle = try XCTUnwrap(code.range(of: "private func settle(")).lowerBound
         let after = try XCTUnwrap(code.range(of: "private func ready()", range: settle..<code.endIndex)).lowerBound
         let body = String(code[settle..<after])
-        let graded = try XCTUnwrap(body.range(of: "self.engine.landed(now, targets: targets)"))
+        let graded = try XCTUnwrap(body.range(of: "self.engine.landed(now, targets: targets, reached: state.reached)"))
         let grounded = try XCTUnwrap(body.range(of: "self.engine.grounded(ids.subtracting(now.keys))"))
         XCTAssertLessThan(graded.lowerBound, grounded.lowerBound)
         let write = try XCTUnwrap(code.range(of: "private func write(")).lowerBound
