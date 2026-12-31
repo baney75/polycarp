@@ -1,4 +1,7 @@
 import CoreGraphics
+#if BLOOD_LAUNCHER
+@_implementationOnly import BloodLauncher
+#endif
 
 /// Screen math in Accessibility coordinates: the origin is the top-left corner of the primary
 /// display and y grows downward.
@@ -82,22 +85,63 @@ public enum Geometry {
         return CGRect(x: x, y: y, width: w, height: h).integral
     }
 
-    /// Whether `rects` together leave no part of `area` showing. Exact: the rects' edges cut
-    /// the area into cells, and the middle of every cell must be inside some rect, so even a
-    /// one-point gap between two windows counts as showing.
+    /// No rounding. Even a gap too narrow to have a representable midpoint is visible.
     public static func covers(_ rects: [CGRect], area: CGRect) -> Bool {
+        coverage(rects, area: area, native: bloodCoverage)
+    }
+
+    static func coverage(_ rects: [CGRect], area: CGRect, native: ([Double]) -> Bool?) -> Bool {
         guard !area.isNull, !area.isEmpty else { return true }
-        let clipped = rects.map { $0.intersection(area) }.filter { !$0.isNull && !$0.isEmpty }
-        func cuts(_ edges: [CGFloat], _ lo: CGFloat, _ hi: CGFloat) -> [CGFloat] {
-            Array(Set(edges.filter { $0 > lo && $0 < hi } + [lo, hi])).sorted()
+        func valid(_ r: CGRect) -> Bool {
+            !r.isInfinite && r.minX.isFinite && r.minY.isFinite && r.maxX.isFinite && r.maxY.isFinite
+                && r.size.width > 0 && r.size.height > 0 && r.minX < r.maxX && r.minY < r.maxY
         }
-        let xs = cuts(clipped.flatMap { [$0.minX, $0.maxX] }, area.minX, area.maxX)
-        let ys = cuts(clipped.flatMap { [$0.minY, $0.maxY] }, area.minY, area.maxY)
-        for (y0, y1) in zip(ys, ys.dropFirst()) {
-            for (x0, x1) in zip(xs, xs.dropFirst()) {
-                let mid = CGPoint(x: (x0 + x1) / 2, y: (y0 + y1) / 2)
-                if !clipped.contains(where: { $0.contains(mid) }) { return false }
+        guard valid(area) else { return false }
+        var walls = rects.filter { valid($0) && $0.maxX > area.minX && $0.minX < area.maxX
+            && $0.maxY > area.minY && $0.minY < area.maxY }
+        guard !walls.isEmpty else { return false }
+        walls.sort { $0.minY < $1.minY }
+        var edges: [Double] = []
+        edges.reserveCapacity(4 + 4 * walls.count)
+        func append(_ r: CGRect) {
+            edges.append(r.minX)
+            edges.append(r.minY)
+            edges.append(r.maxX)
+            edges.append(r.maxY)
+        }
+        append(area)
+        for wall in walls { append(wall) }
+        return native(edges) ?? swiftCoverage(edges)
+    }
+
+    static func bloodCoverage(_ edges: [Double]) -> Bool? {
+        #if BLOOD_LAUNCHER
+        return edges.withUnsafeBufferPointer {
+            let code = polycarp_covers($0.baseAddress, $0.count)
+            guard blood_last_trap_code() == 0, code == 0 || code == 1 else { return nil }
+            return code == 1
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// At x, a wall ending exactly here has expired. Each successful vertical chain
+    /// retires at least one wall or reaches the far edge, so at most n scans suffice.
+    static func swiftCoverage(_ r: [Double]) -> Bool {
+        var x = r[0]
+        while x < r[2] {
+            var end = r[2], y = r[1]
+            for i in stride(from: 4, to: r.count, by: 4) {
+                if r[i + 1] > y { return false }
+                if r[i] <= x, x < r[i + 2], y < r[i + 3] {
+                    y = r[i + 3]
+                    end = min(end, r[i + 2])
+                    if y >= r[3] { break }
+                }
             }
+            guard y >= r[3], end > x else { return false }
+            x = end
         }
         return true
     }

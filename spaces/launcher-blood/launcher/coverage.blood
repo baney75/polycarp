@@ -1,0 +1,26 @@
+namespace launcher
+
+/// A target followed by walls sorted by top, all as left, top, right, bottom.
+/// The selected vertical chain covers a strip up to its first ending wall.
+@export("polycarp_covers")
+pub fn covers(r: [f64]) -> i32 {
+    if r.len() < 4 || r.len() % 4 != 0 { return -1 }
+    let x = r[0]
+    while x < r[2] {
+        let end = r[2]
+        let y = r[1]
+        let i: u64 = 4
+        while i < r.len() {
+            if r[i + 1] > y { return 0 }
+            if r[i] <= x && x < r[i + 2] && y < r[i + 3] {
+                y = r[i + 3]
+                if r[i + 2] < end { end = r[i + 2] }
+                if y >= r[3] { break }
+            }
+            i += 4
+        }
+        if y < r[3] || end <= x { return 0 }
+        x = end
+    }
+    1
+}
