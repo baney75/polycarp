@@ -267,6 +267,73 @@ final class TilingRefusalTests: XCTestCase {
         XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
     }
 
+    // A new width gets its own chances. It cannot buy a fourth attempt at the same height.
+    func testReflowKeepsTheHeightBudgetThroughEveryDeliveryPath() {
+        enum Case: CaseIterable { case bothShort, rollback, interrupted, staged, bounce, unavailable, focus, transientSuccess }
+        for mode in Case.allCases {
+            var f = FakeWindows()
+            f.open(1, frame: CGRect(x: 90, y: 90, width: 300, height: 300))
+            f.open(2, frame: CGRect(x: 100, y: 100, width: 1300, height: 1034))
+            var requests = [CGSize]()
+            for step in 0..<9 {
+                if step == 2 {
+                    if mode == .bounce { f.wins[2]!.w.frame.size.width = 1300 }
+                    if mode == .focus { f.focused = 2 }
+                    if mode == .transientSuccess { f.wins[1]!.w.frame.size.height = 1034 }
+                    if mode == .unavailable {
+                        var gap = f.shot
+                        gap.shown[1]!.area = .zero
+                        XCTAssertTrue(f.engine.plan(gap).isEmpty)
+                    }
+                }
+                let moves = f.engine.plan(f.shot)
+                if moves.isEmpty { break }
+                var result = [WindowID: CGRect]()
+                for m in moves {
+                    var frame = m.to
+                    if m.id == 1 {
+                        requests.append(m.to.size)
+                        frame.size.height = 300
+                        if mode == .bothShort { frame.size.width = 300 }
+                    } else if mode != .bounce || step >= 2 {
+                        frame.size.width = 1300
+                    }
+                    result[m.id] = frame
+                    f.wins[m.id]!.w.frame = frame
+                }
+                f.engine.flying(Set(result.keys), incomplete: step == 2 && mode == .interrupted ? [1] : [],
+                                staged: step == 2 && mode == .staged ? [1] : [])
+                _ = f.engine.landed(result, reached: step == 2 && (mode == .rollback || mode == .transientSuccess) ? [1] : [])
+            }
+            XCTAssertEqual(f.engine.minimums[2]?.width, 1300, "\(mode)")
+            XCTAssertEqual(requests.prefix(2).map(\.width), [852, 852], "\(mode)")
+            XCTAssertEqual(requests.filter { $0.height == 1034 }.count, 3, "\(mode): \(requests)")
+            XCTAssertEqual(requests.filter { $0.width == 404 }.count, mode == .bothShort ? 3 : 1, "\(mode)")
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty, "\(mode)")
+        }
+    }
+
+    func testDelayedGrowthAfterPositionOnlyMoveIsNotAMinimum() throws {
+        for id in [WindowID(1), 2] {
+            var f = FakeWindows()
+            f.open(1); f.open(2)
+            f.wins[id]!.w.frame = CGRect(x: 100, y: 100, width: 1300, height: 900)
+            f.wins[id]!.slow = 99
+            f.look()
+            let tile = try XCTUnwrap(f.engine.frames(1)[id])
+            XCTAssertEqual(tile.size, CGSize(width: 1300, height: 1034))
+            XCTAssertEqual(f.wins[id]!.w.frame.height, 900)
+            f.wins[id]!.w.frame = tile
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+            XCTAssertEqual(f.engine.minimums[id], CGSize(width: 1300, height: 0))
+            f.wins[id]!.slow = 0
+            f.shown[1]!.area.size.height = 800
+            f.look()
+            XCTAssertEqual(f.wins[id]!.w.frame.height, 784)
+            XCTAssertEqual(f.rest(), 0)
+        }
+    }
+
     func testASizeThatComesLateIsNoMinimum() {
         var f = FakeWindows()
         f.open(1, frame: CGRect(x: 100, y: 100, width: 1300, height: 900)); f.open(2)
