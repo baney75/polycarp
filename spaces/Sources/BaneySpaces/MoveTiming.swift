@@ -49,7 +49,8 @@ enum MoveTiming {
             _ = Windows.onScreenIDs()
             let states = WindowMoves.states(of: windows)
             _ = WindowMoves.bounds(of: ids)
-            for w in windows { _ = Windows.isCovered(w.id, ignoring: ids, apps: [], path: home[w.id] ?? .zero) }
+            let going = Windows.coverage(screens: screens)
+            for w in windows { _ = going.covers(w.id, ignoring: ids, apps: [], path: home[w.id] ?? .zero) }
             WindowMoves.move(windows.filter { states[$0.id]?.frame != nil }, to: spot)
             let moved = now() - at
             wait(.parked(at: spot))
@@ -60,8 +61,9 @@ enum MoveTiming {
             at = now()
             let targets = WindowMoves.targets(windows.map { ($0, home[$0.id] ?? .zero) }, screens: screens)
             _ = WindowMoves.bounds(of: ids)
-            _ = Windows.pidsInSight(screens: screens)
-            for w in windows { _ = Windows.isCovered(w.id, ignoring: ids, apps: [], path: home[w.id] ?? .zero) }
+            let coming = Windows.coverage(screens: screens)
+            _ = coming.inSight
+            for w in windows { _ = coming.covers(w.id, ignoring: ids, apps: [], path: home[w.id] ?? .zero) }
             WindowMoves.place(targets)
             let placed = now() - at
             wait(.home(Dictionary(uniqueKeysWithValues: targets.map { ($0.window.id, $0.to.origin) })))

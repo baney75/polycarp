@@ -243,7 +243,6 @@ final class Spaces {
         parking = false
         queued.removeAll()
         followPending = false
-        generation += 1
         scans.reset()
         scanning = nil
         watcher.removeAll()
@@ -1895,6 +1894,8 @@ final class Spaces {
     /// Puts every hidden window back on screen. Runs on quit, so BaneySpaces never strands a
     /// window. A window it can't reach right now keeps its saved frame for the next launch.
     func restoreAll() {
+        generation += 1
+        ScreenHold.end()
         // Quitting or losing permission: every parked window must be reached before Polycarp lets go.
         refreshNow()
         let screens = Windows.screens()
@@ -2687,13 +2688,14 @@ final class Spaces {
             (server[w.id] ?? saved.frames[w.id] ?? .null).union(CGRect(origin: spot, size: CGSize(width: 1, height: 1)))
         }
         // Windows of apps hiding right now still read as on screen for a moment; they don't cover.
+        lazy var coverage = Windows.coverage(screens: screens)
         let exposed = todo.filter { w in
             guard !UnhideUndoesMoves.contains(w.pid) else { return false }
-            return hiddenByUs.contains(w.pid) || !Windows.isCovered(w.id, ignoring: moving, apps: how.hideApps, path: path(w))
+            return hiddenByUs.contains(w.pid) || !coverage.covers(w.id, ignoring: moving, apps: how.hideApps, path: path(w))
         }
         let exposedIDs = Set(exposed.map(\.id))
         WindowMoves.move(todo.filter { !exposedIDs.contains($0.id) }, to: spot)
-        whileHidden(exposed, move: { WindowMoves.move(exposed, to: spot) }) { [self] justHid in
+        whileHidden(exposed, gen: gen, move: { WindowMoves.move(exposed, to: spot) }) { [self] justHid in
             guard gen == generation, active else { return }
             let hid = justHid.union(hiddenByUs)
             settle(moving, goal: .parked(at: spot), screens: screens) { [self] in
@@ -2811,15 +2813,15 @@ final class Spaces {
         let targets = WindowMoves.targets(moves, screens: screens, bounds: server)
         guard !targets.isEmpty else { return then() }
         let moving = Set(targets.map(\.window.id))
-        lazy var inSight = Windows.pidsInSight(screens: screens)
+        lazy var coverage = Windows.coverage(screens: screens)
         let exposed = targets.filter { m in
             let w = m.window
             if NSRunningApplication(processIdentifier: w.pid)?.isHidden == true { return true }
-            return !inSight.contains(w.pid) && !Windows.isCovered(w.id, ignoring: moving, apps: [], path: (server[w.id] ?? .null).union(m.to))
+            return !coverage.inSight.contains(w.pid) && !coverage.covers(w.id, ignoring: moving, apps: [], path: (server[w.id] ?? .null).union(m.to))
         }
         let exposedIDs = Set(exposed.map(\.window.id))
         WindowMoves.place(targets.filter { !exposedIDs.contains($0.window.id) })
-        whileHidden(exposed.map(\.window), move: { WindowMoves.place(exposed) }) { [self] hid in
+        whileHidden(exposed.map(\.window), gen: gen, move: { WindowMoves.place(exposed) }) { [self] hid in
             guard gen == generation, active else { return }
             let live = targets.filter { Windows.isResponsive($0.window.pid) }
             let goal = Dictionary(uniqueKeysWithValues: live.map { ($0.window.id, $0.to.origin) })
@@ -2843,7 +2845,8 @@ final class Spaces {
     /// Hides the apps of `windows` that are showing, runs `move` once the window server has
     /// them off screen, and hands back the apps it hid for the caller to show again. They're
     /// recorded as hidden meanwhile, so a quit or crash mid-switch still brings them back.
-    private func whileHidden(_ windows: [Window], move: @escaping () -> Void, then: @escaping (Set<pid_t>) -> Void) {
+    private func whileHidden(_ windows: [Window], gen: Int, move: @escaping () -> Void, then: @escaping (Set<pid_t>) -> Void) {
+        guard active, gen == generation else { return }
         guard !windows.isEmpty else { return then([]) }
         let apps = Set(windows.map(\.pid)).compactMap { NSRunningApplication(processIdentifier: $0) }.filter { !$0.isHidden }
         let hid = Set(apps.map(\.processIdentifier))
@@ -2853,9 +2856,8 @@ final class Spaces {
         if !hid.isEmpty { persist() }
         apps.forEach { $0.hide() }
         let ids = Set(windows.map(\.id))
-        waitUntil(timeout: 0.3, interval: 0.01, { Windows.allOffscreen(ids) }) {
-            move()
-            then(hid)
+        waitUntil(timeout: 0.3, interval: 0.01, { Windows.allOffscreen(ids) }) { [self] in
+            HiddenMove.finish(gen, current: generation, active: active, move: move) { then(hid) }
         }
     }
 

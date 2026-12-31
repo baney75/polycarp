@@ -40,7 +40,7 @@ final class ScanCheckTests: XCTestCase {
         let park = try XCTUnwrap(SourceText.block(after: "private func park(", in: spaces))
         // A window can move while a different app answers the minimize check.
         let sampled = try XCTUnwrap(park.range(of: "WindowMoves.states("))
-        let coverage = try XCTUnwrap(park.range(of: "Windows.isCovered("))
+        let coverage = try XCTUnwrap(park.range(of: "coverage.covers("))
         let fresh = park[sampled.upperBound..<coverage.lowerBound]
         XCTAssertTrue(fresh.contains("let server = WindowMoves.bounds(of: moving)"))
         XCTAssertTrue(fresh.contains("server[w.id] ?? saved.frames[w.id]"))

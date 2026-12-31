@@ -688,36 +688,22 @@ enum Windows {
         }
     }
 
-    /// Whether the windows in front of `id` hide every usable part of the screens within `path`
-    /// (the box from where a window is to where it goes), so it can move there unseen. Windows
-    /// in `moving`, and those of apps in `leaving` (being hidden), don't count: they're on their
-    /// way out too.
-    static func isCovered(_ id: WindowID, ignoring moving: Set<WindowID>, apps leaving: Set<pid_t>, path: CGRect) -> Bool {
-        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] ?? []
-        let rects = above.compactMap { w -> CGRect? in
-            guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) >= 1,
-                  let n = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, !moving.contains(n),
-                  !leaving.contains((w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1) else { return nil }
-            return (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
-        }
+    /// The same stack answers visibility and coverage for this batch of pending moves.
+    static func coverage(screens: [CGRect]) -> WindowCoverage {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        // A maximized window can stop a point or two short of the menu bar; motion there is invisible.
-        return NSScreen.screens.allSatisfy { screen in
-            let area = Geometry.toAX(screen.visibleFrame, primaryHeight: primaryHeight).insetBy(dx: 2, dy: 2).intersection(path)
-            return area.isNull || Geometry.covers(rects, area: area)
+        let usable = NSScreen.screens.map {
+            Geometry.toAX($0.visibleFrame, primaryHeight: primaryHeight).insetBy(dx: 2, dy: 2)
         }
-    }
-
-    /// Apps with a window on screen now that a person can see (not one parked in the corner).
-    static func pidsInSight(screens: [CGRect]) -> Set<pid_t> {
-        let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return Set(shown.compactMap { w -> pid_t? in
-            guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-                  b.width > 50, b.height > 50, !Geometry.isStranded(b, screens: screens) else { return nil }
-            return (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-        })
+        return WindowCoverage(screens: screens, usable: usable) {
+            let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            return shown.compactMap { w in
+                WindowCoverage.Row(id: (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                                   pid: (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                                   frame: (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) },
+                                   layer: (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                                   alpha: (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue)
+            }
+        }
     }
 
     /// Whether the window server shows none of these windows on screen (their app hid).
