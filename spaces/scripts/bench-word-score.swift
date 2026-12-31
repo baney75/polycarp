@@ -51,8 +51,18 @@ enum CheckDispatch {
         }
         precondition(calls == before + 3)
         // A trapped but otherwise plausible score must never override the reference.
-        (reply, trap) = (1, 1)
-        precondition(Match.score("a", "aa") == 35)
+        for failure: Int32 in [0, 1] {
+            (reply, trap) = (1, failure)
+            precondition(Match.score("a", "aa") == 35)
+        }
+        for value: Int32 in [54, 62] {
+            (reply, trap) = (value, 0)
+            precondition(Match.score("ab", "-ab") == 58)
+            precondition(Match.score("ab", "a-b") == 57)
+        }
+        (reply, trap) = (48, 0)
+        precondition(Match.score("ab", "a ab") == 60)
+        precondition(Match.score("ab", "a a-b") == 56)
         (reply, trap) = (62, 1)
         precondition(Match.score("ab", "a-b") == 57)
         print("Word dispatch and trap recovery passed")

@@ -79,6 +79,21 @@ final class WordScoreTests: XCTestCase {
         XCTAssertNil(Match.score("!", "="))
     }
 
+    func testAliasesEmitOneBestScorePerMatchingEntry() {
+        var index = LauncherIndex([
+            .init(id: "one", kind: .app, names: [("a-b", 1), ("ab", 1), ("ab", 5)]),
+            .init(id: "empty", kind: .app, names: []),
+            .init(id: "costly", kind: .app, names: [("ab", 1 << 30)]),
+            .menu(id: "menu", title: "ab")
+        ])
+        index.append(contentsOf: [.app(id: "two", name: "ab")])
+        var seen: [String] = []
+        let hits = index.search("ab", kinds: [.app]) { seen.append($0); return 0 }
+        XCTAssertEqual(seen, ["one", "two"])
+        XCTAssertEqual(hits.map(\.score), [101, 100])
+        XCTAssertEqual(hits.map(\.id), ["two", "one"])
+    }
+
     func testEmptyQueryHasNoWordToScore() {
         XCTAssertEqual(Match.score("", "alpha"), 0)
         Match.Name("alpha").withView { name in
@@ -87,6 +102,16 @@ final class WordScoreTests: XCTestCase {
     }
 
     #if BLOOD_LAUNCHER
+    func testInitialRejectsBadBoundsAndFindsTheLastColumn() {
+        var name = [UInt32](repeating: 1, count: 4097)
+        name[4095] = 2
+        let bonus = [Int8](repeating: 0, count: name.count)
+        for (n, count, expected): (Int, Int, Int32) in [(4096, 4095, -2), (4097, 4097, -2), (4096, 4096, 4095)] {
+            XCTAssertEqual(polycarp_initial(2, name, n, bonus, count), expected)
+            XCTAssertEqual(blood_last_trap_code(), 0)
+        }
+    }
+
     func testLongAlignmentUsesOnlyItsBand() {
         let name = [UInt32](repeating: 97, count: 4097)
         let bonus = [Int8](repeating: 0, count: name.count)
