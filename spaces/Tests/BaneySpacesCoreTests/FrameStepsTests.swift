@@ -57,74 +57,39 @@ final class FrameStepsTests: XCTestCase {
         }
     }
 
-    func testDroppedStageOrMoveNeverExposesAnOverflowAndReplans() {
+    func testEveryDroppedMessageReplansFromTheActualFrame() throws {
         let d = r(0, 0, 1000, 1000), a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
-        for drop in [0, 1, 2] {
-            var frame = a, history: [CGRect] = [], sent = 0
-            func attempt() -> FrameSteps.Delivery {
-                FrameSteps.deliver(from: frame, to: b, display: d, origin: { frame.origin }, size: { frame.size },
-                    move: { p in
-                        sent += 1
-                        if sent != drop { frame.origin = p }
-                        history.append(frame)
-                        return true
-                    }, resize: { size in
-                        sent += 1
-                        if sent != drop { frame.size = size }
-                        history.append(frame)
-                        return true
-                    })
+        for drop in 0...3 {
+            var f = FakeWindows(area: b.insetBy(dx: -8, dy: -8))
+            f.open(1, frame: a)
+            var frame = a, history: [CGRect] = []
+            func send(_ next: CGRect) -> Bool {
+                if history.count + 1 != drop { frame = next }
+                history.append(frame)
+                return true
             }
-            if drop != 0 { XCTAssertEqual(attempt(), .incomplete); XCTAssertEqual(sent, drop) }
-            XCTAssertEqual(attempt(), drop == 2 ? .complete : .staged)
+            let attempts = drop == 0 ? 1 : 2
+            for attempt in 1...attempts {
+                let m = try XCTUnwrap(f.engine.plan(f.shot).first)
+                XCTAssertEqual(m.from, frame)
+                XCTAssertEqual(m.to, b)
+                if drop == 3 && attempt == 2 { XCTAssertEqual(FrameSteps.order(from: m.from, to: b, display: d), [.size]) }
+                let result = FrameSteps.deliver(from: m.from, to: m.to, display: d, origin: { frame.origin }, size: { frame.size },
+                    move: { send(CGRect(origin: $0, size: frame.size)) }, resize: { send(CGRect(origin: frame.origin, size: $0)) })
+                if attempt == 1 {
+                    XCTAssertEqual(result, drop == 1 || drop == 2 ? .incomplete : .staged)
+                    XCTAssertEqual(history.count, drop == 0 ? 3 : drop)
+                }
+                f.engine.flying([1], incomplete: result == .incomplete ? [1] : [], staged: result == .staged ? [1] : [])
+                f.wins[1]!.w.frame = frame
+                XCTAssertEqual(f.engine.landed([1: frame]), attempt < attempts)
+                XCTAssertNil(f.engine.minimums[1])
+            }
             XCTAssertEqual(frame, b)
             XCTAssertTrue(history.allSatisfy { d.contains($0) })
             if drop == 0 { XCTAssertEqual(history, [r(700, 0, 300, 300), r(0, 700, 300, 300), b]) }
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
         }
-    }
-
-    func testNoUnsafeSecondMessageOnMissingRead() {
-        let a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
-        var sent = 0
-        XCTAssertEqual(FrameSteps.deliver(from: a, to: b, display: r(0, 0, 1000, 1000),
-            origin: { nil }, size: { nil }, move: { _ in XCTFail(); return true },
-            resize: { _ in sent += 1; return true }), .incomplete)
-        XCTAssertEqual(sent, 1)
-    }
-
-    func testIncompleteFramesConsumeTheirAttemptWithoutLearningAFalseFloor() throws {
-        var f = FakeWindows()
-        f.open(1)
-        for i in 1...3 {
-            _ = try XCTUnwrap(f.engine.plan(f.shot).first)
-            f.engine.flying([1], incomplete: [1])
-            f.wins[1]!.w.frame.size.width += 33
-            XCTAssertEqual(f.engine.landed([1: f.wins[1]!.w.frame]), i < 3)
-            XCTAssertNil(f.engine.minimums[1])
-        }
-        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
-    }
-
-    func testFinalStagedGrowthDroppedOnlyRetriesSize() throws {
-        let d = r(0, 0, 1000, 1000), a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
-        var f = FakeWindows(area: b.insetBy(dx: -8, dy: -8))
-        f.open(1, frame: a)
-        let first = try XCTUnwrap(f.engine.plan(f.shot).first)
-        XCTAssertEqual(first.to, b)
-        var frame = first.from, count = 0
-        let result = FrameSteps.deliver(from: a, to: b, display: d, origin: { frame.origin }, size: { frame.size },
-            move: { p in count += 1; frame.origin = p; return true },
-            resize: { size in count += 1; if count != 3 { frame.size = size }; return true })
-        XCTAssertEqual(result, .staged)
-        f.engine.flying([1], staged: [1])
-        f.wins[1]!.w.frame = frame
-        XCTAssertTrue(f.engine.landed([1: frame]))
-        f.look()
-        let retry = try XCTUnwrap(f.log.first?.0)
-        XCTAssertEqual(FrameSteps.order(from: retry.from, to: retry.to, display: d), [.size])
-        XCTAssertEqual(f.log.count, 1)
-        XCTAssertEqual(f.wins[1]!.w.frame, b)
-        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
     }
 
     func testDispatchedFailuresCountEvenIfAXTimesOut() {
@@ -143,20 +108,21 @@ final class FrameStepsTests: XCTestCase {
                 XCTAssertEqual(result.accounting(dispatched: sent > 0), .incomplete)
                 f.engine.flying([1], incomplete: [1])
                 XCTAssertEqual(f.engine.landed([1: a]), i < 3)
+                XCTAssertNil(f.engine.minimums[1])
             }
             XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
         }
     }
 
-    func testFractionalOverflowStopsBeforeTheDependentMessage() {
+    func testMissingOrFractionallyUnsafeReadStopsBeforeTheDependentMessage() {
         let d = r(0, 0, 1000, 1000), a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
-        for first in [true, false] {
+        for height: CGFloat? in [nil, 300.5, 300] {
             var sent = 0
             let result = FrameSteps.deliver(from: a, to: b, display: d,
-                origin: { CGPoint(x: 0, y: 700.5) }, size: { CGSize(width: 300, height: first ? 300.5 : 300) },
+                origin: { CGPoint(x: 0, y: 700.5) }, size: { height.map { CGSize(width: 300, height: $0) } },
                 move: { _ in sent += 1; return true }, resize: { _ in sent += 1; return true })
             XCTAssertEqual(result, .incomplete)
-            XCTAssertEqual(sent, first ? 1 : 2)
+            XCTAssertEqual(sent, height == 300 ? 2 : 1)
         }
         XCTAssertEqual(FrameSteps.order(from: r(700, 0, 300, 300.5), to: b, display: d), [.stage, .position, .size])
     }
