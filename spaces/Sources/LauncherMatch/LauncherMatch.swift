@@ -191,16 +191,6 @@ public enum Match {
     /// The best placement of one typed word in the name, or `none` if its letters aren't there in order.
     static func word(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32 {
         #if BLOOD_LAUNCHER
-        // Avoid allocating a row or crossing the ABI for a name already ruled out.
-        guard q.count <= n.chars.count else { return none }
-        if q.count > 1 {
-            var at = 0
-            for c in q {
-                while at < n.chars.count, n.chars[at] != c { at += 1 }
-                guard at < n.chars.count else { return none }
-                at += 1
-            }
-        }
         if let score = bloodWord(q, n) { return score }
         #endif
         return swiftWord(q, n)
@@ -211,20 +201,49 @@ public enum Match {
         let m = q.count, len = n.chars.count
         guard m > 0, m <= 4096, len <= 4096, n.bonus.count == len else { return nil }
         if m > len { return none }
-        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: m == 1 ? 1 : 2 * (len - m + 1)) { row in
+        if m == 1 {
+            let j = Int(polycarp_initial(q[0], n.chars.baseAddress, len, n.bonus.baseAddress, len))
+            guard blood_last_trap_code() == 0 else { return nil }
+            if j == -1 { return n.chars.contains(q[0]) ? nil : none }
+            guard j >= 0, j < len, n.chars[j] == q[0] else { return nil }
+            return letter + Int32(n.bonus[j]) * firstMultiplier - Int32(min(j, 16) / 4)
+        }
+        // Bound the best score using the earliest alignment. After the first gap,
+        // only count the current bonus: a better predecessor may lose the run.
+        // Stop when too few columns remain for the rest of the word.
+        var at = 0, lower: Int32 = 0, carried: Int8 = 0
+        for i in 0..<m {
+            let next = at
+            let last = len - m + i
+            while at <= last, n.chars[at] != q[i] { at += 1 }
+            guard at <= last else { return none }
+            let b = n.bonus[at]
+            if i == 0 {
+                carried = b
+                lower = letter + Int32(b) * firstMultiplier - Int32(min(at, 16) / 4)
+            } else if next == at {
+                carried = at == i ? max(carried, b) : b
+                lower += letter + Int32(max(carried, consecutive))
+            } else {
+                lower += letter + Int32(b) - gapStart - gapExtend * Int32(at - next - 1)
+            }
+            at += 1
+        }
+        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: 2 * (len - m + 1)) { row in
             let score = polycarp_word(q.baseAddress, m, n.chars.baseAddress, len, n.bonus.baseAddress, len,
                                        row.baseAddress, row.count)
             guard blood_last_trap_code() == 0 else { return nil }
-            // At most one gap cost per skipped column plus two extra per gap start.
-            let lower = 16 * m - 4 - 3 * (len - m)
-            return score == none || (score >= lower && score <= 26 * m + 10) ? score : nil
+            // Every symbol was found. A miss contradicts that proof, and with no
+            // spare columns the entire alignment (including its bonus) is forced.
+            let upper = m == len ? lower : Int32(26 * m + 10)
+            return score >= lower && score <= upper ? score : nil
         }
     }
     #endif
 
     static func swiftWord(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32 {
         let m = q.count, len = n.chars.count
-        guard m > 0, m <= len else { return none }
+        guard m > 0, m <= len, n.bonus.count == len else { return none }
         let name = n.chars, bonus = n.bonus
         // Letters in order at all? Also finds the first column the match can start in.
         var at = 0, first = -1

@@ -67,6 +67,18 @@ final class WordScoreTests: XCTestCase {
         compare(full + "a", full)
     }
 
+    func testShortBonusBufferIsNeverReadByEitherScorer() {
+        Match.Name("ab").withView { name in
+            let broken = Match.NameView(chars: name.chars, bonus: .init(rebasing: name.bonus.prefix(1)),
+                                        starts: name.starts, mask: name.mask)
+            Match.Query("ab").withView { q in
+                XCTAssertEqual(Match.word(q.word(0), broken), Match.none)
+                XCTAssertEqual(Match.swiftWord(q.word(0), broken), Match.none)
+            }
+        }
+        XCTAssertNil(Match.score("!", "="))
+    }
+
     func testEmptyQueryHasNoWordToScore() {
         XCTAssertEqual(Match.score("", "alpha"), 0)
         Match.Name("alpha").withView { name in

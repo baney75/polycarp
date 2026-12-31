@@ -1,5 +1,29 @@
 namespace launcher
 
+/// Single-letter queries need no scratch. Return the winning column so the
+/// caller can verify the hit even when two symbols share a mask bit.
+@export("polycarp_initial")
+pub fn initial(q: u32, name: [u32], bonus: [i8]) -> i32 {
+    if name.len() > 4096 || bonus.len() != name.len() { return -2 }
+    let best: i32 = -1
+    let highest: i32 = -536870912
+    let j: u64 = 0
+    while j < name.len() {
+        if q == name[j] {
+            let lost: i32 = 4
+            if j < 16 { lost = j.to_i32() / 4 }
+            let score = 16 + 2 * bonus[j].to_i32() - lost
+            if score == 36 { return j.to_i32() }
+            if score > highest {
+                highest = score
+                best = j.to_i32()
+            }
+        }
+        j += 1
+    }
+    best
+}
+
 /// k is the number of skipped letters. Cell (i,k) consumes name[i+k].
 /// No completed match skips more than n-m letters, even in its first row.
 @export("polycarp_word")
@@ -7,25 +31,9 @@ pub fn word(q: [u32], name: [u32], bonus: [i8], mut row: [i32]) -> i32 {
     let none: i32 = -536870912
     let m = q.len()
     let n = name.len()
-    if m == 0 || n > 4096 || m > 4096 || bonus.len() != n { return -536870911 }
+    if m < 2 || n > 4096 || m > 4096 || bonus.len() != n { return -536870911 }
     if m > n { return none }
     let width = n - m + 1
-    if m == 1 {
-        let highest = none
-        let j: u64 = 0
-        while j < n {
-            if q[0] == name[j] {
-                let lost: i32 = 4
-                if j < 16 { lost = j.to_i32() / 4 }
-                let single = 16 + 2 * bonus[j].to_i32() - lost
-                // No later start can beat the doubled word-start bonus.
-                if single == 36 { return single }
-                if single > highest { highest = single }
-            }
-            j += 1
-        }
-        return highest
-    }
     if row.len() < 2 * width { return -536870911 }
     let i: u64 = 0
     let at: u64 = 0

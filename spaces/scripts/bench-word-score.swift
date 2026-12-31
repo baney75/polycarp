@@ -5,12 +5,20 @@ import Foundation
 // Replace .build/launcher/liblauncher.a with -D CHECK_DISPATCH to link a controlled
 // response against the generated C header. Verify routing and fallback through Match.score.
 #if CHECK_DISPATCH
+private var calls = 0
 private var reply: Int32 = 0
 private var trap: Int32 = 0
+@_cdecl("polycarp_initial")
+func nativeInitial(_ q: UInt32, _ n: UnsafePointer<UInt32>?, _ count: Int,
+                   _ bonus: UnsafePointer<Int8>?, _ bonuses: Int) -> Int32 {
+    calls += 1
+    return reply
+}
 @_cdecl("polycarp_word")
 func nativeWord(_ q: UnsafePointer<UInt32>?, _ m: Int, _ n: UnsafePointer<UInt32>?, _ count: Int,
                 _ bonus: UnsafePointer<Int8>?, _ bonuses: Int, _ row: UnsafeMutablePointer<Int32>?, _ cells: Int) -> Int32 {
-    precondition(m == 2 && count == 2 && bonuses == count && cells == 2)
+    calls += 1
+    precondition(bonuses == count && cells == 2 * (count - m + 1))
     return reply
 }
 @_cdecl("polycarp_typo")
@@ -23,14 +31,30 @@ func lastTrap() -> Int32 { trap }
 @main
 enum CheckDispatch {
     static func main() {
-        for (value, failure, expected): (Int32, Int32, Int?) in [
-            (31, 0, 70), (Match.none, 0, nil), (31, 1, 101), (Match.none, 1, 101),
-            (Match.none + 1, 0, 101), (.max, 0, 101)
+        for (value, failure): (Int32, Int32) in [
+            (62, 0), (31, 0), (Match.none, 0), (31, 1), (Match.none, 1),
+            (Match.none + 1, 0), (.max, 0), (61, 0)
         ] {
+            let before = calls
             (reply, trap) = (value, failure)
-            // An exact name adds 40, and the two-letter name costs one.
-            precondition(Match.score("ab", "ab") == expected)
+            // The only placement earns 36 + 26. Exact adds 40 and length costs 1.
+            precondition(Match.score("ab", "ab") == 101 && calls == before + 1)
         }
+        (reply, trap) = (-1, 0)
+        precondition(Match.score("a", "ab") == 35)
+        (reply, trap) = (Match.none, 0)
+        precondition(Match.score("abcd", "abcd") == 152)
+        let before = calls
+        for index: Int32 in [0, 32, -2] {
+            (reply, trap) = (index, 0)
+            precondition(Match.score("!", "=") == nil)
+        }
+        precondition(calls == before + 3)
+        // A trapped but otherwise plausible score must never override the reference.
+        (reply, trap) = (1, 1)
+        precondition(Match.score("a", "aa") == 35)
+        (reply, trap) = (62, 1)
+        precondition(Match.score("ab", "a-b") == 57)
         print("Word dispatch and trap recovery passed")
     }
 }
@@ -62,7 +86,7 @@ enum WordBench {
             for i in 0..<repeats { sum &+= body(i) }
             return Double(DispatchTime.now().uptimeNanoseconds - start) / Double(repeats)
         }
-        print(label, "median ns", Int(times.sorted()[4]), "checksum", sum)
+        print(label, "median ns", Int(times.sorted()[4]), "checksum", sum, "samples", times.map { Int($0) })
     }
 }
 #endif
