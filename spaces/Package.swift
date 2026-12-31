@@ -18,6 +18,10 @@ let terminal: Bool = {
     }
 }()
 
+// The signed release is arm64. Blood does not emit an Intel Mac static library.
+let launcherBlood = ProcessInfo.processInfo.environment["POLYCARP_LAUNCHER_BLOOD"] == "1"
+let matcher = "\(root)/.build/launcher"
+
 let package = Package(
     name: "BaneySpaces",
     platforms: [.macOS(.v13)],
@@ -29,7 +33,10 @@ let package = Package(
         // The launcher's matcher and ranking: Foundation only, no Apple frameworks, so other platforms
         // can build it as is. The rules it follows are written in spec/launcher.md. Optimized in
         // debug builds too, so `swift test` times the matcher as it ships (LatencyTests).
-        .target(name: "LauncherMatch", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        .target(name: "LauncherMatch",
+                swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+                    + (launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
+                linkerSettings: launcherBlood ? [.unsafeFlags(["\(matcher)/liblauncher.a"])] : []),
         // The launcher's people matcher (docs/contacts.md): no Foundation, optimized in debug builds too, so
         // `swift test` times it as it ships (ContactsSpeedTests).
         .target(name: "ContactsMatch", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
@@ -53,6 +60,7 @@ let package = Package(
         .executableTarget(name: "baneyspaces-cli", dependencies: ["BaneySpacesCore"]),
         .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch"]),
         // The ranking table and the 2,000-entry latency check for the launcher's matcher.
-        .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"]),
+        .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"],
+                    swiftSettings: launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
     ]
 )
