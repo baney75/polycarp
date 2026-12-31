@@ -156,8 +156,13 @@ final class PaperTests: XCTestCase {
         _ = try PaperOps.set(path, on: [], file: file, cwd: "/").get()
         guard case .picture(let name)? = try surfaces().paper else { return XCTFail() }
         let kept = store.url(name)
-        let old = Date(timeIntervalSince1970: 123456)
+        // Read the file system directly on both sides. A URL can retain resource metadata from before the change.
+        func modified() throws -> Date {
+            try XCTUnwrap(FileManager.default.attributesOfItem(atPath: kept.path)[.modificationDate] as? Date)
+        }
+        let old = Date(timeIntervalSince1970: 1_600_000_000)
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: kept.path)
+        XCTAssertEqual(try modified(), old)
         _ = try SurfacesOps.withWriter(file) {
             if case .failure(let f) = PaperOps.set(path, on: [], file: file, cwd: "/") {
                 XCTAssertEqual(f.code, "busy")
@@ -165,7 +170,7 @@ final class PaperTests: XCTestCase {
             return .success(.null)
         }.get()
         XCTAssertEqual(try Data(contentsOf: kept), data)
-        XCTAssertEqual(try kept.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old)
+        XCTAssertEqual(try modified(), old)
         XCTAssertEqual(try surfaces().paper, .picture(name))
     }
 
