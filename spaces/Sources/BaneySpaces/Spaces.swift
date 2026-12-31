@@ -110,6 +110,7 @@ final class Spaces {
     private var heal: DispatchWorkItem?
     /// Windows that ignored every request to leave macOS full screen. Asking again only stalls.
     private var refusedFullScreen = Set<WindowID>()
+    private lazy var panels = TemporaryPanels { [weak self] in self?.windows ?? [:] }
     private lazy var watcher = FocusWatcher(onChange: { [weak self] pid in self?.focusMovedWithin(pid) },
                                             onWindow: { [weak self] pid, note, element in self?.windowNote(pid, note, element) })
     /// A window opened or closed, as its app said: tiling times its look from here (spec/tiling-speed.md R-TS2).
@@ -231,6 +232,7 @@ final class Spaces {
         persist()
         switchTo(model.current, takeFocus: false, announce: false, reapply: true)
         flattenFullScreen()
+        panels.start()
     }
 
     /// Puts every window back and stops managing them, for when macOS withdraws permission.
@@ -246,6 +248,7 @@ final class Spaces {
         generation += 1
         scans.reset()
         scanning = nil
+        panels.stop()
         watcher.removeAll()
         emptyHolder.orderOut(nil)
     }
@@ -1002,6 +1005,7 @@ final class Spaces {
     /// `reapply`: Polycarp applying the workspace you are on again on its own (a rescan, a window coming back),
     /// never a switch you asked for.
     func switchTo(_ n: Int, takeFocus: Bool = true, announce: Bool = true, reapply: Bool = false) {
+        if active, !reapply, n != model.current, n == Workspaces.scratchpad || Workspaces.range.contains(n) { panels.clear() }
         let moveFocus = takeFocus
         if active, n == Workspaces.scratchpad { return showScratchpad() }
         guard active, Workspaces.range.contains(n) else { return }
@@ -1390,6 +1394,7 @@ final class Spaces {
     func appActivated(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
         guard active, pid != getpid() else { return }
+        if panels.activated(app) { return }
         defer { frontPid = pid }
         hiddenCheck.cancel(pid)
         Windows.markResponsive(pid)
@@ -1690,6 +1695,7 @@ final class Spaces {
 
     /// An app quit or hid (⌘Q, ⌘H). Only the app in front counts, and not BaneySpaces' own hiding.
     func appLeft(_ pid: pid_t) {
+        panels.left(pid)
         guard pid == frontPid, !(ownHides.contains(pid) && Date() < ownHidesUntil) else { return }
         leftAt = Date()
     }
@@ -1808,6 +1814,7 @@ final class Spaces {
 
     private func focusMovedWithin(_ pid: pid_t) {
         guard active else { return }
+        panels.changed(pid)
         // Another window or tab in front has another title.
         refreshDetails(of: pid)
         guard !switching, Date() > settleUntil,
@@ -2363,7 +2370,7 @@ final class Spaces {
         let inSight = Windows.stacking(of: windows).filter { saved.frames[$0.id] == nil && model.workspace(of: $0.id).map(model.isShown) == true }
         let here = inSight.filter { model.workspace(of: $0.id) == model.current }
         // The app in front with no window here (the desktop clicked) leaves nothing in front.
-        let front = inSight.first { $0.pid == pid }?.id
+        let front = panels.switchFrom(front: inSight.first { $0.pid == pid }?.id, pid: pid, underneath: here.first?.id)
         var cards: [WindowID: (entry: Entry, workspace: Int)] = [:]
         for n in Workspaces.range { for e in entries(on: n) { cards[e.id] = (e, n) } }
         let list = windowOrder.list(front: front, stacking: here.map(\.id), windows: cards.map { id, c in
