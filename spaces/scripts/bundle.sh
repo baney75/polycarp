@@ -27,7 +27,7 @@ fi
 
 ARCHS=(--arch arm64)
 if xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 && [ "${BANEYSPACES_ARM64_ONLY:-}" != 1 ]; then ARCHS+=(--arch x86_64); fi
-if [ "${POLYCARP_RELEASE:-}" = 1 ] || [ "${POLYCARP_LAUNCHER_BLOOD:-}" = 1 ]; then
+if { [ "${POLYCARP_RELEASE:-}" = 1 ] && [ "${#ARCHS[@]}" = 2 ]; } || [ "${POLYCARP_LAUNCHER_BLOOD:-}" = 1 ]; then
   [ "${#ARCHS[@]}" = 2 ] || { echo "Blood requires an Apple silicon build" >&2; exit 1; }
   scripts/build-launcher.sh
   cp .build/launcher/blood-licenses.txt "$APP/Contents/Resources/licenses/"

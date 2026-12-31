@@ -60,6 +60,7 @@ let package = Package(
         .executableTarget(name: "baneyspaces-cli", dependencies: ["BaneySpacesCore"]),
         .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch"]),
         // The ranking table and the 2,000-entry latency check for the launcher's matcher.
-        .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"]),
+        .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"],
+                    swiftSettings: launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
     ]
 )

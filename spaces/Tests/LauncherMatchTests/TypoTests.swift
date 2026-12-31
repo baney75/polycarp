@@ -1,4 +1,7 @@
 import XCTest
+#if BLOOD_LAUNCHER
+import BloodLauncher
+#endif
 @testable import LauncherMatch
 
 final class TypoTests: XCTestCase {
@@ -36,11 +39,26 @@ final class TypoTests: XCTestCase {
                 }
             }
             for n in names {
-                XCTAssertEqual(typo(word, n), (3...5).contains { prefixes.contains(String(n.prefix($0))) }, "\(word) \(n)")
+                let expected = (3...5).contains { prefixes.contains(String(n.prefix($0))) }
+                XCTAssertEqual(typo(word, n), expected, "\(word) \(n)")
+                #if BLOOD_LAUNCHER
+                let query = word.unicodeScalars.map(\.value), name = n.unicodeScalars.map(\.value)
+                let result = polycarp_typo(query, query.count, name, name.count)
+                XCTAssertEqual(blood_last_trap_code(), 0)
+                XCTAssertEqual(result, expected ? 1 : 0)
+                #endif
             }
         }
         XCTAssertTrue(typo("chorme", "Google Chrome"))
         XCTAssertTrue(typo("resume", "Résumé"))
+    }
+
+    func testManyCandidateStarts() {
+        let q = String(repeating: "a", count: 126) + "bb"
+        let name = String(repeating: "aA", count: 256)
+        let start = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<40 { XCTAssertFalse(typo(q, name)) }
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000, 100)
     }
 
     func testLongNearMissLatency() {
