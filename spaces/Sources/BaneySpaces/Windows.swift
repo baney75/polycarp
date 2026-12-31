@@ -90,7 +90,7 @@ struct Window {
                 }
             }
         }
-        if whole { Windows.markResponsive(pid) }
+        if whole { Windows.AXCall().markResponsive(pid) }
         return whole
     }
 
@@ -314,22 +314,46 @@ enum Windows {
         return !bench.isBenched(pid, now: now)
     }
 
-    static func markUnresponsive(_ pid: pid_t, call: String, error: AXError) {
-        let app = NSRunningApplication(processIdentifier: pid)
-        let age = app?.launchDate.map { -$0.timeIntervalSinceNow }
-        unresponsiveLock.lock()
-        let now = Date()
-        let already = bench.isBenched(pid, now: now)
-        let delay = bench.missed(pid, age: age, now: now)
-        unresponsiveLock.unlock()
-        // Which app went unseen and for how long: a window it opens meanwhile isn't placed until it answers.
-        if !already { Trace.log(AXBench.missLine(app: app?.localizedName ?? "app", pid: pid, call: call, error: error.rawValue, delay: delay)) }
+    static func canList(_ pid: pid_t) -> Bool {
+        unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
+        return bench.canList(pid, now: Date())
     }
 
-    /// The app answered, or the person brought it forward: give it a clean slate.
-    static func markResponsive(_ pid: pid_t) {
+    /// A background scan carries its claim through the AX call, with no lock
+    /// held while waiting on another process. Other AX calls have no claim.
+    struct AXCall {
+        private var request: UInt64?
+        init() {}
+        init?(listing pid: pid_t) {
+            unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
+            guard let ticket = bench.beginList(pid, now: Date()) else { return nil }
+            request = ticket
+        }
+
+        func markUnresponsive(_ pid: pid_t, call: String, error: AXError) {
+            let app = NSRunningApplication(processIdentifier: pid)
+            let age = app?.launchDate.map { -$0.timeIntervalSinceNow }
+            unresponsiveLock.lock()
+            let now = Date()
+            let already = bench.isBenched(pid, now: now)
+            let delay = bench.missed(pid, age: age, now: now,
+                                     windowListTimeout: call == kAXWindowsAttribute && error == .cannotComplete, request: request)
+            unresponsiveLock.unlock()
+            if let delay, !already || request != nil {
+                Trace.log(AXBench.missLine(app: app?.localizedName ?? "app", pid: pid, call: call, error: error.rawValue, delay: delay))
+            }
+        }
+
+        @discardableResult
+        func markResponsive(_ pid: pid_t) -> Bool {
+            unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
+            return bench.answered(pid, request: request)
+        }
+    }
+
+    static func activated(_ pid: pid_t) -> Bool {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
-        bench.answered(pid)
+        return bench.activated(pid)
     }
 
     /// Forgets the apps that quit, so the bench doesn't grow with every pid a session saw.
@@ -348,9 +372,9 @@ enum Windows {
     }
 
     /// Seconds until the first benched app may be asked again, for the retry timer.
-    static func retryDelay() -> TimeInterval {
+    static func retryDelay(waiting: Set<pid_t>) -> TimeInterval {
         unresponsiveLock.lock(); defer { unresponsiveLock.unlock() }
-        return bench.retryDelay(now: Date())
+        return bench.retryDelay(now: Date(), waiting: waiting)
     }
 
     /// One app's answer to a scan. `answered` is false when it didn't list its windows (timed out, refused, or skipped
@@ -379,7 +403,7 @@ enum Windows {
     /// minimized state, so the dock and the launcher never ask for them on the main thread.
     static func all(asking apps: Set<pid_t>) -> [pid_t: Answer] {
         let named = apps.compactMap { pid -> (pid_t, String)? in
-            guard isResponsive(pid), let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+            guard canList(pid), let app = NSRunningApplication(processIdentifier: pid) else { return nil }
             return (pid, app.localizedName ?? "App")
         }
         var out = Dictionary(uniqueKeysWithValues: apps.map { ($0, Answer()) })
@@ -390,14 +414,18 @@ enum Windows {
             // A hung app must not hold up the scan for long.
             AXUIElementSetMessagingTimeout(ax, 0.25)
             var raw: CFTypeRef?
+            guard let attempt = AXCall(listing: pid) else { return }
             let error = AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &raw)
             let listed = error == .success ? raw as? [AXUIElement] : nil
             // Any failure, not just a timeout, counts: otherwise an app that answers with an error
             // would be retried at full speed forever instead of backing off.
-            if listed == nil { markUnresponsive(pid, call: kAXWindowsAttribute, error: error) } else { markResponsive(pid) }
+            guard let elements = listed else {
+                attempt.markUnresponsive(pid, call: kAXWindowsAttribute, error: error)
+                return
+            }
+            guard attempt.markResponsive(pid) else { return }
             var a = Answer()
-            a.answered = listed != nil
-            let elements = listed ?? []
+            a.answered = true
             let ids = elements.map(\.windowID)
             var asks: [WaitingWindow.Seen] = []
             var truncated = false
@@ -829,7 +857,7 @@ extension AXUIElement {
     func checked(_ result: AXError, call: String = "a call") -> Bool {
         if result == .cannotComplete {
             var pid: pid_t = 0
-            if AXUIElementGetPid(self, &pid) == .success, pid > 0 { Windows.markUnresponsive(pid, call: call, error: result) }
+            if AXUIElementGetPid(self, &pid) == .success, pid > 0 { Windows.AXCall().markUnresponsive(pid, call: call, error: result) }
         }
         return result == .success
     }
