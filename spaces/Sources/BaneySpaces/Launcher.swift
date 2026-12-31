@@ -668,7 +668,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func runSelected(reveal: Bool = false) {
-        let wait = !appsLanded && selected == 0 && items.first?.id.hasPrefix("settings:") != true &&
+        let wait = !appsLanded && selected == 0 && !SettingsTab.search(query).direct &&
             (scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil))
         pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal, schedule: { ticket in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in

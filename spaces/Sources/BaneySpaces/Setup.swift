@@ -217,7 +217,7 @@ final class SetupModel: ObservableObject {
     func readShown(opening: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         guard let windows = reads.shown(pane: tab.rawValue, opening: opening, now: now) else { return }
-        readNow()
+        if opening { reloadOptional() } else { readNow() }
         if windows { reloadParked() }
         let took = ProcessInfo.processInfo.systemUptime - now
         if let line = SettingsReads.slowLine(seconds: took, pane: tab.rawValue, windows: windows) { Trace.log(line) }
@@ -228,9 +228,13 @@ final class SetupModel: ObservableObject {
         reads.refreshLogin()
     }
 
-    private func readNow() {
+    fileprivate func readReadiness() {
         put(\.trusted, AXIsProcessTrusted())
         put(\.aeroSpaceRunning, SetupModel.isAeroSpaceRunning)
+    }
+
+    private func readNow() {
+        readReadiness()
         reloadOptional()
     }
 
@@ -1125,8 +1129,13 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible == true }
 
+    private var completesSetup = false
+
     func show(tab: SettingsTab? = nil) {
+        // A pane-only visit must never enroll the app as a login item.
+        completesSetup = SettingsTab.completesSetup(request: tab, alreadyOpen: isVisible, previous: completesSetup)
         model.justEnabled = false
+        model.readReadiness()
         let pane = SettingsTab.opening(tab, current: model.tab, trusted: model.trusted, ready: model.ready)
         if model.tab != pane {
             model.openingPane = true
@@ -1142,6 +1151,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ n: Notification) {
         model.stopWatching()
-        model.finish()
+        if completesSetup { model.finish() }
+        completesSetup = false
     }
 }

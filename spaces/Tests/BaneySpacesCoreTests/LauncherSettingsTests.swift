@@ -26,6 +26,23 @@ final class LauncherSettingsTests: XCTestCase {
         XCTAssertEqual(SettingsTab.opening(.launcher, current: .updates, trusted: false, ready: false), .launcher)
     }
 
+    func testPaneVisitDoesNotRegisterLoginAndAliasesStillWaitForApps() throws {
+        XCTAssertFalse(SettingsTab.completesSetup(request: .launcher, alreadyOpen: false, previous: false))
+        XCTAssertFalse(SettingsTab.completesSetup(request: .general, alreadyOpen: true, previous: false))
+        XCTAssertTrue(SettingsTab.completesSetup(request: nil, alreadyOpen: false, previous: false))
+        XCTAssertTrue(SettingsTab.completesSetup(request: .launcher, alreadyOpen: true, previous: true))
+        XCTAssertTrue(SettingsTab.search("settings shortcuts").direct)
+        XCTAssertFalse(SettingsTab.search("shortcuts").direct)
+        let setup = try Repo.code("Sources/BaneySpaces/Setup.swift")
+        XCTAssertTrue(setup.contains("if completesSetup { model.finish() }"))
+        XCTAssertLessThan(try XCTUnwrap(setup.range(of: "model.readReadiness()")).lowerBound,
+                          try XCTUnwrap(setup.range(of: "SettingsTab.opening(")).lowerBound)
+        let launcher = try Repo.code("Sources/BaneySpaces/Launcher.swift")
+        XCTAssertTrue(launcher.contains("!SettingsTab.search(query).direct"))
+        XCTAssertTrue(launcher.contains("searchStore()\n            rebuild()"))
+        XCTAssertTrue(launcher.contains("if listing { self?.openSettings(.launcher) }"))
+    }
+
     func testStoreResultsDisappearOnEditAndOldSearchCannotWin() {
         var search = StoreSearch<String>()
         let a = search.begin()

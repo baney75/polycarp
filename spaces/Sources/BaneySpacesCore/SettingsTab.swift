@@ -38,6 +38,10 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         return (explicit && !matches.isEmpty, matches)
     }
 
+    public static func completesSetup(request: SettingsTab?, alreadyOpen: Bool, previous: Bool) -> Bool {
+        request == nil || (alreadyOpen && previous)
+    }
+
     public static func opening(_ requested: SettingsTab?, current: SettingsTab, trusted: Bool, ready: Bool) -> SettingsTab {
         requested ?? (ready ? current : trusted ? .general : .permissions)
     }
