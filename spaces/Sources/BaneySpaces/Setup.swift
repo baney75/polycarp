@@ -427,14 +427,7 @@ final class SetupModel: ObservableObject {
     }
 }
 
-/// The settings window's tabs. General comes first: it's where a new Mac starts.
-enum SettingsTab: String, CaseIterable, Identifiable {
-    case general = "General", keys = "Keys", windows = "Windows", defaults = "Default apps", agents = "Agents", appearance = "Appearance", launcher = "Launcher",
-         automation = "Automation", permissions = "Permissions", updates = "Updates"
-    var id: Self { self }
-    /// The section's name where there are no spaces: timing.log, and a picture's file.
-    var slug: String { rawValue.lowercased().replacingOccurrences(of: " ", with: "-") }
-
+extension SettingsTab {
     var symbol: String {
         switch self {
         case .general: "gearshape"
@@ -1127,9 +1120,10 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible == true }
 
-    func show() {
+    func show(tab: SettingsTab? = nil) {
         model.justEnabled = false
-        if !model.ready { model.tab = model.trusted ? .general : .permissions }
+        let pane = SettingsTab.opening(tab, current: model.tab, trusted: model.trusted, ready: model.ready)
+        if model.tab != pane { model.tab = pane }
         model.readShown(opening: true)
         model.reloadBangs()
         model.startWatching()

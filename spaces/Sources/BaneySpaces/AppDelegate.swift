@@ -267,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         a.bringBack = { [weak self] in self?.bringBack() }
         a.checkForUpdates = { [weak self] in self?.checkForUpdates() }
-        a.showSetup = { [weak self] in self?.showSetup() }
+        a.showSetup = { [weak self] tab in self?.showSettings(tab: tab) }
         a.showDefaultApps = { [weak self] in
             self?.showSettings()
             self?.setup.model.tab = .defaults
@@ -724,10 +724,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showSetup() { showSettings() }
 
     /// Shows Settings, timed in timing.log as `open settings-first=` (the window built too) or `open settings=` (#350).
-    private func showSettings() {
+    private func showSettings(tab: SettingsTab? = nil) {
         let clock = OpenClock(setupBuilt ? "settings" : "settings-first")
         defer { clock.shown() }
-        setup.show()
+        setup.show(tab: tab)
     }
     private let legacyWatcher = LegacyWatcher()
 

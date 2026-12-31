@@ -89,3 +89,21 @@ public final class LauncherReturn {
         perform(ticket.reveal)
     }
 }
+
+/// A query can recur while its first App Store request is still running.
+public struct StoreSearch<Row> {
+    public struct Ticket: Equatable { fileprivate let generation: UInt64 }
+    private var generation: UInt64 = 0
+    public private(set) var rows: [Row] = []
+    public init() {}
+    @discardableResult public mutating func begin() -> Ticket {
+        generation &+= 1
+        rows = []
+        return Ticket(generation: generation)
+    }
+    public mutating func accept(_ results: [Row], for ticket: Ticket) -> Bool {
+        guard ticket.generation == generation else { return false }
+        rows = results
+        return true
+    }
+}

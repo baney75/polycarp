@@ -16,10 +16,10 @@ final class SettingsSidebarTests: XCTestCase {
     }
 
     private func tabCases() throws -> [String] {
-        let setup = try read("Sources/BaneySpaces/Setup.swift")
+        let setup = try read("Sources/BaneySpacesCore/SettingsTab.swift")
         let start = try XCTUnwrap(setup.range(of: "enum SettingsTab: String, CaseIterable, Identifiable {"))
         let rest = setup[start.upperBound...]
-        let end = try XCTUnwrap(rest.range(of: "var id: Self"))
+        let end = try XCTUnwrap(rest.range(of: "public var id: Self"))
         let body = String(rest[..<end.lowerBound])
         let names = captures(#"(?:case|,)\s*(\w+)\s*=\s*""#, in: body)
         XCTAssertFalse(names.isEmpty)

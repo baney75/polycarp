@@ -226,7 +226,7 @@ struct LauncherActions {
     /// Quits a resting app the way its Quit menu would, and says whether it went: one with something unsaved may stay.
     var quitResting: (pid_t, @escaping (Bool) -> Void) -> Void = { $1(false) }
     var checkForUpdates: () -> Void = {}
-    var showSetup: () -> Void = {}
+    var showSetup: (SettingsTab?) -> Void = { _ in }
     /// Another Claude Code session beside the ones running, in Ghostty.
     var newClaude: () -> Void = {}
     /// A new window of your terminal, where you were working.
@@ -475,8 +475,8 @@ final class LauncherModel: ObservableObject {
             pendingReturn.cancel()
             let started = ProcessInfo.processInfo.systemUptime
             selected = 0
-            rebuild()
             searchStore()
+            rebuild()
             searchFiles()
             if let line = KeyPressCheck.slowLine(seconds: ProcessInfo.processInfo.systemUptime - started,
                                                  typed: query.count, rows: items.count) { Trace.log(line) }
@@ -488,7 +488,7 @@ final class LauncherModel: ObservableObject {
     func sample(_ list: [LauncherItem]) { items = list; selected = 0 }
     @Published var selected = 0
     @Published private(set) var jobs: [String: Job] = [:]
-    @Published private(set) var storeResults: [StoreApp] = []
+    private var storeSearch = StoreSearch<StoreApp>()
     @Published private(set) var catalogState = CaskCatalog.State.idle
     weak var field: NSTextField?
     var close: () -> Void = {}
@@ -586,7 +586,7 @@ final class LauncherModel: ObservableObject {
         resting = []
         quitting = []
         restingAsk += 1
-        storeResults = []
+        storeSearch.begin()
         fileResults = []
         bangs = Launcher.loadBangs()
         // Contacts access turned on or off in System Settings counts a moment later. It reads macOS's answer; it never asks.
@@ -635,7 +635,7 @@ final class LauncherModel: ObservableObject {
         query = ""
         field?.stringValue = ""
         selected = 0
-        storeResults = []
+        storeSearch.begin()
         fileResults = []
         if s == .install || s == .remove { loadCatalog() }
         rebuild()
@@ -668,7 +668,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func runSelected(reveal: Bool = false) {
-        let wait = !appsLanded && selected == 0 &&
+        let wait = !appsLanded && selected == 0 && items.first?.id.hasPrefix("settings:") != true &&
             (scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil))
         pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal, schedule: { ticket in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
@@ -741,6 +741,8 @@ final class LauncherModel: ObservableObject {
                 // "> fix the build" is for your agent and nothing else. Nothing happens before Return.
                 out.append(roleItem(RoleSearch.ask(prompt, DefaultAppsStore.shared.now.resolved[.agent])))
             } else {
+                let panes = SettingsTab.search(q)
+                if panes.direct { out += settingsItems(panes.tabs) }
                 let provided = LauncherProviders.results(providers, for: q)
                 // "x.com" is a website: it opens in the main browser before any app or file that happens to match.
                 let site = OneSearch.typedSite(q)
@@ -771,6 +773,7 @@ final class LauncherModel: ObservableObject {
                 out += provided.normal.map(providedItem)
                 out += groupItem(q)
                 out += workspaceItems(q)
+                if !panes.direct { out += settingsItems(panes.tabs) }
                 out += commandItems(q)
                 out += keysEntry(q)
                 out += menuItems().filter { Fuzzy.score(q, $0.title) != nil }
@@ -795,7 +798,7 @@ final class LauncherModel: ObservableObject {
         case .install: out = installItems(q)
         case .remove: out = removeItems(q)
         case .update: out = updateItems().filter { q.isEmpty || Fuzzy.score(q, $0.title) != nil }
-        case .system: out = commandItems(q)
+        case .system: out = settingsItems(SettingsTab.search(q).tabs) + commandItems(q)
         case .workspaces: out = workspaceMatches(WorkspaceSearch.shortcut(q) ?? q)
         case .keys: out = keyItems(q)
         }
@@ -873,11 +876,24 @@ final class LauncherModel: ObservableObject {
         RoleSearch.browserAgent(choice: Launcher.agent, local: DefaultAppsStore.shared.now.resolved[.agent]?.app?.app, bangs: bangs)
     }
 
+    private func openSettings(_ tab: SettingsTab) {
+        close()
+        DispatchQueue.main.async { [weak self] in self?.actions.showSetup(tab) }
+    }
+
+    private func settingsItems(_ tabs: [SettingsTab]) -> [LauncherItem] {
+        tabs.map { tab in
+            LauncherItem(id: "settings:" + tab.slug, section: "Settings", title: tab.rawValue + " Settings",
+                         subtitle: "Polycarp Settings", icon: .symbol(tab.symbol),
+                         run: { [weak self] in self?.openSettings(tab) })
+        }
+    }
+
     private func chooseAgent(_ question: String, listing: Bool) -> LauncherItem {
         LauncherItem(id: "choose-web-agent", section: listing ? "Ask" : "Web", title: listing ? "Open Polycarp settings…" : "Choose a web agent…",
                      subtitle: listing ? "Select an agent below or choose a default in Launcher settings" : "See available agents for this question",
                      icon: .symbol("sparkles"), run: { [weak self] in
-                         if listing { self?.actions.showSetup() } else { self?.setQuery("? " + question) }
+                         if listing { self?.openSettings(.launcher) } else { self?.setQuery("? " + question) }
                      })
     }
 
@@ -1423,7 +1439,7 @@ final class LauncherModel: ObservableObject {
              { [weak self] in self?.addToNotes(choose: false) }),
             ("Show All Workspaces", "square.grid.3x3", "", { [weak self] in self?.actions.showOverview() }),
             ("Bring Every Window Back", "arrow.uturn.backward.circle", "Gathers every window onto workspace 1", { [weak self] in self?.actions.bringBack() }),
-            ("Polycarp Settings", "slider.horizontal.3", "", { [weak self] in self?.actions.showSetup() }),
+            ("Polycarp Settings", "slider.horizontal.3", "", { [weak self] in self?.actions.showSetup(nil) }),
         ]
         func here(_ name: String) -> Bool {
             switch name {
@@ -1500,7 +1516,7 @@ final class LauncherModel: ObservableObject {
             }
         }
         for c in casks { out.append(caskItem(c, installed: installed.contains(c.token), section: q.isEmpty ? "Popular" : "Homebrew")) }
-        for app in storeResults {
+        for app in storeSearch.rows {
             let local = app.bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
             out.append(LauncherItem(id: "store:\(app.id)", section: "App Store", title: app.name,
                                     subtitle: [app.seller, app.price].filter { !$0.isEmpty }.joined(separator: " · "),
@@ -1633,14 +1649,11 @@ final class LauncherModel: ObservableObject {
     private func searchStore() {
         storeWork?.cancel()
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard scope == .install, q.count >= 2 else {
-            if !storeResults.isEmpty { storeResults = []; rebuild() }
-            return
-        }
+        let ticket = storeSearch.begin()
+        guard scope == .install, q.count >= 2 else { return }
         let work = DispatchWorkItem { [weak self] in
             StoreApp.search(q) { results in
-                guard let self, self.query.trimmingCharacters(in: .whitespaces) == q, self.scope == .install else { return }
-                self.storeResults = results
+                guard let self, self.scope == .install, self.storeSearch.accept(results, for: ticket) else { return }
                 self.rebuildKeepingSelection()
             }
         }
