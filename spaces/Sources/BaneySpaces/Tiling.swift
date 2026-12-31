@@ -398,8 +398,8 @@ final class Tiling {
     /// that isn't is given a quarter of a second, since some apps lay out late. It only reports: looks go on meanwhile,
     /// and a window a newer write took is that write's to report (R-TS4).
     private func settle(_ all: Set<WindowID>, _ targets: [WindowID: CGRect], from: [WindowID: CGRect], _ pass: Int, _ serial: Int, _ timed: Timed,
-                        last: [WindowID: CGRect] = [:], still: Int = 0, looks: Int = 0) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + TilingWrites.settleDelay(looks)) { [weak self] in
+                        state: TilingWrites.Settle = .init()) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + TilingWrites.settleDelay(state.looks)) { [weak self] in
             guard let self else { return }
             let ids = self.writes.own(all, serial)
             guard !ids.isEmpty || all.isEmpty else { return timed.log(landed: nil) }
@@ -412,17 +412,13 @@ final class Tiling {
             }
             let now = WindowMoves.bounds(of: ids)
             let complete = now.count == ids.count
-            let there = complete && now.allSatisfy { id, f in targets[id].map { TilingEngine.near(f, $0) } ?? true }
-            let held = now == last ? still + 1 : 0
-            // Once every window moved from its prior frame and held still across two reads (~48 ms), a cell-grid or
-            // minimum-size clamp has settled; an unmoved window gets one extra read in case its app is slow to start.
-            let moved = !now.isEmpty && now.allSatisfy { id, f in from[id].map { !TilingEngine.near(f, $0) } ?? true }
-            guard there || complete && held >= (moved ? 2 : 3) || looks >= 10 else {
-                return self.settle(all, targets, from: from, pass, serial, timed, last: now, still: held, looks: looks + 1)
+            var state = state
+            guard state.ready(now, complete: complete, from: from, targets: targets) else {
+                return self.settle(all, targets, from: from, pass, serial, timed, state: state)
             }
             timed.log(landed: complete && !ids.isEmpty && ids.count == all.count ? Self.uptime : nil)
             // Graded first: grading reads whether a plan held a window back, and ends the flight of each it grades.
-            let look = self.engine.landed(now, targets: targets)
+            let look = self.engine.landed(now, targets: targets, reached: state.reached)
             self.engine.grounded(ids.subtracting(now.keys))
             self.confirm(ids, pass, serial)
             if look || !complete { self.look() }

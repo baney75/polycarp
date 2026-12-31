@@ -309,7 +309,7 @@ public struct TilingEngine: Equatable, Sendable {
     /// Where the windows ended up after a write. True when something was learned, so the layouts are solved once more, or
     /// when one didn't move at all: its app may have been busy, so it is asked again. With `targets`, the write's own,
     /// a window asked for another target since is a newer write's to report and is skipped (R-TS4).
-    public mutating func landed(_ frames: [WindowID: CGRect], targets: [WindowID: CGRect]? = nil) -> Bool {
+    public mutating func landed(_ frames: [WindowID: CGRect], targets: [WindowID: CGRect]? = nil, reached: Set<WindowID> = []) -> Bool {
         var learned = false
         for (id, now) in frames {
             if let targets, let a = asked[id], let t = targets[id], !Self.near(a.target, t) { continue }
@@ -319,10 +319,15 @@ public struct TilingEngine: Equatable, Sendable {
             (a.flying, a.heldBack) = (false, false)
             asked[id] = a
             let there = Self.near(now, a.target)
+            if !a.back, !there, a.tries < Self.mostTries,
+               Self.missedPosition(from: a.from, to: a.target, now: now)
+                || reached.contains(id) && Self.shrank(now, below: a.target) {
+                learned = true
+                continue
+            }
             let over = CGSize(width: now.width - a.target.width, height: now.height - a.target.height)
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
-            let late = Self.near(now, a.from) || Self.missedPosition(from: a.from, to: a.target, now: now)
-                || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
+            let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
                 || over.height > Self.grid && abs(now.height - a.from.height) <= Self.close
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
@@ -381,10 +386,14 @@ public struct TilingEngine: Equatable, Sendable {
     }
 
     /// AX sends size and position separately. Do not remember a half-applied request as a permanent constraint.
-    private static func missedPosition(from: CGRect, to: CGRect, now: CGRect) -> Bool {
+    static func missedPosition(from: CGRect, to: CGRect, now: CGRect) -> Bool {
         return abs(now.minX - from.minX) <= close && abs(now.minY - from.minY) <= close
             && abs(now.width - to.width) <= close && abs(now.height - to.height) <= close
             && (abs(now.minX - to.minX) > close || abs(now.minY - to.minY) > close)
+    }
+
+    static func shrank(_ frame: CGRect, below target: CGRect) -> Bool {
+        target.width - frame.width > grid || target.height - frame.height > grid
     }
 
     /// Read only successful, current tiles. The callback can request a new plan, never replay a saved frame.
@@ -637,6 +646,11 @@ public struct TilingEngine: Equatable, Sendable {
         let target = a?.tile == nil ? target : (a?.target ?? target)
         if Self.near(w.frame, target) { return nil }
         if let a, let landed = a.landed, Self.near(w.frame, landed) { return nil }
+        // Another window's rollback can wake the whole workspace. Leave a late cell-grid rounding alone.
+        if let a, !back, let landed = a.landed, Self.near(landed, target),
+           abs(w.frame.minX - target.minX) <= Self.close, abs(w.frame.minY - target.minY) <= Self.close,
+           w.frame.width <= target.width + Self.close, w.frame.height <= target.height + Self.close,
+           !Self.shrank(w.frame, below: target) { return nil }
         // On its way there already: asking again would only use up a try.
         if a?.flying == true {
             asked[w.id]?.heldBack = true

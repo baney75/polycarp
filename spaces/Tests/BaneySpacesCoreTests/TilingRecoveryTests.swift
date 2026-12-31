@@ -173,12 +173,79 @@ final class TilingRecoveryTests: XCTestCase {
         XCTAssertTrue(watch.contains("didChangeOcclusionStateNotification"))
         XCTAssertTrue(watch.contains(".leftMouseUp") && watch.contains("waitingForRelease == true { self?.lookSoon(0) }"))
         XCTAssertTrue(code.contains("if let delay = recovery.next(after: now) { lookSoon(delay) }"))
+        XCTAssertTrue(code.contains("self.confirm(ids, pass, serial)"))
+        XCTAssertTrue(code.contains("reached: state.reached"))
         XCTAssertTrue(code.contains("if look || !complete { self.look() }"))
     }
 
     func testSettledPartialWriteIsGradedWithinThreeFrames() {
         XCTAssertEqual((0..<3).map(TilingWrites.settleDelay).reduce(0, +), 0.048, accuracy: 0.0001)
         XCTAssertEqual(TilingWrites.settleDelay(3), 0.035)
+    }
+
+    func testUnansweredThenDroppedPositionStillUsesLastTry() throws {
+        var f = FakeWindows()
+        f.open(1)
+        let first = try XCTUnwrap(f.engine.plan(f.shot).first)
+        XCTAssertTrue(f.engine.landed([1: first.from]))
+        let second = try XCTUnwrap(f.engine.plan(f.shot).first)
+        f.wins[1]!.w.frame.size = second.to.size
+        XCTAssertTrue(f.engine.landed([1: f.wins[1]!.w.frame]))
+        f.look()
+        XCTAssertEqual(f.log.count, 1)
+        XCTAssertEqual(f.wins[1]!.w.frame, first.to)
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+    }
+
+    func testSmallGridLossIsLeftAloneWhenANeighborRollsBack() throws {
+        var f = FakeWindows()
+        f.open(1); f.open(2); f.rest()
+        f.wins[1]!.w.frame.size.width -= 12
+        f.wins[2]!.w.frame.size.width -= 150
+        f.log = []
+        f.look()
+        XCTAssertEqual(f.log.map { $0.0.id }, [2])
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+        f.wins[2] = nil
+        XCTAssertEqual(f.engine.plan(f.shot).map(\.id), [1])
+    }
+
+    func testEarlySuccessThenLossWhileSiblingAnimates() throws {
+        var f = FakeWindows(), state = TilingWrites.Settle()
+        f.open(1); f.open(2)
+        let moves = f.engine.plan(f.shot)
+        let from = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) })
+        let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) })
+        var now = targets
+        now[2] = from[2]
+        XCTAssertFalse(state.ready(now, complete: true, from: from, targets: targets))
+        now[2] = targets[2]
+        now[1]!.size.width -= 150
+        for i in 0...4 { XCTAssertEqual(state.ready(now, complete: true, from: from, targets: targets), i == 4) }
+        for (id, frame) in now { f.wins[id]!.w.frame = frame }
+        XCTAssertTrue(f.engine.landed(now, targets: targets, reached: state.reached))
+        f.look()
+        XCTAssertEqual(f.log.map { $0.0.id }, [1])
+        XCTAssertEqual(f.wins[1]!.w.frame, targets[1])
+    }
+
+    func testIntermediateAt48msCanStillFinishAndRevert() {
+        var state = TilingWrites.Settle(), writes = TilingWrites()
+        let start = CGRect(x: 100, y: 100, width: 400, height: 300)
+        let mid = CGRect(x: 0, y: 0, width: 650, height: 500)
+        let end = CGRect(x: 0, y: 0, width: 800, height: 700)
+        for _ in 0..<3 {
+            XCTAssertFalse(state.ready([1: mid], complete: true, from: [1: start], targets: [1: end]))
+        }
+        XCTAssertTrue(state.ready([1: end], complete: true, from: [1: start], targets: [1: end]))
+        let serial = writes.wrote([1])
+        writes.done([1], serial, confirming: state.reached)
+        XCTAssertTrue(writes.needsLook([1], serial, final: false, allowed: true, targets: [1: end]) { _ in [1: mid] })
+        var partial = TilingWrites.Settle()
+        for i in 1...3 {
+            let frame = CGRect(origin: start.origin, size: end.size)
+            XCTAssertEqual(partial.ready([1: frame], complete: true, from: [1: start], targets: [1: end]), i == 3)
+        }
     }
 
     func testAcceptedSizeButDroppedMoveOnlyRetriesPosition() throws {

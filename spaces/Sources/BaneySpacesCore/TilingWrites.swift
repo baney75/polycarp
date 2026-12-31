@@ -30,6 +30,33 @@ public struct TilingWrites: Equatable, Sendable {
     /// Three quick samples precede the more widely spaced tail for slow apps.
     public static func settleDelay(_ look: Int) -> Double { look < 3 ? 0.016 : 0.035 }
 
+    /// Remember individual successes while slower siblings are still animating.
+    public struct Settle {
+        public private(set) var reached: Set<WindowID> = []
+        public private(set) var looks = 0
+        private var last: [WindowID: CGRect] = [:]
+        private var still = 0
+
+        public init() {}
+
+        public mutating func ready(_ now: [WindowID: CGRect], complete: Bool,
+                                   from: [WindowID: CGRect], targets: [WindowID: CGRect]) -> Bool {
+            var exact = true, partial = true
+            for (id, frame) in now {
+                guard let target = targets[id] else { continue }
+                if TilingEngine.near(frame, target) { reached.insert(id); continue }
+                exact = false
+                if let start = from[id], TilingEngine.missedPosition(from: start, to: target, now: frame) { continue }
+                partial = false
+            }
+            still = now == last ? still + 1 : 0
+            last = now
+            looks += 1
+            // A recognized dropped position is safe to retry early. Let an unknown intermediate finish.
+            return looks >= 11 || complete && (exact || still >= (partial ? 2 : 4))
+        }
+    }
+
     /// Some apps report the requested frame for one draw, then shrink again with no event.
     public static let checks: [Double] = [0.08, 0.25]
 
@@ -44,7 +71,7 @@ public struct TilingWrites: Equatable, Sendable {
         guard !check.isEmpty else { return false }
         return read(check).contains { id, frame in
             guard check.contains(id), let target = targets[id] else { return false }
-            return target.width - frame.width > TilingEngine.grid || target.height - frame.height > TilingEngine.grid
+            return TilingEngine.shrank(frame, below: target)
         }
     }
 }
