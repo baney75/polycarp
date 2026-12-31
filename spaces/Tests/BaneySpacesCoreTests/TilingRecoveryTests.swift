@@ -175,4 +175,78 @@ final class TilingRecoveryTests: XCTestCase {
         XCTAssertTrue(code.contains("if let delay = recovery.next(after: now) { lookSoon(delay) }"))
         XCTAssertTrue(code.contains("if look || !complete { self.look() }"))
     }
+
+    func testSettledPartialWriteIsGradedWithinThreeFrames() {
+        XCTAssertEqual((0..<3).map(TilingWrites.settleDelay).reduce(0, +), 0.048, accuracy: 0.0001)
+        XCTAssertEqual(TilingWrites.settleDelay(3), 0.035)
+    }
+
+    func testAcceptedSizeButDroppedMoveOnlyRetriesPosition() throws {
+        var f = FakeWindows()
+        f.open(1)
+        let first = try XCTUnwrap(f.engine.plan(f.shot).first)
+        f.wins[1]!.w.frame.size = first.to.size
+        XCTAssertTrue(f.engine.landed([1: f.wins[1]!.w.frame]))
+        f.look()
+        let retry = try XCTUnwrap(f.log.first?.0)
+        XCTAssertEqual(FrameSteps.order(from: retry.from, to: retry.to, display: nil), [.position])
+        XCTAssertEqual(f.wins[1]!.w.frame, first.to)
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+    }
+
+    func testOneRollbackJustBeforeTheLastCheckNeedsOnlyOneMoreWrite() throws {
+        var f = FakeWindows(), writes = TilingWrites()
+        f.open(1)
+        let serial = writes.wrote([1])
+        f.look()
+        writes.done([1], serial, confirming: [1])
+        let tile = try XCTUnwrap(f.engine.frames(1)[1])
+        for delay in TilingWrites.checks {
+            if delay >= 0.249 { f.wins[1]!.w.frame.size.height -= 150 }
+            if writes.needsLook([1], serial, final: delay == TilingWrites.checks.last, allowed: true,
+                                targets: f.engine.confirming([1]), read: { _ in [1: f.wins[1]!.w.frame] }) { f.look() }
+        }
+        XCTAssertEqual(f.wins[1]!.w.frame, tile)
+        XCTAssertEqual(f.writes, 2)
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+    }
+
+    func testLateShrinkIsRecoveredWithoutEventsAndStopsAtTheLimit() throws {
+        XCTAssertEqual(TilingWrites.checks, [0.08, 0.25])
+        for loss in [12.0, 260.0] {
+            var f = FakeWindows(), writes = TilingWrites()
+            f.open(1)
+            let ids: Set<WindowID> = [1]
+            for attempt in 1...3 {
+                let serial = writes.wrote(ids)
+                f.look()
+                let confirmed = f.engine.confirming(ids)
+                writes.done(ids, serial, confirming: Set(confirmed.keys))
+                let target = try XCTUnwrap(f.engine.frames(1)[1])
+                XCTAssertEqual(f.wins[1]!.w.frame, target)
+                XCTAssertFalse(writes.needsLook(ids, serial, final: false, allowed: true, targets: confirmed) { _ in [1: target] })
+                f.wins[1]!.w.frame.size.width -= loss
+                let retry = writes.needsLook(ids, serial, final: true, allowed: true, targets: confirmed) { _ in [1: f.wins[1]!.w.frame] }
+                XCTAssertEqual(retry, loss > 24 && attempt < 3)
+                XCTAssertFalse(writes.needsLook(ids, serial, final: true, allowed: true, targets: confirmed) { _ in XCTFail(); return [:] })
+                if !retry { break }
+            }
+            XCTAssertEqual(f.writes, loss > 24 ? 3 : 1)
+        }
+    }
+
+    func testConfirmationCannotOutliveADragSwitchOrNewerWrite() {
+        for reason in ["pressed", "drag", "switch", "newer", "away"] {
+            var writes = TilingWrites()
+            let serial = writes.wrote([1])
+            if reason == "pressed" { writes.cancelConfirmation(1) }
+            writes.done([1], serial, confirming: [1])
+            if reason == "drag" { writes.cancelConfirmation(1) }
+            if reason == "newer" { _ = writes.wrote([1]) }
+            let targets: [WindowID: CGRect] = reason == "away" ? [:] : [1: .zero]
+            XCTAssertFalse(writes.needsLook([1], serial, final: false, allowed: reason != "switch", targets: targets) { _ in
+                XCTFail(reason); return [:]
+            })
+        }
+    }
 }

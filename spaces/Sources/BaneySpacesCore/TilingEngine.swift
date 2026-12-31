@@ -321,7 +321,8 @@ public struct TilingEngine: Equatable, Sendable {
             let there = Self.near(now, a.target)
             let over = CGSize(width: now.width - a.target.width, height: now.height - a.target.height)
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
-            let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
+            let late = Self.near(now, a.from) || Self.missedPosition(from: a.from, to: a.target, now: now)
+                || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
                 || over.height > Self.grid && abs(now.height - a.from.height) <= Self.close
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
@@ -377,6 +378,25 @@ public struct TilingEngine: Equatable, Sendable {
         minimums[id] = least == .zero ? nil : least
         rounded[id] = round == .zero ? nil : round
         return true
+    }
+
+    /// AX sends size and position separately. Do not remember a half-applied request as a permanent constraint.
+    private static func missedPosition(from: CGRect, to: CGRect, now: CGRect) -> Bool {
+        return abs(now.minX - from.minX) <= close && abs(now.minY - from.minY) <= close
+            && abs(now.width - to.width) <= close && abs(now.height - to.height) <= close
+            && (abs(now.minX - to.minX) > close || abs(now.minY - to.minY) > close)
+    }
+
+    /// Read only successful, current tiles. The callback can request a new plan, never replay a saved frame.
+    public func confirming(_ ids: Set<WindowID>) -> [WindowID: CGRect] {
+        var result: [WindowID: CGRect] = [:]
+        for id in ids {
+            guard let a = asked[id], !a.flying, !a.back, a.tries < Self.mostTries, let f = a.landed,
+                  Self.near(f, a.target), let w = seen[id], !w.away, inSight.contains(w.workspace), options.tiles(w.workspace),
+                  stowed[id] == nil else { continue }
+            result[id] = a.target
+        }
+        return result
     }
 
     /// Frames written to these windows, on their way (R-TS5): a plan asks for the same target again only once they land.
