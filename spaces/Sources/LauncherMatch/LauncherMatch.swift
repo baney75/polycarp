@@ -190,8 +190,41 @@ public enum Match {
 
     /// The best placement of one typed word in the name, or `none` if its letters aren't there in order.
     static func word(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32 {
+        #if BLOOD_LAUNCHER
+        // Avoid allocating a row or crossing the ABI for a name already ruled out.
+        guard q.count <= n.chars.count else { return none }
+        if q.count > 1 {
+            var at = 0
+            for c in q {
+                while at < n.chars.count, n.chars[at] != c { at += 1 }
+                guard at < n.chars.count else { return none }
+                at += 1
+            }
+        }
+        if let score = bloodWord(q, n) { return score }
+        #endif
+        return swiftWord(q, n)
+    }
+
+    #if BLOOD_LAUNCHER
+    static func bloodWord(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32? {
         let m = q.count, len = n.chars.count
-        guard m <= len else { return none }
+        guard m > 0, m <= 4096, len <= 4096, n.bonus.count == len else { return nil }
+        if m > len { return none }
+        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: m == 1 ? 1 : 2 * (len - m + 1)) { row in
+            let score = polycarp_word(q.baseAddress, m, n.chars.baseAddress, len, n.bonus.baseAddress, len,
+                                       row.baseAddress, row.count)
+            guard blood_last_trap_code() == 0 else { return nil }
+            // At most one gap cost per skipped column plus two extra per gap start.
+            let lower = 16 * m - 4 - 3 * (len - m)
+            return score == none || (score >= lower && score <= 26 * m + 10) ? score : nil
+        }
+    }
+    #endif
+
+    static func swiftWord(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32 {
+        let m = q.count, len = n.chars.count
+        guard m > 0, m <= len else { return none }
         let name = n.chars, bonus = n.bonus
         // Letters in order at all? Also finds the first column the match can start in.
         var at = 0, first = -1

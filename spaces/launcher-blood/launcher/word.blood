@@ -1,0 +1,86 @@
+namespace launcher
+
+/// k is the number of skipped letters. Cell (i,k) consumes name[i+k].
+/// No completed match skips more than n-m letters, even in its first row.
+@export("polycarp_word")
+pub fn word(q: [u32], name: [u32], bonus: [i8], mut row: [i32]) -> i32 {
+    let none: i32 = -536870912
+    let m = q.len()
+    let n = name.len()
+    if m == 0 || n > 4096 || m > 4096 || bonus.len() != n { return -536870911 }
+    if m > n { return none }
+    let width = n - m + 1
+    if m == 1 {
+        let highest = none
+        let j: u64 = 0
+        while j < n {
+            if q[0] == name[j] {
+                let lost: i32 = 4
+                if j < 16 { lost = j.to_i32() / 4 }
+                let single = 16 + 2 * bonus[j].to_i32() - lost
+                // No later start can beat the doubled word-start bonus.
+                if single == 36 { return single }
+                if single > highest { highest = single }
+            }
+            j += 1
+        }
+        return highest
+    }
+    if row.len() < 2 * width { return -536870911 }
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < m {
+        while at < n && q[i] != name[at] { at += 1 }
+        if at == n { return none }
+        at += 1
+        i += 1
+    }
+    let k: u64 = 0
+    let best = none
+    while k < width {
+        let value = none
+        let b = bonus[k].to_i32()
+        if q[0] == name[k] {
+            let penalty: i32 = 4
+            if k < 16 { penalty = k.to_i32() / 4 }
+            value = 16 + 2 * b - penalty
+        }
+        row[k] = value
+        row[k + width] = b
+        k += 1
+    }
+    i = 1
+    while i < m {
+        let gap = none
+        k = 0
+        best = none
+        while k < width {
+            let prior = row[k]
+            let carry = row[k + width]
+            let score = none
+            let b = bonus[i + k].to_i32()
+            let run = b
+            if name[i + k] == q[i] {
+                if prior != none {
+                    if carry > run { run = carry }
+                    let reward = run
+                    if reward < 4 { reward = 4 }
+                    score = prior + 16 + reward
+                }
+                if gap != none && gap + 16 + b > score {
+                    score = gap + 16 + b
+                    run = b
+                }
+                if score > best { best = score }
+            }
+            // On the next column this predecessor leaves exactly one skipped letter.
+            if gap != none { gap -= 1 }
+            if prior - 3 > gap { gap = prior - 3 }
+            row[k] = score
+            row[k + width] = run
+            k += 1
+        }
+        i += 1
+    }
+    best
+}
