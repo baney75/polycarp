@@ -6,11 +6,11 @@ import XCTest
 final class SettingsOpenClockTests: XCTestCase {
     func testEveryOpenOfSettingsIsTimed() throws {
         let app = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
-        let show = try XCTUnwrap(SourceText.block(after: "private func showSettings() ", in: app))
+        let show = try XCTUnwrap(SourceText.block(after: "private func showSettings(tab: SettingsTab? = nil) ", in: app))
         XCTAssertTrue(show.contains(#"let clock = OpenClock(setupBuilt ? "settings" : "settings-first")"#))
         XCTAssertTrue(show.contains("defer { clock.shown() }"))
-        XCTAssertTrue(show.contains("setup.show()"))
-        XCTAssertEqual(app.components(separatedBy: "setup.show()").count, 2, "Settings opens only through showSettings")
+        XCTAssertTrue(show.contains("setup.show(tab: tab)"))
+        XCTAssertEqual(app.components(separatedBy: "setup.show(tab: tab)").count, 2, "Settings opens only through showSettings")
         let lazy = try XCTUnwrap(SourceText.block(after: "private lazy var setup: SetupWindowController = ", in: app))
         XCTAssertTrue(lazy.contains("setupBuilt = true"), "the first open is told apart")
     }

@@ -127,3 +127,12 @@ workspace once, best score first with ties by workspace number. If a window titl
 show its app and title. An app match shows one of its titles and a count of other windows
 when available. Otherwise list the distinct apps or "Empty". Use the last window scan
 without asking apps for titles as the person types. Return switches to the workspace.
+
+### Settings and late results on Mac
+
+Type `settings` followed by a pane name or a prefix, such as `settings perm`, to
+put matching panes first. Terms like `setup`, `accessibility`, `web agent` and
+`theme` also find panes among other results. Opening a pane changes no setting.
+The web agent chooser opens Launcher settings. An ordinary open still guides a
+new user to Permissions or General. In Install, changing the search immediately
+retires the old App Store rows, even when a previous query repeats.

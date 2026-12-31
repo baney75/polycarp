@@ -205,6 +205,7 @@ final class RoleSearchTests: XCTestCase {
         XCTAssertEqual(RoleSearch.ask("x", nil).role, .agent)
         let app = try SourceText.code("Sources/BaneySpaces/AppDelegate.swift")
         XCTAssertTrue(app.contains("RoleOpener.person(RoleRequest(role: .agent, prompt: $0, folder: self?.terminalFolder))"))
-        XCTAssertTrue(app.contains("self?.setup.model.tab = .defaults"))
+        XCTAssertTrue(item.contains("case .choose: self.actions.showSetup(.defaults)"))
+        XCTAssertTrue(app.contains("a.showSetup = { [weak self] tab in self?.showSettings(tab: tab) }"))
     }
 }

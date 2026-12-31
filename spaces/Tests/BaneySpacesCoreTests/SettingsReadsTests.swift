@@ -85,7 +85,7 @@ final class SettingsReadsTests: XCTestCase {
 
     func testOpeningTheWindowReadsOnce() throws {
         let setup = try read("Sources/BaneySpaces/Setup.swift")
-        let show = try body(setup, from: "    func show() {", to: "\n    }\n")
+        let show = try body(setup, from: "    func show(tab: SettingsTab? = nil) {", to: "\n    }\n")
         XCTAssertTrue(show.contains("model.readShown(opening: true)"))
         XCTAssertFalse(show.contains("model.reload()"), "show reads through readShown")
         XCTAssertFalse(show.contains("model.reloadParked()"), "show refreshed every window on any pane")
@@ -114,9 +114,11 @@ final class SettingsReadsTests: XCTestCase {
         let code = setup.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
         XCTAssertEqual(code.filter { $0.contains("SMAppService.mainApp.status") }.map { $0.trimmingCharacters(in: .whitespaces) },
                        ["private static func askLogin() -> SMAppService.Status { SMAppService.mainApp.status }"])
-        // The first model, `finish` (once, when setup ends), and the seam.
-        XCTAssertEqual(code.filter { $0.contains("askLogin") }.count, 4)
-        XCTAssertTrue(setup.contains("private static let firstLoginStatus = askLogin()"))
+        // Initializing Settings must not wait for the login item.
+        XCTAssertEqual(code.filter { $0.contains("askLogin") }.count, 3)
+        XCTAssertFalse(setup.contains("firstLoginStatus"))
+        XCTAssertTrue(setup.contains("@Published var openAtLogin: Bool?"))
+        XCTAssertTrue(setup.contains("if let enabled = model.openAtLogin"))
         XCTAssertTrue(setup.contains("SettingsWindowReads(ask: SetupModel.askLogin)"))
         XCTAssertTrue(setup.contains("SetupModel.askLogin() == .notRegistered"))
     }
