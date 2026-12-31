@@ -158,7 +158,7 @@ public enum Match {
     }
 
     /// The name's score, or `none` when it doesn't match.
-    static func score(_ q: Query.View, _ n: NameView) -> Int32 {
+    @inline(__always) static func score(_ q: Query.View, _ n: NameView) -> Int32 {
         let words = q.count
         guard words > 0 else { return 0 }
         var total: Int32 = 0
@@ -190,8 +190,77 @@ public enum Match {
 
     /// The best placement of one typed word in the name, or `none` if its letters aren't there in order.
     static func word(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32 {
+        #if BLOOD_LAUNCHER
+        if let score = bloodWord(q, n) { return score }
+        #endif
+        return swiftWord(q, n)
+    }
+
+    #if BLOOD_LAUNCHER
+    static func bloodWord(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView) -> Int32? {
         let m = q.count, len = n.chars.count
-        guard m <= len else { return none }
+        guard m > 0, m <= 4096, len <= 4096, n.bonus.count == len else { return nil }
+        if m > len { return none }
+        if m == 1 {
+            let j = Int(polycarp_initial(q[0], n.chars.baseAddress, len, n.bonus.baseAddress, len))
+            guard blood_last_trap_code() == 0 else { return nil }
+            if j == -1 { return n.chars.contains(q[0]) ? nil : none }
+            guard j >= 0, j < len, n.chars[j] == q[0] else { return nil }
+            func score(_ k: Int) -> Int32 {
+                letter + Int32(n.bonus[k]) * firstMultiplier - Int32(min(k, 16) / 4)
+            }
+            let winner = score(j)
+            if winner < letter + Int32(afterSpace) * firstMultiplier {
+                for k in 0..<len where n.chars[k] == q[0] && score(k) > winner { return nil }
+            }
+            return winner
+        }
+        // A two-letter query needs just the best preceding gap and the
+        // immediately preceding start. No verification buffers or rescans.
+        if m == 2 {
+            var best = none, open = none, previous = none
+            for j in 0..<len {
+                let b = n.bonus[j]
+                if j > 0, n.chars[j] == q[1] {
+                    if previous != none {
+                        best = max(best, previous + letter + Int32(max(consecutive, max(b, n.bonus[j - 1]))))
+                    }
+                    if open > none / 2 { best = max(best, open + letter + Int32(b)) }
+                }
+                open = max(open - gapExtend, previous - gapStart)
+                previous = n.chars[j] == q[0] ? letter + Int32(b) * firstMultiplier - Int32(min(j, 16) / 4) : none
+            }
+            if best == none { return none }
+            return checkedWord(q, n, expected: best)
+        }
+        var at = 0
+        for i in 0..<m {
+            let last = len - m + i
+            while at <= last, n.chars[at] != q[i] { at += 1 }
+            guard at <= last else { return none }
+            at += 1
+        }
+        // A prefix starting at the highest bonus attains the global ceiling.
+        // Otherwise independently verify optimality over the viable band.
+        let expected = at == m && n.bonus[0] == afterSpace
+            ? Int32(26 * m + 10) : swiftWord(q, n, checking: true)
+        return checkedWord(q, n, expected: expected)
+    }
+
+    private static func checkedWord(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView, expected: Int32) -> Int32? {
+        let len = n.chars.count, m = q.count
+        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: 2 * (len - m + 1)) { row in
+            let score = polycarp_word(q.baseAddress, m, n.chars.baseAddress, len, n.bonus.baseAddress, len,
+                                       row.baseAddress, row.count)
+            guard blood_last_trap_code() == 0, score != none else { return nil }
+            return score == expected ? score : nil
+        }
+    }
+    #endif
+
+    static func swiftWord(_ q: UnsafeBufferPointer<UInt32>, _ n: NameView, checking: Bool = false) -> Int32 {
+        let m = q.count, len = n.chars.count
+        guard m > 0, m <= len, n.bonus.count == len else { return none }
         let name = n.chars, bonus = n.bonus
         // Letters in order at all? Also finds the first column the match can start in.
         var at = 0, first = -1
@@ -205,7 +274,10 @@ public enum Match {
             withUnsafeTemporaryAllocation(of: Int8.self, capacity: len * 2) { run in
                 var prev = 0, cur = len
                 // First letter: anywhere it appears, its bonus doubled, a little less the later it starts.
-                for j in 0..<len {
+                // A verifier never reads columns a complete alignment cannot use.
+                // The stock scorer still visits every column for differential tests.
+                let columns = checking ? len - m + 1 : len
+                for j in 0..<columns {
                     if j >= first, name[j] == q[0] {
                         h[j] = letter + Int32(bonus[j]) * firstMultiplier - Int32(min(j, 16) / 4)
                         run[j] = bonus[j]
@@ -217,8 +289,9 @@ public enum Match {
                     let c = q[i]
                     // The best match of the last letter that leaves a gap before column j.
                     var open = none
-                    for j in 0..<len {
-                        if j >= 2 { open = max(open - gapExtend, h[prev + j - 2] - gapStart) }
+                    let lo = checking ? i : 0
+                    for j in lo..<(lo + columns) {
+                        if j >= (checking ? i + 1 : 2) { open = max(open - gapExtend, h[prev + j - 2] - gapStart) }
                         guard name[j] == c, j >= i else { h[cur + j] = none; continue }
                         var best = none
                         var carried: Int8 = 0
@@ -239,7 +312,7 @@ public enum Match {
                     swap(&prev, &cur)
                 }
                 var best = none
-                for j in 0..<len where h[prev + j] > best { best = h[prev + j] }
+                for j in (checking ? m - 1 : 0)..<len where h[prev + j] > best { best = h[prev + j] }
                 return best > none / 2 ? best : none
             }
         }
@@ -426,7 +499,16 @@ public struct LauncherIndex: Sendable {
         let forgiven = q.words.filter { $0.count >= Match.typoMinimum }.count
         var allowed = [Bool](repeating: true, count: 5)
         if let kinds { for k in 0..<5 { allowed[k] = kinds.contains(Kind(rawValue: k)!) } }
-        var best = [Int32](repeating: Match.none, count: entries.count)
+        // Names are adjacent by owner. Emit the best match once per hit,
+        // without allocating and rescanning a score for every absent entry.
+        var keys: [Int64] = []
+        var owner = -1, best = Match.none
+        func emit() {
+            guard owner >= 0 else { return }
+            let e = entries[owner]
+            let score = Int64(best) + Int64(q.isEmpty ? 0 : boost(e.id))
+            keys.append((score + (1 << 30)) << 32 | Int64(7 - e.kind.rawValue) << 24 | Int64(0xFF_FFFF - owner))
+        }
         q.withView { query in
             chars.withUnsafeBufferPointer { chars in
             bonus.withUnsafeBufferPointer { bonus in
@@ -438,9 +520,10 @@ public struct LauncherIndex: Sendable {
             owners.withUnsafeBufferPointer { owners in
             nameKinds.withUnsafeBufferPointer { nameKinds in
             allowed.withUnsafeBufferPointer { allowed in
-            best.withUnsafeMutableBufferPointer { best in
                 for k in 0..<masks.count {
-                    guard allowed[nameKinds[k]], (all & ~masks[k]).nonzeroBitCount <= forgiven else { continue }
+                    let missing = all & ~masks[k]
+                    if missing != 0 && (forgiven == 0 || missing.nonzeroBitCount > forgiven) { continue }
+                    if kinds != nil && !allowed[nameKinds[k]] { continue }
                     let name = Match.NameView(chars: UnsafeBufferPointer(rebasing: chars[charAt[k]..<charAt[k + 1]]),
                                               bonus: UnsafeBufferPointer(rebasing: bonus[charAt[k]..<charAt[k + 1]]),
                                               starts: UnsafeBufferPointer(rebasing: starts[startAt[k]..<startAt[k + 1]]),
@@ -448,17 +531,16 @@ public struct LauncherIndex: Sendable {
                     let s = Match.score(query, name)
                     guard s > Match.none else { continue }
                     let v = s - costs[k]
-                    if v > best[owners[k]] { best[owners[k]] = v }
+                    guard v > Match.none else { continue }
+                    if owners[k] != owner {
+                        emit()
+                        owner = owners[k]
+                        best = v
+                    } else { best = max(best, v) }
                 }
-            }}}}}}}}}}}
+            }}}}}}}}}}
         }
-        // One sortable key per hit: score, then kind (apps first), then place in the index.
-        var keys: [Int64] = []
-        for (i, b) in best.enumerated() where b > Match.none {
-            let e = entries[i]
-            let score = Int64(b) + Int64(q.isEmpty ? 0 : boost(e.id))
-            keys.append((score + (1 << 30)) << 32 | Int64(7 - e.kind.rawValue) << 24 | Int64(0xFF_FFFF - i))
-        }
+        emit()
         keys.sort(by: >)
         return keys.prefix(limit).map { key in
             let i = 0xFF_FFFF - Int(key & 0xFF_FFFF)
