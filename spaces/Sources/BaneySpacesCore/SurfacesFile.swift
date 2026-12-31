@@ -123,8 +123,7 @@ public struct SurfacesFailure: Error, Equatable, Sendable {
             "data": .object(["errors": .array(issues.map { .object(["path": .string($0.path), "message": .string($0.message)]) })]),
         ]
         error["suggestion"] = .string(suggestion ?? Self.suggestion(for: code))
-        // The theme envelope's `retry`: nothing here is busy, so trying the same call again never helps.
-        error["retry"] = .string("never")
+        error["retry"] = .string(code == "busy" ? "later" : "never")
         return .object(["ok": .bool(false), "error": .object(error)])
     }
 
@@ -210,43 +209,91 @@ public enum SurfacesOps {
         }
     }
 
-    /// `set <path> <value>`: checks the whole file with the change, then writes it at once. Nothing is written on a refusal.
-    public static func set(_ path: String, _ value: SurfaceValue, file: String) -> Result {
-        guard !path.isEmpty, path != "$" else { return .failure(.usage("set takes a path; `surfaces reset` starts the whole file over")) }
-        let k: [String]
-        switch keys(path) { case .failure(let f): return .failure(f); case .success(let got): k = got }
-        if SurfaceField.byPath[path] == nil, value.object == nil {
-            return .failure(SurfacesFailure("invalid_value", "\(path) is a group: its value must be an object of its fields, not \(value.kind)",
-                                            issues: [SurfacesIssue(path, "must be an object, not \(value.kind)")]))
+    /// Lock the directory, which stays put when the file is atomically replaced.
+    /// Refuse contention promptly, including a UI edit racing an agent.
+    static func withWriter(_ file: String, edit: () -> Result) -> Result {
+        let dir = URL(fileURLWithPath: file).deletingLastPathComponent()
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        catch { return .failure(SurfacesFailure("io_error", "\(error)")) }
+        let fd = open(dir.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return .failure(SurfacesFailure("io_error", "can't open \(display(dir.path)): \(String(cString: strerror(errno)))")) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            if errno == EWOULDBLOCK { return .failure(SurfacesFailure("busy", "another settings change is in progress", suggestion: "Retry the change.")) }
+            return .failure(SurfacesFailure("io_error", "can't lock \(display(dir.path)): \(String(cString: strerror(errno)))"))
         }
-        // A value retired with workspace purposes reads from an old file, but is never written again.
+        return edit()
+    }
+
+    public static func set(_ path: String, _ value: SurfaceValue, file: String) -> Result {
+        update([(path, value)], file: file, batch: false, preview: false)
+    }
+
+    /// Only leaves are legal in a batch. This prevents a parent replacement from
+    /// erasing sibling edits or fields written by a newer version.
+    public static func apply(_ edits: [(String, SurfaceValue)], file: String, preview: Bool = false) -> Result {
+        update(edits, file: file, batch: true, preview: preview)
+    }
+
+    private static func update(_ edits: [(String, SurfaceValue)], file: String, batch: Bool, preview: Bool) -> Result {
+        guard let (path, value) = edits.first else { return .failure(.usage("apply needs at least one field")) }
+        var patch = SurfaceValue.object([:])
+        var fields: [String: SurfaceValue] = [:]
+        for (name, v) in edits {
+            guard !name.isEmpty, name != "$" else { return .failure(.usage("choose a field; `surfaces reset` starts the whole file over")) }
+            let k: [String]
+            switch keys(name) { case .failure(let f): return .failure(f); case .success(let got): k = got }
+            if batch {
+                guard SurfaceField.byPath[name] != nil, name != "version" else { return .failure(.usage("choose a field under \(name), not a group or version")) }
+                guard fields[name] == nil else { return .failure(.usage("duplicate field: \(name)")) }
+                fields[name] = v
+            } else if SurfaceField.byPath[name] == nil, v.object == nil {
+                return .failure(SurfacesFailure("invalid_value", "\(name) is a group: its value must be an object of its fields, not \(v.kind)",
+                                                issues: [SurfacesIssue(name, "must be an object, not \(v.kind)")]))
+            }
+            patch = patch.setting(k, to: v)
+        }
         var retired: [SurfacesIssue] = []
-        _ = SurfaceCheck.retire(SurfaceValue.object([:]).setting(k, to: value), warnings: &retired)
+        _ = SurfaceCheck.retire(patch, warnings: &retired)
         if let first = retired.first {
             let why = "\(first.path): \(first.message.components(separatedBy: ";")[0]), so it can't be set"
-            return .failure(SurfacesFailure("invalid_value", why, suggestion: "run `surfaces schema` for what \(path) takes", issues: retired))
+            return .failure(SurfacesFailure("invalid_value", why, issues: retired))
         }
-        var tree: SurfaceValue
-        switch editable(file) { case .failure(let f): return .failure(f); case .success(let t): tree = t }
-        tree = tree.setting(k, to: value)
-        if tree.at(["version"]) == nil { tree = tree.setting(["version"], to: .number(Double(Surfaces.version))) }
-        switch Surfaces.check(tree) {
-        case .failure(let e):
-            let mine = e.issues.filter { $0.path == path || $0.path.hasPrefix(path + ".") || $0.path.hasPrefix(path + "[") }
-            let message = mine.isEmpty ? "the file has other errors, so \(path) was not set: \(e.summary)" : "\(mine[0])"
-            return .failure(SurfacesFailure("invalid_value", message,
-                                            suggestion: mine.isEmpty ? "fix or `surfaces reset` the paths listed, then set again" : "run `surfaces schema` for what \(path) takes",
-                                            issues: e.issues))
-        case .success(let c):
-            do { try SurfacesFile.write(tree, to: file) } catch { return .failure(SurfacesFailure("io_error", "\(error)")) }
-            var data: [String: SurfaceValue] = ["path": .string(path), "value": value, "file": .string(display(file))]
-            if !c.warnings.isEmpty { data["warnings"] = issues(c.warnings) }
-            return .success(.object(data))
+
+        func edit() -> Result {
+            var tree: SurfaceValue
+            switch editable(file) { case .failure(let f): return .failure(f); case .success(let t): tree = t }
+            for (name, v) in edits { tree = tree.setting(name.split(separator: ".").map(String.init), to: v) }
+            if tree.at(["version"]) == nil { tree = tree.setting(["version"], to: .number(Double(Surfaces.version))) }
+            switch Surfaces.check(tree) {
+            case .failure(let e):
+                let mine = e.issues.first { $0.path == path || $0.path.hasPrefix(path + ".") || $0.path.hasPrefix(path + "[") }
+                let message = batch ? e.summary : mine?.description ?? "the file has other errors, so \(path) was not set: \(e.summary)"
+                return .failure(SurfacesFailure("invalid_value", message, issues: e.issues))
+            case .success(let c):
+                let text = tree.json(pretty: true) + "\n"
+                guard text.utf8.count <= SurfacesFile.maxBytes else {
+                    return .failure(SurfacesFailure("io_error", "the file would be over \(SurfacesFile.maxBytes) bytes"))
+                }
+                if !preview {
+                    do { try SurfacesFile.write(text: text, to: file, limit: SurfacesFile.maxBytes, mode: 0o644) }
+                    catch { return .failure(SurfacesFailure("io_error", "\(error)")) }
+                }
+                var data: [String: SurfaceValue] = batch ? ["changes": .object(fields), "preview": .bool(preview)] : ["path": .string(path), "value": value]
+                data["file"] = .string(display(file))
+                if !c.warnings.isEmpty { data["warnings"] = issues(c.warnings) }
+                return .success(.object(data))
+            }
         }
+        return preview ? edit() : withWriter(file, edit: edit)
     }
 
     /// `reset [path]`: the path back to its default (it leaves the file), or the whole file when no path is given.
     public static func reset(_ path: String?, file: String) -> Result {
+        withWriter(file) { resetLocked(path, file: file) }
+    }
+
+    private static func resetLocked(_ path: String?, file: String) -> Result {
         var tree: SurfaceValue
         let k: [String]
         if path == nil || path == "" || path == "$" {

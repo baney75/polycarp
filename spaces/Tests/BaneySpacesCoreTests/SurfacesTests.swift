@@ -256,6 +256,55 @@ final class SurfacesTests: XCTestCase {
     }
 
     // MARK: Edits
+    func testPreviewAndApplyKeepFutureFieldsAndValidateTheFinalCombination() throws {
+        let edits: [(String, SurfaceValue)] = [("bar.height", .number(30)), ("bar.style", .string("glass"))]
+        let preview = try SurfacesOps.apply(edits, file: file, preview: true).get()
+        XCTAssertEqual(preview.at(["preview"]), .bool(true))
+        XCTAssertEqual(preview.at(["changes", "bar.height"]), .number(30))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+        let before = #"{"bar":{"future":{"a":1},"height":24},"idle":{"enabled":true}}"#
+        try before.write(toFile: file, atomically: true, encoding: .utf8)
+        _ = try SurfacesOps.apply(edits, file: file, preview: true).get()
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), before)
+        _ = try SurfacesOps.apply(edits, file: file).get()
+        guard case .document(let d) = SurfacesFile.load(path: file) else { return XCTFail() }
+        XCTAssertEqual(d.tree.at(["bar", "future", "a"]), .number(1))
+        XCTAssertTrue(d.surfaces.idle.enabled)
+        XCTAssertEqual(d.surfaces.bar.height, 30)
+        XCTAssertEqual(d.surfaces.bar.style, .glass)
+        _ = try SurfacesOps.apply([("tiling.keys.float", .string("ctrl+opt+X")), ("tiling.keys.flip", .string("ctrl+opt+Y"))], file: file).get()
+        XCTAssertThrowsError(try SurfacesOps.set("tiling.keys.flip", .string("ctrl+opt+X"), file: file).get())
+        _ = try SurfacesOps.apply([("tiling.keys.float", .string("ctrl+opt+Y")), ("tiling.keys.flip", .string("ctrl+opt+X"))], file: file).get()
+    }
+
+    func testBadBatchNeverLeavesAPartialEdit() throws {
+        let valid = ("bar.style", SurfaceValue.string("glass"))
+        let bad: [(String, SurfaceValue)] = [("bar.height", .number(99)), ("bar.hieght", .number(30)), valid,
+            ("bar", .object([:])), ("menu.hidden", .array([.string("dock")])), ("version", .number(2)), ("", .null)]
+        for item in bad {
+            XCTAssertThrowsError(try SurfacesOps.apply([valid, item], file: file).get())
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+        }
+        let original = #"{"bar":{"height":24}}"#
+        try original.write(toFile: file, atomically: true, encoding: .utf8)
+        for item in bad {
+            XCTAssertThrowsError(try SurfacesOps.apply([valid, item], file: file).get())
+            XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), original)
+        }
+    }
+
+    func testASecondWriterCannotOverwriteAnEditInProgress() throws {
+        _ = try SurfacesOps.withWriter(file) {
+            for r in [SurfacesOps.apply([("bar.height", .number(30))], file: file),
+                      SurfacesOps.set("bar.style", .string("glass"), file: file), SurfacesOps.reset(nil, file: file)] {
+                guard case .failure(let f) = r, f.code == "busy" else { XCTFail("expected busy, got \(r)"); continue }
+            }
+            return .success(.null)
+        }.get()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+        _ = try SurfacesOps.apply([("bar.height", .number(30))], file: file).get()
+    }
+
 
     func testASetThatFailsWritesNothingAndSaysWhy() throws {
         _ = SurfacesOps.set("bar.height", .number(30), file: file)

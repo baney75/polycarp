@@ -57,10 +57,7 @@ final class TilingSettings: ObservableObject {
         let writes = tiling.keyWrites(giving: name, text), chord = KeyChord(text)
         if let chord { for (other, c) in tiling.keys where c == chord { tiling.keys[other] = nil } }
         tiling.keys[name] = chord
-        write {
-            for w in writes { if let failure = SurfacesOps.set(w.path, w.value, file: SurfacesFile.path()).failure { return failure } }
-            return nil
-        }
+        write { SurfacesOps.apply(writes, file: SurfacesFile.path()).failure }
     }
 
     private func write(_ go: @escaping () -> String?) {

@@ -698,6 +698,10 @@ public enum PaperOps {
 
     /// Edits the file's tree, checks it whole, writes it once, then prunes the pictures no paper names.
     private static func write(file: String, store: PaperStore, _ edit: (SurfaceValue) -> SurfaceValue) -> Result {
+        SurfacesOps.withWriter(file) { writeLocked(file: file, store: store, edit) }
+    }
+
+    private static func writeLocked(file: String, store: PaperStore, _ edit: (SurfaceValue) -> SurfaceValue) -> Result {
         var tree: SurfaceValue
         switch SurfacesOps.editable(file) { case .failure(let f): return .failure(f); case .success(let t): tree = t }
         tree = edit(tree)
