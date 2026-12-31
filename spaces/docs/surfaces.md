@@ -20,6 +20,26 @@ with a warning and the rest applies; `surfaces set dock.*` is refused.
 - `polycarp-spaces surfaces schema` prints the JSON Schema (draft 2020-12) with every field, its default and its rules.
 - To change the wallpaper, use `polycarp-spaces paper` ([Paper](#paper-the-desktop-the-new-tab-and-the-idle-screen-in-one-command)): it takes a picture, a URL, a color or a scene and writes the `paper` fields for you.
 
+## Change several settings together
+
+Run this locally to preview changes without writing a file. Remove `--dry-run` to save.
+
+```sh
+polycarp-spaces surfaces apply --dry-run bar.style=glass bar.height=30 'bar.modules.center=["clock","date"]' --json
+```
+
+Each argument names one field. Use JSON for arrays, numbers, booleans and quoted
+strings. Plain text works too. A field may appear once. Changes are checked
+together and written in one replacement. A refusal leaves the file alone.
+A `busy` reply means another writer has the file. Retry after it finishes.
+Before editing, run `surfaces get <path> --json` for each field. Save both
+`data.set` and `data.value`. To undo, apply all saved values together,
+including inherited ones, then run `surfaces reset <path>` for each field
+whose saved `set` was false. This restores ownership before removing overrides.
+For example, if Float had X and Flip inherited R before a swap, run
+`surfaces apply tiling.keys.float=ctrl+opt+X tiling.keys.flip=ctrl+opt+R`
+and then `surfaces reset tiling.keys.flip`.
+
 ## Commands
 
 ```sh

@@ -1,6 +1,6 @@
 ---
 name: polycarp-spaces
-description: See and drive what's open on Donovan's Mac through BaneySpaces - the session engine (every terminal split, browser tab and agent app in one list, with the workspace each is on), the agent workspace (list its windows, move a window there) and his Contacts (find a person, open a call, FaceTime, a Messages draft or an email to them). Use to find which terminal or tab holds something, open a URL, type into another Ghostty terminal, flag a terminal as needing him, keep an agent's windows off his workspaces, or set up a call or message he asked for. Faster and safer than screenshots. Also use it to change what Polycarp's surfaces show (top bar, desktop scene and verse, status menu, new tab page, idle screen) through `surfaces get|set|reset`, and to set the wallpaper, new tab background or idle background (a picture, URL, color or scene) through `paper set|get|reset`. Also use it to see or choose which app Polycarp opens for a job (default browser, terminal, AI agent, mail and the rest) through `defaults get|candidates|set|reset`, and to open one with `open <role>`. It does not click or type into apps.
+description: See and drive what's open on Donovan's Mac through BaneySpaces - the session engine (every terminal split, browser tab and agent app in one list, with the workspace each is on), the agent workspace (list its windows, move a window there) and his Contacts (find a person, open a call, FaceTime, a Messages draft or an email to them). Use to find which terminal or tab holds something, open a URL, type into another Ghostty terminal, flag a terminal as needing him, keep an agent's windows off his workspaces, or set up a call or message he asked for. Faster and safer than screenshots. Also use it to change what Polycarp's surfaces show (top bar, desktop scene and verse, status menu, new tab page, idle screen) through `surfaces get|set|apply|reset`, and to set the wallpaper, new tab background or idle background (a picture, URL, color or scene) through `paper set|get|reset`. Also use it to see or choose which app Polycarp opens for a job (default browser, terminal, AI agent, mail and the rest) through `defaults get|candidates|set|reset`, and to open one with `open <role>`. It does not click or type into apps.
 ---
 
 # BaneySpaces
@@ -54,6 +54,8 @@ only when Donovan asks for a change to how a surface looks or behaves; a running
 ```sh
 baneyspaces surfaces schema                      # every field, its default and what it takes: read it first
 baneyspaces surfaces get bar --json              # what is in force now (the file over the defaults)
+baneyspaces surfaces apply --dry-run bar.style=glass bar.height=30 --json
+baneyspaces surfaces apply bar.style=glass bar.height=30 --json
 baneyspaces surfaces set bar.style glass         # checked, then written whole; a refusal writes nothing
 baneyspaces surfaces set bar.modules '{"left":["mark","workspaces"],"center":["hour"],"right":["clock"]}'
 baneyspaces surfaces reset bar.style             # back to the default

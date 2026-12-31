@@ -133,17 +133,7 @@ extension Tiling {
 
     /// The two lists in surfaces.json; what went wrong. Off the main thread.
     static func write(from was: TilingOptions, to next: TilingOptions) -> String? {
-        var failed: String?
-        func set(_ path: String, _ old: Set<Int>, _ new: Set<Int>) {
-            guard old != new, failed == nil else { return }
-            let list = SurfaceValue.array(new.sorted().map { .string(String($0)) })
-            if case .failure(let f) = SurfacesOps.set(path, list, file: SurfacesFile.path()) { failed = f.message }
-        }
-        // The list that loses the workspace first, so no version of the file names it in both.
-        if next.on.count < was.on.count { set("tiling.on", was.on, next.on) }
-        set("tiling.off", was.off, next.off)
-        if next.on.count >= was.on.count { set("tiling.on", was.on, next.on) }
-        return failed
+        SurfacesOps.applyTiling(from: was, to: next, file: SurfacesFile.path()).failure
     }
 
     private func cross(_ d: TileDirection, from n: Int, carrying id: WindowID?) -> String? {
