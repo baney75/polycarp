@@ -54,10 +54,10 @@ final class TilingSettings: ObservableObject {
     }
 
     func setKey(_ name: String, _ text: String) {
-        let writes = tiling.keyWrites(giving: name, text), chord = KeyChord(text)
+        let previous = tiling, chord = KeyChord(text)
         if let chord { for (other, c) in tiling.keys where c == chord { tiling.keys[other] = nil } }
         tiling.keys[name] = chord
-        write { SurfacesOps.apply(writes, file: SurfacesFile.path()).failure }
+        write { SurfacesOps.setKey(name, text, from: previous, file: SurfacesFile.path()).failure }
     }
 
     private func write(_ go: @escaping () -> String?) {

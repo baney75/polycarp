@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import unittest
+
+check = unittest.TestCase()
 
 with tempfile.TemporaryDirectory() as directory:
     file = Path(directory) / "missing" / "surfaces.json"
@@ -14,21 +17,22 @@ with tempfile.TemporaryDirectory() as directory:
             [".build/debug/baneyspaces-cli", "surfaces", "apply", *args, "--json"],
             env=env, capture_output=True, text=True, check=False,
         )
-        assert result.returncode == status, result
+        check.assertEqual(result.returncode, status, result)
         reply = json.loads(result.stdout)
-        assert reply["ok"] == (status == 0), reply
+        check.assertEqual(reply["ok"], status == 0, reply)
         return reply["error"]["code"] if status else reply["data"]["preview"]
 
     edits = ["bar.style=glass", "bar.height=30"]
-    assert apply("--dry-run", *edits)
-    assert apply(*edits[:1], "bar.height=99", status=1) == "invalid_value"
-    assert not file.parent.exists()
-    assert not apply(*edits)
-    assert json.loads(file.read_bytes())["bar"] == {"style": "glass", "height": 30}
+    check.assertTrue(apply("--dry-run", *edits))
+    for flags in [[], ["--dry-run"]]:
+        check.assertEqual(apply(*flags, edits[0], "bar.height=99", status=1), "invalid_value")
+    check.assertFalse(file.parent.exists())
+    check.assertFalse(apply(*edits))
+    check.assertEqual(json.loads(file.read_bytes())["bar"], {"style": "glass", "height": 30})
     before = file.read_bytes()
-    assert apply("bar.height=24", "--dry-run")
-    assert file.read_bytes() == before
+    check.assertTrue(apply("bar.height=24", "--dry-run"))
+    check.assertEqual(file.read_bytes(), before)
     for bad in [[], ["bar.height"], ["bar.height="], ["bar.style=\"glass"], ["bar.modules.left=["]]:
-        assert apply(*bad, status=2) == "invalid_args"
-        assert file.read_bytes() == before
+        check.assertEqual(apply(*bad, status=2), "invalid_args")
+        check.assertEqual(file.read_bytes(), before)
     print("surfaces apply CLI passed")

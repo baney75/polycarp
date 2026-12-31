@@ -295,6 +295,22 @@ final class SurfacesTests: XCTestCase {
         XCTAssertEqual(try SurfacesOps.get("tiling.on", file: file).get().at(["value"]), changed)
     }
 
+    func testQueuedShortcutTransferPreservesAnInterveningChange() throws {
+        let key = "tiling.keys.float"
+        _ = try SurfacesOps.set(key, .string("ctrl+opt+X"), file: file).get()
+        guard case .document(let d) = SurfacesFile.load(path: file) else { return XCTFail() }
+        let was = d.surfaces.tiling
+        _ = try SurfacesOps.apply([(key, .string("ctrl+opt+Y"))], file: file).get()
+        guard case .failure(let f) = SurfacesOps.setKey("flip", "ctrl+opt+X", from: was, file: file) else { return XCTFail() }
+        XCTAssertEqual(f.code, "busy")
+        XCTAssertEqual(try SurfacesOps.get(key, file: file).get().at(["value"]), .string("ctrl+opt+Y"))
+        XCTAssertEqual(try SurfacesOps.get("tiling.keys.flip", file: file).get().at(["set"]), .bool(false))
+        try #"{"bar":{"height":99}}"#.write(toFile: file, atomically: true, encoding: .utf8)
+        guard case .failure(let bad) = SurfacesOps.setKey("flip", "ctrl+opt+X", from: was, file: file) else { return XCTFail() }
+        XCTAssertEqual(bad.code, "invalid_value")
+        XCTAssertEqual(bad.issues.first?.path, "bar.height")
+    }
+
     func testInvalidBatchDoesNotCreateASettingsFolder() {
         let parent = dir.appendingPathComponent("missing")
         let path = parent.appendingPathComponent("surfaces.json").path
@@ -307,13 +323,17 @@ final class SurfacesTests: XCTestCase {
         let bad: [(String, SurfaceValue)] = [("bar.height", .number(99)), ("bar.hieght", .number(30)), valid,
             ("bar", .object([:])), ("menu.hidden", .array([.string("dock")])), ("version", .number(2)), ("", .null)]
         for item in bad {
-            XCTAssertThrowsError(try SurfacesOps.apply([valid, item], file: file).get())
+            for preview in [true, false] {
+                XCTAssertThrowsError(try SurfacesOps.apply([valid, item], file: file, preview: preview).get())
+            }
             XCTAssertFalse(FileManager.default.fileExists(atPath: file))
         }
         let original = #"{"bar":{"height":24}}"#
         try original.write(toFile: file, atomically: true, encoding: .utf8)
         for item in bad {
-            XCTAssertThrowsError(try SurfacesOps.apply([valid, item], file: file).get())
+            for preview in [true, false] {
+                XCTAssertThrowsError(try SurfacesOps.apply([valid, item], file: file, preview: preview).get())
+            }
             XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), original)
         }
     }

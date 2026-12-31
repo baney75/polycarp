@@ -241,11 +241,21 @@ public enum SurfacesOps {
             changes.append((path, .array(new.sorted().map { .string(String($0)) })))
         }
         if changes.isEmpty { return .success(.null) }
-        return update(changes, file: file, batch: true, preview: false, expected: was)
+        return update(changes, file: file, batch: true, preview: false) {
+            $0.on == was.on && $0.off == was.off && $0.enabled == was.everywhere
+        }
+    }
+
+    public static func setKey(_ name: String, _ text: String, from was: Surfaces.Tiling, file: String) -> Result {
+        let changes = was.keyWrites(giving: name, text)
+        return update(changes, file: file, batch: true, preview: false) { current in
+            current.keys[name] == was.keys[name] &&
+                current.keyWrites(giving: name, text).map(\.path) == changes.map(\.path)
+        }
     }
 
     private static func update(_ edits: [(String, SurfaceValue)], file: String, batch: Bool, preview: Bool,
-                               expected: TilingOptions? = nil) -> Result {
+                               expected: ((Surfaces.Tiling) -> Bool)? = nil) -> Result {
         guard let (path, value) = edits.first else { return .failure(.usage("apply needs at least one field")) }
         var patch = SurfaceValue.object([:])
         var fields: [String: SurfaceValue] = [:]
@@ -274,9 +284,12 @@ public enum SurfacesOps {
             var tree: SurfaceValue
             switch editable(file) { case .failure(let f): return .failure(f); case .success(let t): tree = t }
             if let expected {
-                guard case .success(let checked) = Surfaces.check(tree),
-                      checked.surfaces.tiling.on == expected.on, checked.surfaces.tiling.off == expected.off,
-                      checked.surfaces.tiling.enabled == expected.everywhere else {
+                let tiling: Surfaces.Tiling
+                switch Surfaces.check(tree) {
+                case .failure(let e): return .failure(SurfacesFailure("invalid_value", e.summary, issues: e.issues))
+                case .success(let checked): tiling = checked.surfaces.tiling
+                }
+                guard expected(tiling) else {
                     return .failure(SurfacesFailure("busy", "tiling settings changed while saving", suggestion: "Refresh and retry."))
                 }
             }

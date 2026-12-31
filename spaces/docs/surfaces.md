@@ -33,8 +33,12 @@ strings. Plain text works too. A field may appear once. Changes are checked
 together and written in one replacement. A refusal leaves the file alone.
 A `busy` reply means another writer has the file. Retry after it finishes.
 Before editing, run `surfaces get <path> --json` for each field. Save both
-`data.set` and `data.value`. To undo, reapply values with `set: true` and
-use `surfaces reset <path>` for fields with `set: false`.
+`data.set` and `data.value`. To undo, apply all saved values together,
+including inherited ones, then run `surfaces reset <path>` for each field
+whose saved `set` was false. This restores ownership before removing overrides.
+For example, if Float had X and Flip inherited R before a swap, run
+`surfaces apply tiling.keys.float=ctrl+opt+X tiling.keys.flip=ctrl+opt+R`
+and then `surfaces reset tiling.keys.flip`.
 
 ## Commands
 
