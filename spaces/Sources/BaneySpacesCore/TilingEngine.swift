@@ -330,8 +330,11 @@ public struct TilingEngine: Equatable, Sendable {
                 continue
             }
             let there = Self.near(now, a.target)
-            let stuckAtStage = a.staged && Self.near(now, CGRect(origin: a.target.origin, size: CGSize(
-                width: min(a.from.width, a.target.width), height: min(a.from.height, a.target.height))))
+            // A grid can round the shrinking axis during staging. Grade the missing growth independently.
+            let stuckAtStage = a.staged && abs(now.minX - a.target.minX) <= Self.close
+                && abs(now.minY - a.target.minY) <= Self.close
+                && ((a.target.width - now.width > Self.grid && abs(now.width - a.from.width) <= Self.close)
+                    || (a.target.height - now.height > Self.grid && abs(now.height - a.from.height) <= Self.close))
             if (a.incomplete || stuckAtStage) && !there {
                 // A prerequisite was dropped. Count this attempt, but never learn a floor from the staging size.
                 if a.tries < Self.mostTries { learned = true }

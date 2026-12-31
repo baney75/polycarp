@@ -92,6 +92,63 @@ final class FrameStepsTests: XCTestCase {
         }
     }
 
+    func testRoundedStageOnlyRetriesSubstantialMissingGrowth() throws {
+        let d = r(0, 0, 1000, 1000), a = r(700, 0, 300, 800)
+        for width: CGFloat in [310, 324, 800] {
+            let target = r(0, 700, width, 300)
+            var f = FakeWindows(area: target)
+            f.engine.apply(FakeWindows.options { $0.gaps = TileGaps(inner: 0, outer: 0) })
+            f.open(1, frame: a)
+            let first = try XCTUnwrap(f.engine.plan(f.shot).first)
+            XCTAssertEqual(first.to, target)
+            var frame = a
+            let result = FrameSteps.deliver(from: a, to: target, display: d, origin: { frame.origin }, size: { frame.size },
+                move: { frame.origin = $0; return true }, resize: { _ in
+                    // Width stays on a 300-point cell boundary or the last size message is lost.
+                    frame.size = CGSize(width: 300, height: width == 800 ? 296 : 300)
+                    return true
+                })
+            XCTAssertEqual(result, .staged)
+            f.engine.flying([1], staged: [1])
+            f.wins[1]!.w.frame = frame
+            XCTAssertEqual(f.engine.landed([1: frame]), width == 800)
+            f.look()
+            XCTAssertEqual(f.log.count, width == 800 ? 1 : 0)
+            if width == 800 {
+                let retry = try XCTUnwrap(f.log.first?.0)
+                XCTAssertEqual(FrameSteps.order(from: retry.from, to: retry.to, display: d), [.size])
+                XCTAssertEqual(f.wins[1]!.w.frame, target)
+            }
+            XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+        }
+    }
+
+    func testAdjustmentCanInvalidateEvenWhenBothPlannedIntermediatesFit() {
+        let d = r(0, 0, 1000, 1000), b = r(600, 0, 400, 300)
+        for a in [r(0, 0, 400, 500), r(0, 0, 300, 300)] {
+            var frame = a, history: [CGRect] = []
+            let result = FrameSteps.deliver(from: a, to: b, display: d, origin: { frame.origin }, size: { frame.size },
+                move: { p in
+                    frame.origin = CGPoint(x: p.x + 8, y: p.y)
+                    history.append(frame)
+                    return true
+                }, resize: { size in
+                    frame.size = CGSize(width: size.width + 8, height: size.height)
+                    history.append(frame)
+                    return true
+                })
+            XCTAssertEqual(result, .incomplete)
+            XCTAssertEqual(history, [a.width == 400 ? r(0, 0, 408, 300) : r(608, 0, 300, 300)])
+            XCTAssertTrue(history.allSatisfy { d.contains($0) })
+        }
+    }
+
+    func testOutlyingEndpointsRetainHalfPointTolerance() {
+        let d = r(0, 0, 1000, 1000), a = r(700, 0, 300.5, 800), b = r(0, 200.5, 800, 799.5)
+        XCTAssertEqual(FrameSteps.order(from: a, to: b, display: d), [.position, .size])
+        XCTAssertEqual(FrameSteps.order(from: b, to: a, display: d), [.size, .position])
+    }
+
     func testDispatchedFailuresCountEvenIfAXTimesOut() {
         XCTAssertEqual(FrameSteps.Delivery.interrupted.accounting(dispatched: false), .interrupted)
         let a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
@@ -127,7 +184,10 @@ final class FrameStepsTests: XCTestCase {
         XCTAssertEqual(FrameSteps.order(from: r(700, 0, 300, 300.5), to: b, display: d), [.stage, .position, .size])
     }
 
-    func testProductionDispatchAndTrappedOrUnknownResults() {
+    func testProductionDispatchAndTrappedOrUnknownResults() throws {
+        let source = try SourceText.code("Sources/BaneySpacesCore/FrameSteps.swift")
+        let entry = try XCTUnwrap(SourceText.block(after: "public static func order(", in: source))
+        XCTAssertTrue(entry.contains("select(from: from, to: to, display: display, native: bloodPlan)"))
         let a = r(0, 0, 500, 300), b = r(100, 0, 500, 300)
         var invoked = 0
         let chosen = FrameSteps.select(from: a, to: b, display: display) { _, _, _ in invoked += 1; return .resize }

@@ -67,8 +67,10 @@ public enum FrameSteps {
         guard let display else { return sameSize ? .move : sameOrigin ? .resize : .legacy }
         // Between the two messages: moved first it has its old size at the new place; sized first, the new size here.
         let moved = CGRect(origin: to.origin, size: from.size), sized = CGRect(origin: from.origin, size: to.size)
-        let movedFits = fits(moved, display), sizedFits = fits(sized, display)
         let bounded = fits(from, display) && fits(to, display)
+        // Keep the old half-point tolerance for a transition that already starts or ends outside.
+        let limit = bounded ? display : display.insetBy(dx: -0.5, dy: -0.5)
+        let movedFits = fits(moved, limit), sizedFits = fits(sized, limit)
         if sameSize && (!bounded || movedFits) { return .move }
         if sameOrigin && (!bounded || sizedFits) { return .resize }
         switch (movedFits, sizedFits) {
@@ -77,9 +79,10 @@ public enum FrameSteps {
         case (false, false): return bounded ? .staged : .legacy
         case (true, true):
             // Both stay on the display: the one drawn inside the new frame, else inside the old one.
-            if fits(moved, to) { return .moveFirst }
-            if fits(sized, to) { return .resizeFirst }
-            return fits(sized, from) ? .resizeFirst : .moveFirst
+            let destination = bounded ? to : to.insetBy(dx: -0.5, dy: -0.5)
+            if fits(moved, destination) { return .moveFirst }
+            if fits(sized, destination) { return .resizeFirst }
+            return fits(sized, bounded ? from : from.insetBy(dx: -0.5, dy: -0.5)) ? .resizeFirst : .moveFirst
         }
     }
 
@@ -95,7 +98,8 @@ extension FrameSteps {
         }
     }
 
-    /// Check the previous message only when dropping it could push the next frame past the edge.
+    /// A successful AX call can still round or adjust its value. Read the one component the
+    /// next message depends on, even when both of the planned intermediate frames would fit.
     /// A rejected prerequisite still consumed an attempt. Settle it before replanning.
     public static func deliver(from: CGRect, to: CGRect, display: CGRect?,
                                origin: () -> CGPoint?, size: () -> CGSize?,
@@ -107,13 +111,13 @@ extension FrameSteps {
             case .stage:
                 guard resize(CGSize(width: min(from.width, to.width), height: min(from.height, to.height))) else { return .interrupted }
             case .position:
-                if index > 0, let screen, !fits(CGRect(origin: to.origin, size: from.size), screen) {
+                if index > 0, let screen {
                     guard let actual = size(), actual.width > 0, actual.height > 0,
                           fits(CGRect(origin: to.origin, size: actual), screen) else { return .incomplete }
                 }
                 guard move(to.origin) else { return .interrupted }
             case .size:
-                if index > 0, let screen, !fits(CGRect(origin: from.origin, size: to.size), screen) {
+                if index > 0, let screen {
                     guard let actual = origin(), fits(CGRect(origin: actual, size: to.size), screen) else { return .incomplete }
                 }
                 guard resize(to.size) else { return .interrupted }
