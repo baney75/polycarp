@@ -55,6 +55,11 @@ Tiling is busy only while it asks apps (`question`) or writes frames (`write`). 
 as soon as that ask or write returns, not after the settle. The settle only reports where windows landed. A settle
 reports a window only while its own write is that window's latest; a window a newer write took is the newer settle's.
 
+A size that arrives at the unchanged old origin gets a position retry. Sample after 16, 32 and 48 ms,
+then every 35 ms for a slow app. After a successful tile, recheck only that write’s current windows at
+80 and 250 ms. A loss of more than 24 points of width or height asks for a fresh plan within the usual
+three tries. A press, switch or newer write cancels confirmation. There is no polling at rest.
+
 ### R-TS5 A frame in flight is not asked for again
 While a frame is in flight to a target, a plan that wants the same target for that window asks nothing and uses up
 none of its tries. A plan that wants another target asks at once. The settle ends the flight however it ends (landed,

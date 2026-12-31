@@ -44,7 +44,7 @@ usage: \(me) <command>
   set <setting> <value>       appearance.theme omarchy|baneyspaces|minimal or appearance.palette auto|<name>;
                               applies at once, no restart
   get [setting]               read one setting, or both
-  surfaces get|set|reset|schema|validate [--json]
+  surfaces get|set|apply|reset|schema|validate [--json]
                               the one file every surface reads: bar, desktop, menu,
                               new tab, idle screen (surfaces help, docs/surfaces.md)
   paper set <what> [--on desktop,newtab,idle|all] | get | reset [--on ...] [--json]
