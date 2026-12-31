@@ -9,7 +9,7 @@ import BaneySpacesCore
 /// can't make BaneySpaces lose track of it.
 final class Spaces {
     var model = Workspaces()
-    private var saved: SavedFrames
+    private(set) var saved: SavedFrames
     private var windows: [WindowID: Window] = [:]
     private(set) var switching = false { didSet { updateGate() } }
     /// Set once the target workspace's windows are shown and focused (`done`) while leaving windows park in the background.
@@ -18,6 +18,9 @@ final class Spaces {
     private func updateGate() { Window.gate.set(shut: switching && !parking) }
     /// Last WindowServer snapshot captured by `refresh`, reused by `fullScreen(among:)` and `scanStart`.
     private var lastSnapshot: Windows.Snapshot?
+    // Absence of a scheduled retry does not imply a layout was restored.
+    private enum Acquisition { case suspended, reading, waiting(DispatchWorkItem, remaining: Int), exhausted, ready }
+    private var acquisition = Acquisition.suspended
     private var reusableSnapshot: (snap: Windows.Snapshot, pids: Set<pid_t>)?
     /// Windows that sent `kAXUIElementDestroyed`; pruned with `snap.alive` so closed Ghostty/Music windows kept by the
     /// window server never enter `dormant` and block R-TS8 close-fill as false hidden tabs.
@@ -187,17 +190,60 @@ final class Spaces {
     static let layoutURL = folder.appendingPathComponent("layout.json")
     static let writer = DispatchQueue(label: "com.baney.polycarp.persist", qos: .utility)
 
-    init() {
-        saved = SavedFrames.load(from: Spaces.framesURL)
+    struct Startup {
+        var unhide: (pid_t) -> Void = { NSRunningApplication(processIdentifier: $0)?.unhide() }
+        var retry: (DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: $0) }
+        var layout: () -> SavedLayout? = { SavedLayout.load(from: Spaces.layoutURL) }
+        var resume: (Spaces) -> Void = {
+            $0.switchTo($0.model.current, takeFocus: false, announce: false, reapply: true)
+            $0.flattenFullScreen()
+        }
+    }
+    private let startup: Startup
+    private let store: (SavedFrames, SavedLayout, [String: Any]) -> Void
+    private let snapshot: (Set<pid_t>) -> Windows.Snapshot
+
+    init(saved: SavedFrames = SavedFrames.load(from: Spaces.framesURL),
+         startup: Startup = Startup(),
+         store: @escaping (SavedFrames, SavedLayout, [String: Any]) -> Void = Spaces.write,
+         snapshot: @escaping (Set<pid_t>) -> Windows.Snapshot = Windows.snapshot) {
+        self.saved = saved
+        self.snapshot = snapshot
+        self.startup = startup
+        self.store = store
     }
 
     /// Takes stock of every window. Windows a crash left hidden go back to their saved frame;
     /// any other window that is mostly off screen (another window manager's leftovers, an
     /// unplugged display) is centered.
     func start() {
+        let retries: Int
+        switch acquisition {
+        case let .waiting(work, remaining):
+            work.cancel()
+            retries = remaining
+        case .suspended:
+            saved.hiddenApps.forEach(startup.unhide)
+            retries = 3
+        case .exhausted:
+            retries = 3
+        case .reading, .ready:
+            return
+        }
+        acquisition = .reading
         active = true
-        for pid in saved.hiddenApps { NSRunningApplication(processIdentifier: pid)?.unhide() }
-        refreshNow()
+        guard refreshNow() else {
+            active = false
+            guard retries > 0 else {
+                acquisition = .exhausted
+                Trace.log("startup: WindowServer unavailable, keeping saved layout until wake or restart")
+                return
+            }
+            let retry = DispatchWorkItem { [weak self] in self?.start() }
+            acquisition = .waiting(retry, remaining: retries - 1)
+            startup.retry(retry)
+            return
+        }
         let screens = Windows.screens()
         var unreached: [WindowID: CGRect] = [:]
         let server = Windows.serverWindows()
@@ -218,7 +264,7 @@ final class Spaces {
         noteDisplays()
         // Put every window back on the workspace it had before this launch (an update, a crash,
         // a restart), and return to the workspace you were on, on each display.
-        if let layout = SavedLayout.load(from: Spaces.layoutURL) {
+        if let layout = startup.layout() {
             model.restore(current: layout.current, home: layout.homes(livePids: windows.mapValues(\.pid)),
                           lastFocused: layout.lastFocused, displays: layout.displays ?? [:],
                           pinned: layout.pins(livePids: windows.mapValues(\.pid)))
@@ -228,14 +274,16 @@ final class Spaces {
             pendingLayout = Dictionary(uniqueKeysWithValues: layout.entries
                 .filter { model.workspace(of: $0.window) == nil && server[$0.window]?.pid == $0.pid }.map { ($0.window, $0) })
         }
+        acquisition = .ready
         persist()
-        switchTo(model.current, takeFocus: false, announce: false, reapply: true)
-        flattenFullScreen()
+        startup.resume(self)
     }
 
     /// Puts every window back and stops managing them, for when macOS withdraws permission.
     /// `start()` picks up again.
     func suspend() {
+        if case .waiting(let work, _) = acquisition { work.cancel() }
+        defer { acquisition = .suspended }
         guard active else { return }
         restoreAll()
         active = false
@@ -273,7 +321,7 @@ final class Spaces {
 
     private func refresh(full: Bool, asking: Set<pid_t>, then body: (() -> Void)?) {
         var pids = scanApps()
-        var snap = Windows.snapshot(apps: pids)
+        var snap = snapshot(pids)
         // An app outside the cached list draws a window it didn't before: it may have turned regular with no launch or
         // activation to say so (Silas, opened from the menu bar). The list is read again before anything is skipped.
         if ScanApps.listStale(outsiders: snap.outsiders, before: outsiders) {
@@ -281,9 +329,10 @@ final class Spaces {
             let again = scanApps()
             if again != pids {
                 pids = again
-                snap = Windows.snapshot(apps: pids)
+                snap = snapshot(pids)
             }
         }
+        guard snap.complete else { body?(); return }
         outsiders = snap.outsiders
         seenOnScreen = snap.onScreen
         lastSnapshot = snap
@@ -331,7 +380,7 @@ final class Spaces {
 
     /// What a scan starts from, read on the main thread from the window server (never an app): its list of windows,
     /// the regular apps, and the apps to ask.
-    private struct ScanStart {
+    struct ScanStart {
         let serial: Int
         let snap: Windows.Snapshot
         let pids: Set<pid_t>
@@ -339,13 +388,14 @@ final class Spaces {
         let ask: Set<pid_t>
     }
 
-    private func scanStart(full: Bool, extra: Set<pid_t>) -> ScanStart {
+    private func scanStart(full: Bool, extra: Set<pid_t>) -> ScanStart? {
         let reused = full ? nil : reusableSnapshot
         reusableSnapshot = nil
         if full { RunningApps.invalidate() }
         let pidsNow = reused?.pids ?? scanApps()
         Windows.keepBench(pidsNow)
-        let snap = reused?.snap ?? Windows.snapshot(apps: pidsNow)
+        let snap = reused?.snap ?? snapshot(pidsNow)
+        guard snap.complete else { return nil }
         outsiders = snap.outsiders
         lastSnapshot = snap
         // Only apps that own a window are asked. A running app with no windows is often frozen by
@@ -359,11 +409,20 @@ final class Spaces {
         return ScanStart(serial: scanSerial, snap: snap, pids: pidsNow, owners: owners, ask: ask)
     }
 
+    /// Claim a pending request. A failed WindowServer read releases its waiters before any AX work.
+    func nextScan() -> (Int, ScanStart)? {
+        guard let (ticket, ask) = scans.start(onlyIfWaitedOn: switching) else { return nil }
+        guard let plan = scanStart(full: ask.full, extra: ask.pids) else {
+            for run in scans.landed(ticket) { run() }
+            return nil
+        }
+        return (ticket, plan)
+    }
+
     /// Starts the next scan asked for, on `scanQueue`, unless one runs. Mid-switch only one the switch waits on starts:
     /// windows are on the move, so any other answer would be thrown away.
     private func startScan() {
-        guard active, let (ticket, ask) = scans.start(onlyIfWaitedOn: switching) else { return }
-        let plan = scanStart(full: ask.full, extra: ask.pids)
+        guard active, let (ticket, plan) = nextScan() else { return }
         scanning = plan
         let kind = clock.scan, mid = switching
         Spaces.scanQueue.async { [weak self] in
@@ -403,14 +462,14 @@ final class Spaces {
 
     /// Launch, quit and lost permission only: every app asked, with the main thread waiting. `start` places every
     /// window before the first switch, and `restoreAll` must reach every parked window before Polycarp lets go.
-    private func refreshNow() {
-        let plan = scanStart(full: true, extra: [])
+    private func refreshNow() -> Bool {
+        guard let plan = scanStart(full: true, extra: []) else { return false }
         let started = ProcessInfo.processInfo.systemUptime
         let fresh = Windows.all(asking: plan.ask)
         let missed = plan.ask.filter { fresh[$0]?.answered != true }.map { NSRunningApplication(processIdentifier: $0)?.localizedName ?? "pid \($0)" }
         if let line = ScanCheck.slowScanLine(seconds: ProcessInfo.processInfo.systemUptime - started, kind: lastScan == nil ? "first" : "full",
                                               switching: switching, missed: missed, onMain: true) { Trace.log(line) }
-        applyScan(plan, fresh: fresh)
+        return applyScan(plan, fresh: fresh)
     }
 
     /// Titles change with every tab and never show in the window server's list, so the dock and the overview read
@@ -456,23 +515,24 @@ final class Spaces {
 
     /// One scan's answer, applied to the model. Main thread; it asks no app (frames come from the window server, titles
     /// and minimized state from the scan).
-    private func applyScan(_ plan: ScanStart, fresh: [pid_t: Windows.Answer]) {
-        appliedSerial = plan.serial
+    @discardableResult
+    private func applyScan(_ plan: ScanStart, fresh: [pid_t: Windows.Answer]) -> Bool {
         let snap = plan.snap, pidsNow = plan.pids
         let firstScan = lastScan == nil
         // Each app asked has its new answer; the rest keep their last one. An app with no window now has none.
-        for (pid, a) in fresh { answers[pid] = a }
-        answers = answers.filter { plan.owners.contains($0.key) }
+        var nextAnswers = answers.filter { plan.owners.contains($0.key) }
+        for (pid, a) in fresh where plan.owners.contains(pid) { nextAnswers[pid] = a }
+        let list = nextAnswers.values.flatMap(\.windows)
+        // Commit the answers and their geometry together. A failed read cannot retire a parked frame.
+        guard let server = WindowMoves.bounds(of: Set(list.map(\.id)).union(saved.frames.keys)) else { return false }
+        appliedSerial = plan.serial
+        answers = nextAnswers
         for a in fresh.values {
             details.merge(a.details) { _, new in new }
             scannedTiling.merge(a.tiling) { _, new in new }
         }
-        let list = answers.values.flatMap(\.windows)
         let unsure = plan.owners.filter { answers[$0]?.answered != true }
         let listed = Set(answers.values.flatMap(\.listed))
-        // Fresh geometry after AX replied, including parked windows its answer missed.
-        // Asking for the entire desktop here used to delay every layout and switch.
-        let server = WindowMoves.bounds(of: Set(list.map(\.id)).union(saved.frames.keys))
         func bounds(_ id: WindowID) -> CGRect? { server[id] }
         func minimized(_ id: WindowID) -> Bool { details[id]?.minimized ?? false }
         notWindows = Set(answers.values.flatMap(\.notWindows))
@@ -624,6 +684,7 @@ final class Spaces {
                          known: knownWindows, now: now)
         placedBefore.formUnion(model.home.keys)
         scheduleHeal()
+        return true
     }
 
     /// A window that opens in a parked app (see `ParkedApps`) while that app stays in the
@@ -1148,7 +1209,7 @@ final class Spaces {
         for id in ids {
             // A hidden app's windows aren't on screen, and a hidden app can be slow to answer.
             guard let w = windows[id], NSRunningApplication(processIdentifier: w.pid)?.isHidden != true else { continue }
-            let rect = cached?[id] ?? fallback[id]
+            let rect = cached?[id] ?? fallback?[id]
             guard let b = rect, screenSized(b), w.isFullScreen else {
                 if rect.map(screenSized) == false { refusedFullScreen.remove(id) }
                 continue
@@ -1729,7 +1790,7 @@ final class Spaces {
                     self.onWindowNote(TileCauses.Cause(.new, at: at, pid: pid))
                     if let id, subrole == kAXStandardWindowSubrole as String, self.windows[id] == nil,
                        self.pendingLayout[id] == nil, self.dormant[id] == nil, self.leftEarly[id] == nil,
-                       !self.switching, let b = WindowMoves.bounds(of: [id])[id] {
+                       !self.switching, let b = WindowMoves.bounds(of: [id])?[id] {
                         var appeared: [WindowID: DisplayKey] = [:]
                         var displayResolved = true
                         if self.model.shown.count > 1 {
@@ -1802,7 +1863,7 @@ final class Spaces {
         if dormant.contains(where: { $0.value.pid == pid && $0.value.workspace == n }) { return true }
         let mates = Set(model.windows(on: n).filter { $0 != id && windows[$0]?.pid == pid && !isMinimized($0) })
         guard !mates.isEmpty else { return false }
-        let places = WindowMoves.places(of: mates)
+        guard let places = WindowMoves.places(of: mates) else { return true }
         return mates.contains { places[$0]?.onScreen != true }
     }
 
@@ -1895,8 +1956,10 @@ final class Spaces {
     /// Puts every hidden window back on screen. Runs on quit, so BaneySpaces never strands a
     /// window. A window it can't reach right now keeps its saved frame for the next launch.
     func restoreAll() {
+        if case .waiting(let work, _) = acquisition { work.cancel() }
+        guard case .ready = acquisition else { return }
         // Quitting or losing permission: every parked window must be reached before Polycarp lets go.
-        refreshNow()
+        _ = refreshNow()
         let screens = Windows.screens()
         for (id, frame) in saved.frames {
             guard let w = windows[id], restore(w, to: frame, screens: screens) else { continue }
@@ -1916,6 +1979,7 @@ final class Spaces {
     func didWake() {
         Windows.clearBench()
         RunningApps.invalidate()
+        if case .exhausted = acquisition { start(); return }
         Trace.log("wake: every app asked again; workspace \(model.current) applied again")
         guard active else { return }
         if !switching { refresh(full: true) }
@@ -2580,11 +2644,10 @@ final class Spaces {
         }) { [self] candidates, complete in
             guard active, gen == generation else { return }
             func leaks() -> [WindowID: CGRect] {
-                let seen = WindowMoves.describe(Set(candidates.keys)) { row, frame -> HideVerification.Observation in
-                    let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-                    return (pid, frame, row[kCGWindowIsOnscreen as String] as? Bool == true)
+                let seen = WindowMoves.describe(Set(candidates.keys)) { pid, visible, frame -> HideVerification.Observation in
+                    (pid, frame, visible)
                 }
-                guard seen.values.contains(where: { $0.onScreen }) else { return [:] }
+                guard let seen, seen.values.contains(where: { $0.onScreen }) else { return [:] }
                 return hiddenCheck.leaks(candidates, model: model, hidden: saved.hiddenApps,
                     front: NSWorkspace.shared.frontmostApplication?.processIdentifier, screens: Windows.screens(),
                     owner: { windows[$0]?.pid }) { id in
@@ -2628,7 +2691,7 @@ final class Spaces {
             guard gen == generation, active else { return }
             let stillHidden = home.filter { saved.frames[$0.0.id] == $0.1 && saved.hiddenApps.contains($0.0.pid) }
             guard !stillHidden.isEmpty, Windows.allOffscreen(Set(stillHidden.map(\.0.id))) else { return }
-            let bounds = WindowMoves.bounds(of: Set(stillHidden.map(\.0.id)))
+            guard let bounds = WindowMoves.bounds(of: Set(stillHidden.map(\.0.id))) else { return }
             let targets = WindowMoves.targets(stillHidden, screens: screens, bounds: bounds)
             guard !targets.isEmpty else { return }
             Spaces.axQueue.async { [weak self] in
@@ -2637,7 +2700,7 @@ final class Spaces {
                 guard !stillHiddenTargets.isEmpty, Windows.allOffscreen(Set(stillHiddenTargets.map(\.window.id))) else { return }
                 WindowMoves.place(stillHiddenTargets)
                 guard self.isCurrent(gen: gen) else { return }
-                let after = WindowMoves.bounds(of: Set(stillHiddenTargets.map(\.window.id)))
+                guard let after = WindowMoves.bounds(of: Set(stillHiddenTargets.map(\.window.id))) else { return }
                 let restoredIDs = Set(stillHiddenTargets.compactMap { t in
                     after[t.window.id].map { !Geometry.isStranded($0, screens: screens) } == true ? t.window.id : nil
                 })
@@ -2682,7 +2745,10 @@ final class Spaces {
         }
         guard !todo.isEmpty || !hiddenByUs.isEmpty else { return then() }
         let moving = Set(todo.map(\.id))
-        let server = WindowMoves.bounds(of: moving)
+        guard let server = WindowMoves.bounds(of: moving) else {
+            hide(todo, why: "parking position unavailable")
+            return then()
+        }
         func path(_ w: Window) -> CGRect {
             (server[w.id] ?? saved.frames[w.id] ?? .null).union(CGRect(origin: spot, size: CGSize(width: 1, height: 1)))
         }
@@ -2701,7 +2767,10 @@ final class Spaces {
                 // An app kept unhidden for automation can ignore the move, or stop answering.
                 // Read it back: one whose window didn't park is hidden after all, rather than
                 // left in sight on the wrong workspace.
-                let bounds = WindowMoves.bounds(of: moving)
+                guard let bounds = WindowMoves.bounds(of: moving) else {
+                    hide(todo, why: "could not verify parking")
+                    return then()
+                }
                 var unparked = Set<pid_t>()
                 for w in todo {
                     guard let b = bounds[w.id], !Geometry.isStranded(b, screens: screens) else { continue }
@@ -2735,7 +2804,7 @@ final class Spaces {
 
     /// Windows parked for a workspace not shown that are in sight again.
     private func cameBack(_ list: [Window], screens: [CGRect]) -> [Window] {
-        let bounds = WindowMoves.bounds(of: Set(list.map(\.id)))
+        guard let bounds = WindowMoves.bounds(of: Set(list.map(\.id))) else { return [] }
         return list.filter { w in
             guard let b = bounds[w.id] else { return false }
             return ParkRecheck.cameBack(b, screens: screens, wantedAway: model.workspace(of: w.id).map { !model.isShown($0) } == true)
@@ -2785,7 +2854,7 @@ final class Spaces {
             return w
         }
         guard !candidates.isEmpty else { return }
-        let bounds = WindowMoves.bounds(of: Set(candidates.map(\.id)))
+        guard let bounds = WindowMoves.bounds(of: Set(candidates.map(\.id))) else { return }
         var toPark: [Window] = []
         for w in candidates {
             guard let f = bounds[w.id] else { continue }
@@ -2807,7 +2876,7 @@ final class Spaces {
     private func bringHome(_ moves: [(Window, CGRect)], screens: [CGRect], gen: Int, then: @escaping () -> Void) {
         guard !moves.isEmpty else { return then() }
         // A window whose app doesn't answer can't move now; it isn't waited for.
-        let server = WindowMoves.bounds(of: Set(moves.map(\.0.id)))
+        guard let server = WindowMoves.bounds(of: Set(moves.map(\.0.id))) else { return then() }
         let targets = WindowMoves.targets(moves, screens: screens, bounds: server)
         guard !targets.isEmpty else { return then() }
         let moving = Set(targets.map(\.window.id))
@@ -2828,7 +2897,7 @@ final class Spaces {
                 // A busy app can drop the move: the window only counts as shown once it's on
                 // screen. Otherwise it stays parked in the record and the next switch tries again.
                 let bounds = WindowMoves.bounds(of: moving)
-                for m in targets where bounds[m.window.id].map({ !Geometry.isStranded($0, screens: screens) }) == true {
+                for m in targets where bounds?[m.window.id].map({ !Geometry.isStranded($0, screens: screens) }) == true {
                     saved.frames[m.window.id] = nil
                 }
                 for pid in hid {
@@ -3026,12 +3095,23 @@ final class Spaces {
 
     /// A window goes to the workspace display `d` shows. `placing` also moves it there, which a tiled workspace does itself.
     func send(_ id: WindowID, to d: DisplayKey, placing: Bool) -> Bool {
-        guard active, !switching, let w = windows[id], let n = model.shown[d], model.moved(id, to: d) else { return false }
-        if placing, let f = WindowMoves.bounds(of: [id])[id] {
-            w.place(onDisplayOf(n, f), currentSize: f.size)
+        guard active, !switching, let w = windows[id] else { return false }
+        return send(id, to: d, placing: placing, appName: w.appName, frame: { WindowMoves.bounds(of: [id])?[id] }) {
+            w.place($0, currentSize: $1)
+        }
+    }
+
+    /// A failed geometry read must leave both physical placement and workspace ownership unchanged.
+    func send(_ id: WindowID, to d: DisplayKey, placing: Bool, appName: String, frame: () -> CGRect?,
+              place: (CGRect, CGSize) -> Void) -> Bool {
+        guard let n = model.shown[d] else { return false }
+        let bounds = placing ? frame() : nil
+        guard !placing || bounds != nil, model.moved(id, to: d) else { return false }
+        if let f = bounds {
+            place(onDisplayOf(n, f), f.size)
             seenOn[id] = d
         }
-        Trace.log("window \(id) of \(w.appName) sent to the display showing \(n)")
+        Trace.log("window \(id) of \(appName) sent to the display showing \(n)")
         persist()
         onChange?()
         return true
@@ -3109,6 +3189,7 @@ final class Spaces {
     /// Saves the parked-window record and state.json. The snapshot is taken here; the disk
     /// writes happen off the main thread so they never delay a switch.
     func persist() {
+        guard case .ready = acquisition else { return }
         let frames = recoverySnapshot
         // state.json is for scripts and checks: the current workspace and where each window lives.
         let state: [String: Any] = [
@@ -3133,6 +3214,10 @@ final class Spaces {
         let layout = SavedLayout(current: model.current,
                                  entries: known + pendingLayout.values.filter { model.workspace(of: $0.window) == nil },
                                  lastFocused: model.lastFocused, displays: model.shown)
+        store(frames, layout, state)
+    }
+
+    private static func write(_ frames: SavedFrames, _ layout: SavedLayout, _ state: [String: Any]) {
         Spaces.writer.async {
             frames.save(to: Spaces.framesURL)
             layout.save(to: Spaces.layoutURL)

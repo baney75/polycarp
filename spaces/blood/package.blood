@@ -1,0 +1,10 @@
+Package {
+    name: "polycarp"
+    version: "0.1.0"
+    ffi: Ffi {
+        macos: Link { frameworks: ["CoreGraphics", "CoreFoundation"] }
+        symbols: ["polycarp_windows", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFGetTypeID",
+                  "CFDictionaryGetTypeID", "CFDictionaryGetValue", "CFNumberGetTypeID", "CFNumberGetValue",
+                  "CFBooleanGetTypeID", "CFBooleanGetValue"]
+    }
+}

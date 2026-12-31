@@ -44,7 +44,7 @@ extension Spaces {
             mine[id] = w
             if shown[n] != nil, n != probe?.workspace || probe?.pids.contains(w.pid) == true { inSight.insert(id) }
         }
-        let places = WindowMoves.places(of: inSight)
+        guard let places = WindowMoves.places(of: inSight) else { return nil }
         let full = Windows.fullScreenFrames()
         var facts: [TilingFacts] = []
         for (id, n) in model.home {
@@ -75,7 +75,7 @@ extension WindowMoves {
     }
 
     /// `bounds(of:)`, with whether each window is drawn on the desktop macOS shows now.
-    static func places(of ids: Set<WindowID>) -> [WindowID: Place] {
-        describe(ids) { w, bounds in Place(bounds: bounds, onScreen: (w[kCGWindowIsOnscreen as String] as? Bool) == true) }
+    static func places(of ids: Set<WindowID>, read: Read = CGWindowListCreateDescriptionFromArray) -> [WindowID: Place]? {
+        describe(ids, read: read) { _, shown, bounds in Place(bounds: bounds, onScreen: shown) }
     }
 }

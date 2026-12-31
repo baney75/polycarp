@@ -18,6 +18,8 @@ let terminal: Bool = {
     }
 }()
 
+// Signed Apple silicon builds include the Blood window reader. A plain Swift checkout also builds.
+let blood = ProcessInfo.processInfo.environment["POLYCARP_BLOOD"] == "1"
 let package = Package(
     name: "BaneySpaces",
     platforms: [.macOS(.v13)],
@@ -40,10 +42,12 @@ let package = Package(
         .target(name: "BaneySpacesCore", dependencies: ["BrowserMatch", "ContactsMatch"]),
         // libghostty's C header, as upstream ships it at the pin (build-ghostty.sh checks it is the same).
         .systemLibrary(name: "CGhostty", path: "Sources/CGhostty"),
+        .systemLibrary(name: "CPolycarpBlood", path: "blood/Bridge"),
+        .target(name: "WindowRecords", dependencies: blood ? ["CPolycarpBlood"] : [], path: "blood/Mac"),
         // The menu bar app: hotkeys, Accessibility and moving real windows.
         .executableTarget(
             name: "BaneySpaces",
-            dependencies: ["BaneySpacesCore", "LauncherMatch"] + (terminal ? ["CGhostty"] : []),
+            dependencies: ["BaneySpacesCore", "LauncherMatch", "WindowRecords"] + (terminal ? ["CGhostty"] : []),
             swiftSettings: terminal ? [.define("POLYCARP_TERMINAL")] : [],
             linkerSettings: terminal
                 ? [.unsafeFlags(["-L\(ghosttyLib)", "-lghostty", "-lc++"])]
@@ -51,7 +55,7 @@ let package = Package(
                 : []),
         // `baneyspaces`, the command for hooks, agents and you. Foundation only, so it starts in milliseconds.
         .executableTarget(name: "baneyspaces-cli", dependencies: ["BaneySpacesCore"]),
-        .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch"]),
+        .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch", "WindowRecords", "BaneySpaces"]),
         // The ranking table and the 2,000-entry latency check for the launcher's matcher.
         .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"]),
     ]

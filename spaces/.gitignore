@@ -14,3 +14,4 @@ ghostty/.cache/
 ghostty/.src/
 ghostty/lib
 ghostty/.zig/
+blood/lib/

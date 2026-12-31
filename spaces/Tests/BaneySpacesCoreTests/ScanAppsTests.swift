@@ -1,5 +1,7 @@
 import BaneySpacesCore
 import XCTest
+import WindowRecords
+@testable import BaneySpaces
 
 /// Silas turns regular when its window opens from the menu bar, with no launch or activation to say so. The cached app
 /// list then left it out, every refresh skipped the scan, and its window had no workspace: it stayed in sight on every
@@ -79,9 +81,13 @@ final class ScanAppsWiringTests: XCTestCase {
     }
 
     func testTheSnapshotNamesTheAppsOutsideTheList() throws {
-        let windows = try SourceText.code("Sources/BaneySpaces/Windows.swift")
-        let snapshot = try XCTUnwrap(SourceText.block(after: "static func snapshot(apps: Set<pid_t>)", in: windows))
-        XCTAssertTrue(snapshot.contains("outsiders.insert"), "Windows.snapshot must collect the apps outside `apps` drawing a window on screen")
+        let outsider: [String: Any] = [kCGWindowNumber as String: 3, kCGWindowLayer as String: 0,
+            kCGWindowOwnerPID as String: 88, kCGWindowIsOnscreen as String: true,
+            kCGWindowBounds as String: CGRect.zero.dictionaryRepresentation]
+        let snap = WindowRecords.snapshot([outsider] as CFArray, apps: [])
+        XCTAssertTrue(snap.complete)
+        XCTAssertEqual(snap.outsiders, [88])
+        XCTAssertTrue(snap.appWindows.isEmpty)
     }
 
     func testARefreshReadsTheAppListAgainBeforeItSkipsTheScan() throws {
@@ -91,5 +97,135 @@ final class ScanAppsWiringTests: XCTestCase {
         let skip = try XCTUnwrap(body.range(of: "clock.scan = \"skip\""))
         XCTAssertLessThan(check.lowerBound, skip.lowerBound, "the list is checked before the refresh decides nothing changed")
         XCTAssertLessThan(reread.lowerBound, skip.lowerBound)
+    }
+}
+
+final class FailedWindowReadTests: XCTestCase {
+    func testTargetedReadsPreserveFailureUntilTheConsumerDecides() throws {
+        let frame = CGRect(x: 7, y: 9, width: 30, height: 45)
+        let row: [String: Any] = [kCGWindowNumber as String: 1, kCGWindowOwnerPID as String: 88,
+            kCGWindowLayer as String: 0, kCGWindowBounds as String: frame.dictionaryRepresentation]
+        for bad: CFArray? in [nil, [row, NSNull()] as CFArray] {
+            let read = WindowMoves.bounds(of: [1, 2]) { _ in bad }
+            XCTAssertNil(read)
+            XCTAssertNil(WindowMoves.places(of: [1, 2]) { _ in bad })
+            XCTAssertEqual(Tiling.observation(read, looks: 0), .retry)
+            XCTAssertEqual(Tiling.observation(read, looks: 10), .abandon)
+            XCTAssertThrowsError(try TilingTiming.sample(read, for: [1, 2]))
+        }
+        let empty = WindowMoves.bounds(of: [1]) { _ in [] as CFArray }
+        XCTAssertEqual(Tiling.observation(empty, looks: 0), .frames([:]))
+        XCTAssertTrue(WindowMoves.places(of: [1]) { _ in [] as CFArray }?.isEmpty == true)
+        XCTAssertThrowsError(try TilingTiming.sample(empty, for: [1]))
+        let valid = WindowMoves.bounds(of: [1]) { _ in [row] as CFArray }
+        XCTAssertEqual(Tiling.observation(valid, looks: 1), .frames([1: frame]))
+        XCTAssertEqual(try TilingTiming.sample(valid, for: [1]), [1: frame])
+        XCTAssertEqual(WindowMoves.places(of: [1]) { _ in [row] as CFArray }?[1]?.bounds, frame)
+        XCTAssertEqual(WindowMoves.bounds(of: []) { _ in XCTFail("no request needed"); return nil }, [:])
+    }
+
+    func testDisplayTransferCommitsOnlyAfterRequiredRead() {
+        var writes = 0, changes = 0, reads = 0, placements = 0
+        let hooks = Spaces.Startup(layout: { nil }, resume: { _ in })
+        let spaces = Spaces(saved: SavedFrames(), startup: hooks, store: { _, _, _ in writes += 1 }) { _ in
+            WindowRecords.snapshot([] as CFArray, apps: [])
+        }
+        spaces.start()
+        spaces.model.sync(seen: [1], alive: [1])
+        spaces.model.displays(["main", "second"])
+        spaces.onChange = { changes += 1 }
+        func send(_ target: DisplayKey, placing: Bool, frame: CGRect?) -> Bool {
+            spaces.send(1, to: target, placing: placing, appName: "Fixture", frame: { reads += 1; return frame }) { _, _ in
+                placements += 1
+            }
+        }
+        XCTAssertFalse(send("second", placing: true, frame: nil))
+        XCTAssertEqual(spaces.model.workspace(of: 1), 1)
+        XCTAssertEqual([reads, placements, writes, changes], [1, 0, 1, 0])
+        XCTAssertTrue(send("second", placing: true, frame: CGRect(x: 1, y: 2, width: 400, height: 300)))
+        XCTAssertEqual(spaces.model.workspace(of: 1), 2)
+        XCTAssertTrue(send("main", placing: false, frame: nil))
+        XCTAssertEqual(spaces.model.workspace(of: 1), 1)
+        XCTAssertEqual([reads, placements, writes, changes], [2, 1, 3, 2])
+    }
+
+    func testPermanentOutageStopsRetryingUntilWake() throws {
+        var saved = SavedFrames()
+        saved.hiddenApps = [42]
+        saved.frames[1] = CGRect(x: 3, y: 5, width: 100, height: 90)
+        var queue = [DispatchWorkItem](), reads = 0, writes = 0, unhides = 0, resumes = 0
+        var available = false
+        let hooks = Spaces.Startup(unhide: { _ in unhides += 1 }, retry: { queue.append($0) },
+                                   layout: { nil }, resume: { _ in resumes += 1 })
+        let spaces = Spaces(saved: saved, startup: hooks, store: { _, _, _ in writes += 1 }) { _ in
+            reads += 1
+            return WindowRecords.snapshot(available ? [] as CFArray : nil, apps: [])
+        }
+        spaces.start()
+        for _ in 0..<3 { try XCTUnwrap(queue.popLast()).perform() }
+        XCTAssertEqual(reads, 4)
+        XCTAssertTrue(queue.isEmpty)
+        XCTAssertFalse(spaces.active)
+        spaces.persist()
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(unhides, 1)
+        XCTAssertEqual(spaces.saved, saved)
+        available = true
+        spaces.didWake()
+        XCTAssertTrue(spaces.active)
+        XCTAssertEqual(reads, 5)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(resumes, 1)
+        XCTAssertEqual(unhides, 1)
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    func testStartupRecoversOnceAndNeverPersistsTheOutage() throws {
+        var saved = SavedFrames()
+        saved.hiddenApps = [42]
+        saved.frames[1] = CGRect(x: 3, y: 5, width: 100, height: 90)
+        var unhidden = [pid_t](), retries = [DispatchWorkItem](), resumed = 0, reads = 0
+        var written = [SavedFrames]()
+        let hooks = Spaces.Startup(unhide: { unhidden.append($0) }, retry: { retries.append($0) },
+                                   layout: { nil }, resume: { _ in resumed += 1 })
+        let spaces = Spaces(saved: saved, startup: hooks, store: { frames, _, _ in written.append(frames) }) { _ in
+            reads += 1
+            return WindowRecords.snapshot(reads == 3 ? [] as CFArray : nil, apps: [])
+        }
+        spaces.start()
+        for attempt in 1...2 {
+            XCTAssertFalse(spaces.active)
+            spaces.persist()
+            XCTAssertTrue(written.isEmpty)
+            XCTAssertEqual(spaces.saved, saved)
+            XCTAssertEqual(unhidden, [42])
+            XCTAssertEqual(resumed, 0)
+            XCTAssertEqual(reads, attempt)
+            XCTAssertEqual(retries.count, 1)
+            try XCTUnwrap(retries.popLast()).perform()
+        }
+        XCTAssertTrue(spaces.active)
+        XCTAssertEqual(unhidden, [42])
+        XCTAssertEqual(written, [SavedFrames()])
+        XCTAssertEqual(resumed, 1)
+        XCTAssertTrue(retries.isEmpty)
+
+        let suspended = Spaces(saved: saved, startup: hooks, store: { _, _, _ in XCTFail("unexpected write") }) { _ in
+            reads += 1
+            return WindowRecords.snapshot(nil, apps: [])
+        }
+        suspended.start()
+        suspended.suspend()
+        let cancelled = try XCTUnwrap(retries.popLast())
+        XCTAssertTrue(cancelled.isCancelled)
+        cancelled.perform()
+        suspended.persist()
+        suspended.restoreAll()
+        suspended.didWake()
+        XCTAssertTrue(retries.isEmpty)
+        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(suspended.saved, saved)
+        XCTAssertFalse(suspended.active)
+        XCTAssertEqual(resumed, 1)
     }
 }

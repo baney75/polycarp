@@ -171,11 +171,18 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: spaces/.build
-          key: swift-spaces-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/Sources/**', 'spaces/Tests/**') }}
+          key: swift-spaces-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/blood/**', 'spaces/Sources/**', 'spaces/Tests/**') }}
           restore-keys: |
             swift-spaces-${{ runner.arch }}-
       - name: Check the install scripts
-        run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
+        run: bash -n install.sh && bash -n uninstall.sh && bash -n scripts/bundle.sh && bash -n scripts/build-blood.sh && bash -n scripts/build-ghostty.sh && bash -n scripts/fetch-zig.sh
+      - name: Test Blood and the window reader with and without its library
+        run: |
+          scripts/check-blood-targets.sh
+          printf 'bad archive' > "$RUNNER_TEMP/bad.tar.gz"
+          if BLOOD_ARCHIVE="$RUNNER_TEMP/bad.tar.gz" scripts/build-blood.sh 2>"$RUNNER_TEMP/bad.log"; then exit 1; fi
+          grep -q 'checksum mismatch' "$RUNNER_TEMP/bad.log"
+          scripts/build-blood.sh --check
       - name: Test
         run: swift test --parallel
 
@@ -201,7 +208,7 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: spaces/.build
-          key: swift-terminal-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/ghostty/PIN', 'spaces/Sources/**', 'spaces/Tests/**') }}
+          key: swift-terminal-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/blood/**', 'spaces/ghostty/PIN', 'spaces/Sources/**', 'spaces/Tests/**') }}
           restore-keys: |
             swift-terminal-${{ runner.arch }}-
       - name: Zig and the Metal Toolchain for the libghostty build
@@ -239,7 +246,7 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: spaces/.build
-          key: swift-terminal-bundle-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/ghostty/PIN', 'spaces/Sources/**') }}
+          key: swift-terminal-bundle-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/blood/**', 'spaces/ghostty/PIN', 'spaces/Sources/**') }}
           restore-keys: |
             swift-terminal-bundle-${{ runner.arch }}-
       - name: Zig and the Metal Toolchain for the libghostty build
@@ -383,7 +390,7 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: spaces/.build
-          key: swift-bundle-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/Sources/**') }}
+          key: swift-bundle-${{ runner.arch }}-${{ hashFiles('spaces/Package.*', 'spaces/blood/**', 'spaces/Sources/**') }}
           restore-keys: |
             swift-bundle-${{ runner.arch }}-
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -402,7 +409,14 @@ jobs:
           test -x launcher
           for part in *; do test -s "$part"; done
           cd "$GITHUB_WORKSPACE/spaces"
-          test ! -e build/Polycarp.app/Contents/Frameworks
+          cd build/Polycarp.app/Contents
+          test "$(ls -A Frameworks)" = libPolycarpBlood.dylib
+          codesign --verify --strict Frameworks/libPolycarpBlood.dylib
+          for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do test -s "Resources/licenses/Blood/$file"; done
+          # The main executable must still launch on macOS 13 without loading the macOS 15 reader.
+          otool -L MacOS/Polycarp > "$RUNNER_TEMP/links"
+          if grep -q libPolycarpBlood "$RUNNER_TEMP/links"; then exit 1; fi
+          vtool -show-build MacOS/Polycarp | grep -Eq 'minos 13\.0($|\.)'
   omarchy:
     needs: changes
     if: needs.changes.outputs.omarchy == 'true'
