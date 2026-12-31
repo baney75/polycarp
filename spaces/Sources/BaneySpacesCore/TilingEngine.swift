@@ -166,6 +166,8 @@ public struct TilingEngine: Equatable, Sendable {
         var back: Bool
         /// Written, and its settle hasn't said where it landed (spec/tiling-speed.md R-TS5).
         var flying = false
+        var incomplete = false
+        var staged = false
         /// A plan wanted it on this target while it flew and asked nothing: its settle owes a look if it lands short.
         var heldBack = false
         var returned = false
@@ -328,6 +330,17 @@ public struct TilingEngine: Equatable, Sendable {
                 continue
             }
             let there = Self.near(now, a.target)
+            // A grid can round the shrinking axis during staging. Grade the missing growth independently.
+            let stuckAtStage = a.staged && abs(now.minX - a.target.minX) <= Self.close
+                && abs(now.minY - a.target.minY) <= Self.close
+                && ((a.target.width - now.width > Self.grid && abs(now.width - a.from.width) <= Self.close)
+                    || (a.target.height - now.height > Self.grid && abs(now.height - a.from.height) <= Self.close))
+            if (a.incomplete || stuckAtStage) && !there {
+                // A prerequisite was dropped. Count this attempt, but never learn a floor from the staging size.
+                if a.tries < Self.mostTries { learned = true }
+                else { asked[id]?.landed = now }
+                continue
+            }
             let over = CGSize(width: now.width - a.target.width, height: now.height - a.target.height)
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
             let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
@@ -419,8 +432,12 @@ public struct TilingEngine: Equatable, Sendable {
     }
 
     /// Frames written to these windows, on their way (R-TS5): a plan asks for the same target again only once they land.
-    public mutating func flying(_ ids: Set<WindowID>) {
-        for id in ids { asked[id]?.flying = true }
+    public mutating func flying(_ ids: Set<WindowID>, incomplete: Set<WindowID> = [], staged: Set<WindowID> = []) {
+        for id in ids {
+            asked[id]?.flying = true
+            asked[id]?.incomplete = incomplete.contains(id)
+            asked[id]?.staged = staged.contains(id)
+        }
     }
 
     /// These windows' settle ended without a word on where they are: a plan may ask for their targets again.

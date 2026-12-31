@@ -343,8 +343,8 @@ final class Tiling {
         }
     }
 
-    /// Asks for every frame, the apps side by side and each app's windows in turn; which were asked for whole.
-    static func place(_ list: [(TilingMove, Window)], screens: [CGRect], while allowed: @escaping @Sendable () -> Bool) -> [(WindowID, Bool)] {
+    /// Asks for every frame, the apps side by side and each app's windows in turn; report interrupted and partially applied writes separately.
+    static func place(_ list: [(TilingMove, Window)], screens: [CGRect], while allowed: @escaping @Sendable () -> Bool) -> [(WindowID, FrameSteps.Delivery)] {
         Lanes.map(list, by: \.0.pid) { m, w in
             let display = screens.first { $0.contains(CGPoint(x: m.to.midX, y: m.to.midY)) }
             return (m.id, w.place(m.to, from: m.from, display: display, while: allowed))
@@ -373,19 +373,20 @@ final class Tiling {
                 // Cut off by a switch or a press: looked at again shortly, not at once, so a closed gate isn't spun on.
                 let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) })
                 var cut = false
-                for (id, whole) in wrote where !whole {
+                for (id, result) in wrote where result == .interrupted {
                     self.engine.unsent(id)
                     if gate.open(pass), !Tiling.pressed, let w = windows[id] {
                         self.recovery.missed(id, at: Self.uptime, responsive: Windows.isResponsive(w.pid), target: targets[id])
                     } else { cut = true }
                 }
-                let ids = Set(wrote.filter(\.1).map(\.0))
+                let ids = Set(wrote.filter { $0.1 != .interrupted }.map(\.0))
                 for id in ids { self.recovery.answered(id) }
                 if let delay = self.recovery.next(after: Self.uptime) { self.lookSoon(delay) }
                 _ = Self.probeHook?(.wrote(Array(ids)))
-                self.actions.wrote(wrote.filter(\.1).compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
-                self.writes.done(Set(wrote.filter { !$0.1 }.map(\.0)), serial)
-                self.engine.flying(ids)
+                self.actions.wrote(wrote.filter { ids.contains($0.0) }.compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
+                self.writes.done(Set(wrote.filter { $0.1 == .interrupted }.map(\.0)), serial)
+                self.engine.flying(ids, incomplete: Set(wrote.filter { $0.1 == .incomplete }.map(\.0)),
+                                   staged: Set(wrote.filter { $0.1 == .staged }.map(\.0)))
                 let again = self.ready()
                 self.settle(ids, targets,
                             from: Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) }), pass, serial, timed)

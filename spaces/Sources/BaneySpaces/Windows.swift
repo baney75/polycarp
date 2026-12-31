@@ -70,28 +70,29 @@ struct Window {
         }
     }
 
-    /// `place` off the main thread, stopped between two messages once `go` says no. True when all of it was sent. The
-    /// messages come in the order that never shows the window clamped by `display`'s edge on its way (`FrameSteps`).
-    func place(_ r: CGRect, from: CGRect, display: CGRect?, while go: () -> Bool, file: String = #fileID, line: Int = #line) -> Bool {
-        guard Windows.isResponsive(pid), go() else { return false }
+    /// The gate is checked between messages, including after any prerequisite read.
+    func place(_ r: CGRect, from: CGRect, display: CGRect?, while go: () -> Bool,
+               file: String = #fileID, line: Int = #line) -> FrameSteps.Delivery {
+        guard Windows.isResponsive(pid), go() else { return .interrupted }
         DragFrameTrace.write(id, .frame, origin: r.origin, size: r.size, file: file, line: line)
         AXUIElementSetMessagingTimeout(element, 0.25)
-        var whole = true
-        func step(_ send: () -> AXError) {
-            guard whole, go() else { whole = false; return }
+        var dispatched = false
+        func step(_ send: () -> AXError) -> Bool {
+            guard go() else { return false }
+            dispatched = true
             let err = send()
-            if err == .cannotComplete || err == .invalidUIElement || err == .apiDisabled { whole = false }
+            return err != .cannotComplete && err != .invalidUIElement && err != .apiDisabled
         }
+        var result = FrameSteps.Delivery.interrupted
         withoutAnimation {
-            for s in FrameSteps.order(from: from, to: r, display: display) {
-                switch s {
-                case .size: step { element.set(kAXSizeAttribute, r.size, .cgSize) }
-                case .position: step { element.set(kAXPositionAttribute, r.origin, .cgPoint) }
-                }
-            }
+            result = FrameSteps.deliver(from: from, to: r, display: display,
+                origin: { go() ? element.value(kAXPositionAttribute, .cgPoint) : nil },
+                size: { go() ? element.value(kAXSizeAttribute, .cgSize) : nil },
+                move: { p in step { element.set(kAXPositionAttribute, p, .cgPoint) } },
+                resize: { s in step { element.set(kAXSizeAttribute, s, .cgSize) } })
         }
-        if whole { Windows.markResponsive(pid) }
-        return whole
+        if result == .complete || result == .staged { Windows.markResponsive(pid) }
+        return result.accounting(dispatched: dispatched)
     }
 
     /// While an app has AXEnhancedUserInterface on, AppKit animates every move made through
