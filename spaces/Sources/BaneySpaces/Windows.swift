@@ -76,8 +76,10 @@ struct Window {
         guard Windows.isResponsive(pid), go() else { return .interrupted }
         DragFrameTrace.write(id, .frame, origin: r.origin, size: r.size, file: file, line: line)
         AXUIElementSetMessagingTimeout(element, 0.25)
+        var dispatched = false
         func step(_ send: () -> AXError) -> Bool {
             guard go() else { return false }
+            dispatched = true
             let err = send()
             return err != .cannotComplete && err != .invalidUIElement && err != .apiDisabled
         }
@@ -89,8 +91,8 @@ struct Window {
                 move: { p in step { element.set(kAXPositionAttribute, p, .cgPoint) } },
                 resize: { s in step { element.set(kAXSizeAttribute, s, .cgSize) } })
         }
-        if result == .complete { Windows.markResponsive(pid) }
-        return result
+        if result == .complete || result == .staged { Windows.markResponsive(pid) }
+        return result.accounting(dispatched: dispatched)
     }
 
     /// While an app has AXEnhancedUserInterface on, AppKit animates every move made through

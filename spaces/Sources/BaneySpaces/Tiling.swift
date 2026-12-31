@@ -382,9 +382,10 @@ final class Tiling {
                 for id in ids { self.recovery.answered(id) }
                 if let delay = self.recovery.next(after: Self.uptime) { self.lookSoon(delay) }
                 _ = Self.probeHook?(.wrote(Array(ids)))
-                self.actions.wrote(wrote.filter { $0.1 == .complete }.compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
+                self.actions.wrote(wrote.filter { ids.contains($0.0) }.compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
                 self.writes.done(Set(wrote.filter { $0.1 == .interrupted }.map(\.0)), serial)
-                self.engine.flying(ids, incomplete: Set(wrote.filter { $0.1 == .incomplete }.map(\.0)))
+                self.engine.flying(ids, incomplete: Set(wrote.filter { $0.1 == .incomplete }.map(\.0)),
+                                   staged: Set(wrote.filter { $0.1 == .staged }.map(\.0)))
                 let again = self.ready()
                 self.settle(ids, targets,
                             from: Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) }), pass, serial, timed)
