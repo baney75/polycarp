@@ -25,10 +25,10 @@ final class FrameStepsTests: XCTestCase {
         XCTAssertEqual(FrameSteps.order(from: r(8, 40, 1496, 934), to: r(760, 40, 744, 934), display: display), [.size, .position])
     }
 
-    /// Off the display's right edge moved first, off its bottom sized first: the old three messages.
-    func testCase35NeitherFitsSendsTheOldThree() {
+    /// Off the display's right edge moved first, off its bottom sized first: shrink just the width first.
+    func testCase35NeitherFitsStagesThenMoves() {
         let d = r(0, 40, 1512, 985)
-        XCTAssertEqual(FrameSteps.order(from: r(700, 600, 800, 300), to: r(750, 40, 760, 985), display: d), [.size, .position, .size])
+        XCTAssertEqual(FrameSteps.order(from: r(700, 600, 800, 300), to: r(750, 40, 760, 985), display: d), [.stage, .position, .size])
         XCTAssertEqual(FrameSteps.order(from: r(92, 40, 744, 934), to: r(8, 40, 1496, 934), display: nil), [.size, .position, .size])
     }
 
@@ -46,6 +46,83 @@ final class FrameStepsTests: XCTestCase {
             guard steps.count == 2 else { continue }
             let mid = steps[0] == .position ? CGRect(origin: b.origin, size: a.size) : CGRect(origin: a.origin, size: b.size)
             XCTAssertTrue(display.insetBy(dx: -0.5, dy: -0.5).contains(mid), "\(a) to \(b): \(mid)")
+        }
+    }
+
+    func testNoWorkAndConservativeFallbacks() {
+        let a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
+        XCTAssertEqual(FrameSteps.order(from: a, to: a, display: display), [])
+        for d: CGRect? in [nil, .zero, .null, .infinite, r(0, 0, 900, 900)] {
+            XCTAssertEqual(FrameSteps.order(from: a, to: b, display: d), [.size, .position, .size])
+        }
+    }
+
+    func testDroppedStageOrMoveNeverExposesAnOverflowAndReplans() {
+        let d = r(0, 0, 1000, 1000), a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
+        for drop in [0, 1, 2] {
+            var frame = a, history: [CGRect] = [], sent = 0
+            func attempt() -> FrameSteps.Delivery {
+                FrameSteps.deliver(from: frame, to: b, display: d, origin: { frame.origin }, size: { frame.size },
+                    move: { p in
+                        sent += 1
+                        if sent != drop { frame.origin = p }
+                        history.append(frame)
+                        return true
+                    }, resize: { size in
+                        sent += 1
+                        if sent != drop { frame.size = size }
+                        history.append(frame)
+                        return true
+                    })
+            }
+            if drop != 0 { XCTAssertEqual(attempt(), .incomplete); XCTAssertEqual(sent, drop) }
+            XCTAssertEqual(attempt(), .complete)
+            XCTAssertEqual(frame, b)
+            XCTAssertTrue(history.allSatisfy { d.contains($0) })
+            if drop == 0 { XCTAssertEqual(history, [r(700, 0, 300, 300), r(0, 700, 300, 300), b]) }
+        }
+    }
+
+    func testNoUnsafeSecondMessageOnMissingRead() {
+        let a = r(700, 0, 300, 800), b = r(0, 700, 800, 300)
+        var sent = 0
+        XCTAssertEqual(FrameSteps.deliver(from: a, to: b, display: r(0, 0, 1000, 1000),
+            origin: { nil }, size: { nil }, move: { _ in XCTFail(); return true },
+            resize: { _ in sent += 1; return true }), .incomplete)
+        XCTAssertEqual(sent, 1)
+    }
+
+    func testIncompleteFramesConsumeTheirAttemptWithoutLearningAFalseFloor() throws {
+        var f = FakeWindows()
+        f.open(1)
+        for i in 1...3 {
+            _ = try XCTUnwrap(f.engine.plan(f.shot).first)
+            f.engine.flying([1], incomplete: [1])
+            f.wins[1]!.w.frame.size.width += 33
+            XCTAssertEqual(f.engine.landed([1: f.wins[1]!.w.frame]), i < 3)
+            XCTAssertNil(f.engine.minimums[1])
+        }
+        XCTAssertTrue(f.engine.plan(f.shot).isEmpty)
+    }
+
+    func testOffsetDisplaysMatchTheReference() {
+        var state: UInt64 = 11
+        func next(_ bound: Int) -> CGFloat {
+            state = state &* 6364136223846793005 &+ 1
+            return CGFloat((state >> 32) % UInt64(bound))
+        }
+        for _ in 0..<3000 {
+            let d = r(next(4000) - 2000, next(2000) - 1000, 1200, 900)
+            func frame() -> CGRect {
+                let w = next(1100) + 100, h = next(800) + 100
+                return r(d.minX + next(Int(1201 - w)), d.minY + next(Int(901 - h)), w, h)
+            }
+            let a = frame(), b = frame()
+            let expected = FrameSteps.swiftPlan(a, b, d)
+            #if BLOOD_LAUNCHER
+            XCTAssertEqual(FrameSteps.bloodPlan(a, b, d), expected)
+            #endif
+            XCTAssertEqual(FrameSteps.order(from: a, to: b, display: d), expected.steps)
         }
     }
 }

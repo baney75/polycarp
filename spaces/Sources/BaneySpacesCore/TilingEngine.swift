@@ -164,6 +164,7 @@ public struct TilingEngine: Equatable, Sendable {
         var back: Bool
         /// Written, and its settle hasn't said where it landed (spec/tiling-speed.md R-TS5).
         var flying = false
+        var incomplete = false
         /// A plan wanted it on this target while it flew and asked nothing: its settle owes a look if it lands short.
         var heldBack = false
         var returned = false
@@ -319,6 +320,12 @@ public struct TilingEngine: Equatable, Sendable {
             (a.flying, a.heldBack) = (false, false)
             asked[id] = a
             let there = Self.near(now, a.target)
+            if a.incomplete && !there {
+                // A prerequisite was dropped. Count this attempt, but never learn a floor from the staging size.
+                if a.tries < Self.mostTries { learned = true }
+                else { asked[id]?.landed = now }
+                continue
+            }
             let over = CGSize(width: now.width - a.target.width, height: now.height - a.target.height)
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
             let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
@@ -380,8 +387,11 @@ public struct TilingEngine: Equatable, Sendable {
     }
 
     /// Frames written to these windows, on their way (R-TS5): a plan asks for the same target again only once they land.
-    public mutating func flying(_ ids: Set<WindowID>) {
-        for id in ids { asked[id]?.flying = true }
+    public mutating func flying(_ ids: Set<WindowID>, incomplete: Set<WindowID> = []) {
+        for id in ids {
+            asked[id]?.flying = true
+            asked[id]?.incomplete = incomplete.contains(id)
+        }
     }
 
     /// These windows' settle ended without a word on where they are: a plan may ask for their targets again.

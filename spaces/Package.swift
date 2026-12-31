@@ -44,7 +44,9 @@ let package = Package(
         // debug builds too, so `swift test` times it as it ships (BrowserTableTests).
         .target(name: "BrowserMatch", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         // Which window lives where, and where hidden windows go: no AppKit, fully unit-tested.
-        .target(name: "BaneySpacesCore", dependencies: ["BrowserMatch", "ContactsMatch"]),
+        .target(name: "BaneySpacesCore", dependencies: ["BrowserMatch", "ContactsMatch"],
+                swiftSettings: launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : [],
+                linkerSettings: launcherBlood ? [.unsafeFlags(["\(matcher)/liblauncher.a"])] : []),
         // libghostty's C header, as upstream ships it at the pin (build-ghostty.sh checks it is the same).
         .systemLibrary(name: "CGhostty", path: "Sources/CGhostty"),
         // The menu bar app: hotkeys, Accessibility and moving real windows.
@@ -58,7 +60,8 @@ let package = Package(
                 : []),
         // `baneyspaces`, the command for hooks, agents and you. Foundation only, so it starts in milliseconds.
         .executableTarget(name: "baneyspaces-cli", dependencies: ["BaneySpacesCore"]),
-        .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch"]),
+        .testTarget(name: "BaneySpacesCoreTests", dependencies: ["BaneySpacesCore", "BrowserMatch"],
+                swiftSettings: launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
         // The ranking table and the 2,000-entry latency check for the launcher's matcher.
         .testTarget(name: "LauncherMatchTests", dependencies: ["LauncherMatch"],
                     swiftSettings: launcherBlood ? [.define("BLOOD_LAUNCHER"), .unsafeFlags(["-I", matcher])] : []),
