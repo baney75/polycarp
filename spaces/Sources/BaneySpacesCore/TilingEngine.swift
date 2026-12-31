@@ -147,6 +147,14 @@ public struct TilingEngine: Equatable, Sendable {
         var zoomed: [WindowID: TilingZoom] = [:]
         /// How wide the person made the only window (TilingWidth.swift).
         var width: Double?
+
+        // Choosing a different tile does not itself change the split. A revealed group
+        // or a scrolled strip still changes the groups or layout and starts a new request.
+        func sameLayout(as other: Slot?) -> Bool {
+            var copy = self
+            copy.focused = other?.focused
+            return copy == other
+        }
     }
 
     /// What was last asked of a window.
@@ -154,8 +162,11 @@ public struct TilingEngine: Equatable, Sendable {
         /// Where it was when it was asked.
         var from: CGRect
         var target: CGRect
-        /// The original tile if the app preserved its aspect ratio and we fitted the target inside it.
+        /// The original tile when fitting an aspect ratio.
         var tile: CGRect?
+        /// The layout still wants this size, but a refused growth was omitted from the actual write.
+        var limited: CGRect?
+        var goal: CGRect { limited ?? target }
         var landed: CGRect?
         var tries: Int
         /// Its app moved it when asked, so it isn't busy.
@@ -171,6 +182,9 @@ public struct TilingEngine: Equatable, Sendable {
         /// A plan wanted it on this target while it flew and asked nothing: its settle owes a look if it lands short.
         var heldBack = false
         var returned = false
+        /// A revised tile can already be the third request for the same larger dimension.
+        var priorWidthTries = 0
+        var priorHeightTries = 0
     }
 
     public internal(set) var options = TilingOptions()
@@ -190,6 +204,8 @@ public struct TilingEngine: Equatable, Sendable {
     /// Times it rounded anew since a look last wrote nothing: more room for one can be what makes the next tile round.
     var roundings: [WindowID: Int] = [:]
     var asked: [WindowID: Asked] = [:]
+    // Only a minimum learned within this layout can revise an in-progress size request.
+    private var revising: [TilingKey: Slot] = [:]
     /// The windows at the last look: a tab swap is told by one that went as another came in its place.
     var seen: [WindowID: TilingWindow] = [:]
     /// The workspaces in sight at the last look.
@@ -276,10 +292,12 @@ public struct TilingEngine: Equatable, Sendable {
                     noteBounce(w)
                 }
                 let targets = stow(frames(workspace), place.area, shot)
+                let key = TilingKey(workspace, place.display)
+                let revision = revising.removeValue(forKey: key)?.sameLayout(as: slots[key]) == true
                 // An app receives its requests serially. Put the focused tile first, then follow
                 // the layout (including group members), independent of the scan's dictionary order.
                 func request(_ id: WindowID) {
-                    if let w = windows[id], let t = targets[id], let m = move(w, to: t) { moves.append(m) }
+                    if let w = windows[id], let t = targets[id], let m = move(w, to: t, revision: revision) { moves.append(m) }
                 }
                 if let f = shot.focused, targets[f] != nil { request(f) }
                 for id in self.windows(of: workspace) where id != shot.focused { request(id) }
@@ -302,6 +320,13 @@ public struct TilingEngine: Equatable, Sendable {
             if !options.tiles(workspace), slots.keys.contains(where: { $0.workspace == workspace }) {
                 slots = slots.filter { $0.key.workspace != workspace }
                 dropUnneeded()
+            }
+        }
+        // An unusable display skipped its entire planning pass. Keep that revision until
+        // the same layout consumes it, but never transfer it to another display or layout.
+        if !revising.isEmpty {
+            revising = revising.filter { key, slot in
+                slot.sameLayout(as: slots[key]) && key.display == lastDisplay[key.workspace] && options.tiles(key.workspace)
             }
         }
         seen = windows
@@ -345,9 +370,22 @@ public struct TilingEngine: Equatable, Sendable {
             // An app takes a place and a size one after the other: a side it left as it was may only be late.
             let late = Self.near(now, a.from) || over.width > Self.grid && abs(now.width - a.from.width) <= Self.close
                 || over.height > Self.grid && abs(now.height - a.from.height) <= Self.close
+            // A move can succeed while the app ignores a larger size. Recording that smaller
+            // frame as final would suppress further attempts until the user drags the window.
+            let placed = abs(now.minX - a.target.minX) <= Self.close && abs(now.minY - a.target.minY) <= Self.close
+            let shortWidth = over.width < -Self.grid && abs(now.width - a.from.width) <= Self.close
+            let shortHeight = over.height < -Self.grid && abs(now.height - a.from.height) <= Self.close
             a.answered = a.answered || !Self.near(now, a.from)
             asked[id] = a
-            if !there, a.tries < Self.mostTries, a.back || late && (a.tries < 2 || !a.answered) {
+            let retry: Bool
+            // Give the original split its full chance before inferring a minimum on the other axis.
+            if placed, shortWidth || shortHeight {
+                retry = shortWidth && a.priorWidthTries + a.tries < Self.mostTries
+                    || shortHeight && a.priorHeightTries + a.tries < Self.mostTries
+            } else {
+                retry = late && (a.tries < 2 || !a.answered)
+            }
+            if !there, a.tries < Self.mostTries, a.back || retry {
                 // Use the last tile attempt even when there is no other event to trigger a look.
                 if !a.back || a.tries < 2 || held { learned = true }
                 continue
@@ -360,13 +398,16 @@ public struct TilingEngine: Equatable, Sendable {
             if !there, fitMovie(id, a, now) { learned = true; continue }
             a.landed = now
             asked[id] = a
-            if learn(id, now: now, target: a.target) { learned = true }
+            // A refused growth can exhaust its budget on the very first request for a new
+            // width or height. One dropped request is no evidence of a new minimum.
+            if placed, a.tries == 1, shortWidth || shortHeight { continue }
+            if learn(id, now: now, target: a.goal) { learned = true }
         }
         return learned
     }
 
     private mutating func fitMovie(_ id: WindowID, _ a: Asked, _ now: CGRect) -> Bool {
-        guard a.tile == nil, stowed[id] == nil, let fit = Self.fitted(from: a.from, now: now, tile: a.target) else { return false }
+        guard a.tile == nil, a.limited == nil, stowed[id] == nil, let fit = Self.fitted(from: a.from, now: now, tile: a.target) else { return false }
         asked[id] = Asked(from: now, target: fit, tile: a.target, tries: 0, answered: false, back: false)
         return true
     }
@@ -398,6 +439,8 @@ public struct TilingEngine: Equatable, Sendable {
         if round != was.1 { roundings[id, default: 0] += 1 }
         minimums[id] = least == .zero ? nil : least
         rounded[id] = round == .zero ? nil : round
+        // A bounce seen while planning can revise a neighbor just like a settled write.
+        if let workspace = seen[id]?.workspace, let k = key(workspace) { revising[k] = slots[k] }
         return true
     }
 
@@ -666,10 +709,10 @@ public struct TilingEngine: Equatable, Sendable {
 
     /// The write that puts a window on its tile, or nil when it is there, stays where it landed when asked, or has been
     /// asked often enough.
-    private mutating func move(_ w: TilingWindow, to target: CGRect, back: Bool = false) -> TilingMove? {
+    private mutating func move(_ w: TilingWindow, to target: CGRect, back: Bool = false, revision: Bool = false) -> TilingMove? {
         // Tiled again before it was back: its frame from before is owed as any tile's is.
         if !back, asked[w.id]?.back == true { asked[w.id] = nil }
-        let a = asked[w.id].flatMap { $0.back == back && Self.near($0.tile ?? $0.target, target) ? $0 : nil }
+        let a = asked[w.id].flatMap { $0.back == back && Self.near($0.tile ?? $0.goal, target) ? $0 : nil }
         let target = a?.tile == nil ? target : (a?.target ?? target)
         if Self.near(w.frame, target) { return nil }
         if let a, let landed = a.landed, Self.near(w.frame, landed) { return nil }
@@ -683,8 +726,42 @@ public struct TilingEngine: Equatable, Sendable {
         }
         let tries = a?.tries ?? 0
         guard tries < Self.mostTries else { return nil }
-        asked[w.id] = Asked(from: w.frame, target: target, tile: a?.tile, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
-        return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: target)
+        var next = Asked(from: w.frame, target: target, tile: a?.tile, landed: nil, tries: tries + 1, answered: a?.answered ?? false, back: back)
+        if let a {
+            next.priorWidthTries = a.priorWidthTries
+            next.priorHeightTries = a.priorHeightTries
+        } else if revision, let prior = asked[w.id], !prior.back {
+            let landed = w.frame
+            // A new width after learning a minimum must not reset the budget for an unchanged height.
+            func priorTries(_ side: KeyPath<CGRect, CGFloat>, _ spent: Int) -> Int {
+                // A slow write can land between scans and roll back during the revised request.
+                let start = min(landed[keyPath: side], prior.from[keyPath: side])
+                guard spent > 0 || target[keyPath: side] - start > Self.grid,
+                      abs(target[keyPath: side] - prior.goal[keyPath: side]) <= Self.close else { return 0 }
+                return min(Self.mostTries, spent + prior.tries)
+            }
+            next.priorWidthTries = priorTries(\.width, prior.priorWidthTries)
+            next.priorHeightTries = priorTries(\.height, prior.priorHeightTries)
+        }
+        // Every path (including a rollback or a staged write) goes through this final
+        // check. A changed width can still be tried without asking for height again.
+        if next.priorWidthTries + tries >= Self.mostTries, target.width > w.frame.width {
+            next.target.size.width = w.frame.width
+        }
+        if next.priorHeightTries + tries >= Self.mostTries, target.height > w.frame.height {
+            next.target.size.height = w.frame.height
+        }
+        if next.target != target {
+            next.limited = target
+            if Self.near(w.frame, next.target) {
+                next.landed = w.frame
+                next.tries = tries
+                asked[w.id] = next
+                return nil
+            }
+        }
+        asked[w.id] = next
+        return TilingMove(id: w.id, pid: w.pid, from: w.frame, to: next.target)
     }
 
     /// Seen smaller than the minimum learned: it was busy then, not at its least.
@@ -701,15 +778,15 @@ public struct TilingEngine: Equatable, Sendable {
               abs(w.frame.minX - landed.minX) <= Self.grid, abs(w.frame.minY - landed.minY) <= Self.grid else { return }
         // An exact landing followed by a loss can look like both a movie and a larger floor on the other axis.
         // Keep the original target and attempt count. A real minimum still participates in the next layout.
-        if a.accepted && Self.shrank(w.frame, below: a.target) {
-            if w.frame.width > a.target.width + Self.grid || w.frame.height > a.target.height + Self.grid {
-                _ = learn(w.id, now: w.frame, target: a.target)
+        if a.accepted && Self.shrank(w.frame, below: a.goal) {
+            if w.frame.width > a.goal.width + Self.grid || w.frame.height > a.goal.height + Self.grid {
+                _ = learn(w.id, now: w.frame, target: a.goal)
             }
             return
         }
         if fitMovie(w.id, a, w.frame) { return }
-        guard w.frame.width > a.target.width + Self.close || w.frame.height > a.target.height + Self.close else { return }
-        learn(w.id, now: w.frame, target: a.target)
+        guard w.frame.width > a.goal.width + Self.close || w.frame.height > a.goal.height + Self.close else { return }
+        learn(w.id, now: w.frame, target: a.goal)
         a.landed = w.frame
         asked[w.id] = a
     }
