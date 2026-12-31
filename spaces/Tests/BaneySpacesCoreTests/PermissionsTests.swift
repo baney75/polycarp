@@ -294,7 +294,7 @@ final class PermissionsTests: XCTestCase {
 final class PermissionsSourceTests: XCTestCase {
     func testPermissionsIsASettingsSection() throws {
         let setup = try Repo.code("Sources/BaneySpaces/Setup.swift")
-        XCTAssertTrue(setup.contains(#"permissions = "Permissions""#))
+        XCTAssertTrue(try Repo.code("Sources/BaneySpacesCore/SettingsTab.swift").contains(#"permissions = "Permissions""#))
         XCTAssertTrue(setup.contains("case .permissions: PermissionsPane("))
         let kit = try Repo.code("Sources/BaneySpaces/SettingsKit.swift")
         XCTAssertTrue(kit.contains("tabs: [.permissions, .automation, .updates]"))

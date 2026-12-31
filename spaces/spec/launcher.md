@@ -1,8 +1,11 @@
 # Launcher rules
 
 What the launcher finds for what you type, and in what order. The macOS app's implementation is the
-`LauncherMatch` module (`Sources/LauncherMatch/LauncherMatch.swift`), which uses Foundation only and
-no Apple frameworks. Another platform either builds that module or ports it to these rules, then
+`LauncherMatch` module (`Sources/LauncherMatch/LauncherMatch.swift`), which prepares Unicode names with Foundation.
+Apple silicon releases link the Blood one-edit matcher in `launcher-blood/launcher`. From `spaces/`, run
+`scripts/build-launcher.sh && POLYCARP_LAUNCHER_BLOOD=1 swift test --filter LauncherMatchTests` on Apple silicon.
+The script verifies the compiler archive and builds into `.build/launcher`. Intel and plain
+`swift test` use the Swift implementation of the same rule and run the same parity tests. Another platform either builds that module or ports it to these rules, then
 passes the same ranking table (`Tests/LauncherMatchTests/RankingTableTests.swift`): every query
 there must put its listed entry first.
 
@@ -124,3 +127,12 @@ workspace once, best score first with ties by workspace number. If a window titl
 show its app and title. An app match shows one of its titles and a count of other windows
 when available. Otherwise list the distinct apps or "Empty". Use the last window scan
 without asking apps for titles as the person types. Return switches to the workspace.
+
+### Settings and late results on Mac
+
+Type `settings` followed by a pane name or a prefix, such as `settings perm`, to
+put matching panes first. Terms like `setup`, `accessibility`, `web agent` and
+`theme` also find panes among other results. Opening a pane changes no setting.
+The web agent chooser opens Launcher settings. An ordinary open still guides a
+new user to Permissions or General. In Install, changing the search immediately
+retires the old App Store rows, even when a previous query repeats.

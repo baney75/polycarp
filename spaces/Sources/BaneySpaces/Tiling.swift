@@ -34,6 +34,7 @@ final class Tiling {
     private var skips: [String: String] = [:]
     private var placed: Set<WindowID> = []
     private var writes = TilingWrites()
+    func cancelConfirmation(_ id: WindowID) { writes.cancelConfirmation(id) }
     private var watching = false
     var loaded = false
     var titleKey = Data()
@@ -342,8 +343,8 @@ final class Tiling {
         }
     }
 
-    /// Asks for every frame, the apps side by side and each app's windows in turn; which were asked for whole.
-    static func place(_ list: [(TilingMove, Window)], screens: [CGRect], while allowed: @escaping @Sendable () -> Bool) -> [(WindowID, Bool)] {
+    /// Asks for every frame, the apps side by side and each app's windows in turn; report interrupted and partially applied writes separately.
+    static func place(_ list: [(TilingMove, Window)], screens: [CGRect], while allowed: @escaping @Sendable () -> Bool) -> [(WindowID, FrameSteps.Delivery)] {
         Lanes.map(list, by: \.0.pid) { m, w in
             let display = screens.first { $0.contains(CGPoint(x: m.to.midX, y: m.to.midY)) }
             return (m.id, w.place(m.to, from: m.from, display: display, while: allowed))
@@ -372,19 +373,20 @@ final class Tiling {
                 // Cut off by a switch or a press: looked at again shortly, not at once, so a closed gate isn't spun on.
                 let targets = Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.to) })
                 var cut = false
-                for (id, whole) in wrote where !whole {
+                for (id, result) in wrote where result == .interrupted {
                     self.engine.unsent(id)
                     if gate.open(pass), !Tiling.pressed, let w = windows[id] {
                         self.recovery.missed(id, at: Self.uptime, responsive: Windows.isResponsive(w.pid), target: targets[id])
                     } else { cut = true }
                 }
-                let ids = Set(wrote.filter(\.1).map(\.0))
+                let ids = Set(wrote.filter { $0.1 != .interrupted }.map(\.0))
                 for id in ids { self.recovery.answered(id) }
                 if let delay = self.recovery.next(after: Self.uptime) { self.lookSoon(delay) }
                 _ = Self.probeHook?(.wrote(Array(ids)))
-                self.actions.wrote(wrote.filter(\.1).compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
-                self.writes.done(Set(wrote.filter { !$0.1 }.map(\.0)), serial)
-                self.engine.flying(ids)
+                self.actions.wrote(wrote.filter { ids.contains($0.0) }.compactMap { w in spots[w.0].map { (id: w.0, workspace: $0) } }, looked: timed.looked, at: Self.uptime)
+                self.writes.done(Set(wrote.filter { $0.1 == .interrupted }.map(\.0)), serial)
+                self.engine.flying(ids, incomplete: Set(wrote.filter { $0.1 == .incomplete }.map(\.0)),
+                                   staged: Set(wrote.filter { $0.1 == .staged }.map(\.0)))
                 let again = self.ready()
                 self.settle(ids, targets,
                             from: Dictionary(uniqueKeysWithValues: moves.map { ($0.id, $0.from) }), pass, serial, timed)
@@ -397,8 +399,8 @@ final class Tiling {
     /// that isn't is given a quarter of a second, since some apps lay out late. It only reports: looks go on meanwhile,
     /// and a window a newer write took is that write's to report (R-TS4).
     private func settle(_ all: Set<WindowID>, _ targets: [WindowID: CGRect], from: [WindowID: CGRect], _ pass: Int, _ serial: Int, _ timed: Timed,
-                        last: [WindowID: CGRect] = [:], still: Int = 0, looks: Int = 0) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + (looks == 0 ? 0.02 : 0.035)) { [weak self] in
+                        state: TilingWrites.Settle = .init()) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + TilingWrites.settleDelay(state.looks)) { [weak self] in
             guard let self else { return }
             let ids = self.writes.own(all, serial)
             guard !ids.isEmpty || all.isEmpty else { return timed.log(landed: nil) }
@@ -411,20 +413,35 @@ final class Tiling {
             }
             let now = WindowMoves.bounds(of: ids)
             let complete = now.count == ids.count
-            let there = complete && now.allSatisfy { id, f in targets[id].map { TilingEngine.near(f, $0) } ?? true }
-            let held = now == last ? still + 1 : 0
-            // Once every window moved from its prior frame and held still across two reads (~90 ms), a cell-grid or
-            // minimum-size clamp has settled; an unmoved window gets one extra read in case its app is slow to start.
-            let moved = !now.isEmpty && now.allSatisfy { id, f in from[id].map { !TilingEngine.near(f, $0) } ?? true }
-            guard there || complete && held >= (moved ? 2 : 3) || looks >= 10 else {
-                return self.settle(all, targets, from: from, pass, serial, timed, last: now, still: held, looks: looks + 1)
+            var state = state
+            guard state.ready(now, complete: complete, from: from, targets: targets) else {
+                return self.settle(all, targets, from: from, pass, serial, timed, state: state)
             }
             timed.log(landed: complete && !ids.isEmpty && ids.count == all.count ? Self.uptime : nil)
-            self.writes.done(ids, serial)
             // Graded first: grading reads whether a plan held a window back, and ends the flight of each it grades.
-            let look = self.engine.landed(now, targets: targets)
+            let look = self.engine.landed(now, targets: targets, reached: state.reached)
             self.engine.grounded(ids.subtracting(now.keys))
+            self.confirm(ids, pass, serial)
             if look || !complete { self.look() }
+        }
+    }
+
+    private func confirm(_ ids: Set<WindowID>, _ pass: Int, _ serial: Int) {
+        let check = Set(engine.confirming(ids).keys)
+        writes.done(ids, serial, confirming: check)
+        guard !check.isEmpty else { return }
+        for delay in TilingWrites.checks {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                let allowed = self.spaces.active && Window.gate.open(pass) && !Self.pressed && self.drag == nil
+                let targets = self.engine.confirming(check).filter { id, _ in
+                    self.spaces.model.workspace(of: id).map(self.spaces.model.isShown) == true
+                }
+                if self.writes.needsLook(check, serial, final: delay == TilingWrites.checks.last,
+                                         allowed: allowed, targets: targets, read: WindowMoves.bounds(of:)) {
+                    self.look()
+                }
+            }
         }
     }
 

@@ -55,6 +55,11 @@ Tiling is busy only while it asks apps (`question`) or writes frames (`write`). 
 as soon as that ask or write returns, not after the settle. The settle only reports where windows landed. A settle
 reports a window only while its own write is that window's latest; a window a newer write took is the newer settle's.
 
+A size that arrives at the unchanged old origin gets a position retry. Sample after 16, 32 and 48 ms,
+then every 35 ms for a slow app. After a successful tile, recheck only that write’s current windows at
+80 and 250 ms. A loss of more than 24 points of width or height asks for a fresh plan within the usual
+three tries. A press, switch or newer write cancels confirmation. There is no polling at rest.
+
 ### R-TS5 A frame in flight is not asked for again
 While a frame is in flight to a target, a plan that wants the same target for that window asks nothing and uses up
 none of its tries. A plan that wants another target asks at once. The settle ends the flight however it ends (landed,
@@ -91,9 +96,12 @@ which only confirms. A sheet or panel closing is not a window leaving: nothing i
 - A close or a move asks each window for at most one frame. A window is asked again only when it didn't land
   (R-TS5's tries), and that write counts.
 - A frame goes to its app in the fewest Accessibility messages that never show the window clamped by the display's
-  edge. Same size: the position alone. Same position: the size alone.
+  edge. An unchanged frame takes no messages. Same size: the position alone. Same position: the size alone.
   Otherwise the position first when the window at its new position and old size stays inside the display, else the
-  size first when it does at its old position and new size, else size, position and size again (the old way). When
+  size first when it does at its old position and new size. When neither works and both endpoints fit,
+  shrink to the smaller width and height on each axis, move, then grow. Verify a prerequisite before sending
+  a message that could otherwise cross an edge. A dropped prerequisite counts toward the three attempts.
+  For unknown displays or outlying endpoints keep the previous sequence. When
   both fit, the order whose frame in between lies inside the new frame, else inside the old one. Animation stays off
   while it is sent.
 
@@ -245,7 +253,7 @@ Each row is a test; the test names it.
 | 32 | R-TS9 | (8,40 744x934) to (760,40 744x934) | the position alone |
 | 33 | R-TS9 | (8,40 744x934) to (8,40 1496x934) | the size alone |
 | 34 | R-TS9 | (8,40 1496x934) to (760,40 744x934) | size, then position; between, (8,40 744x934) |
-| 35 | R-TS9 | (700,600 800x300) to (750,40 760x985), display (0,40 1512x985): moved first runs off the right, sized first runs off the bottom | size, position, size |
+| 35 | R-TS9 | (700,600 800x300) to (750,40 760x985), display (0,40 1512x985): moved first runs off the right, sized first runs off the bottom | shrink to 760x300, position, size |
 | 36 | R-TS9 | three tiled windows, the middle one leaves | one move for each of the two left; none in the next plan while they fly or once they landed |
 | 37 | R-TS10 | a close at 10.000; writes of windows 1 and 2 return at 10.010, window 1 again at 10.030; 0.5 s quiet | `close fill=30 writes=2 windows=2 how=destroyed` |
 | 38 | R-TS10 | a close with no write in 3 s | `close fill=- writes=0 windows=0 how=destroyed` |

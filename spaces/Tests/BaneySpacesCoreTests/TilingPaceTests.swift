@@ -119,7 +119,7 @@ final class TilingPaceTests: XCTestCase {
         let settle = try XCTUnwrap(code.range(of: "private func settle(")).lowerBound
         let after = try XCTUnwrap(code.range(of: "private func ready()", range: settle..<code.endIndex)).lowerBound
         let body = String(code[settle..<after])
-        let graded = try XCTUnwrap(body.range(of: "self.engine.landed(now, targets: targets)"))
+        let graded = try XCTUnwrap(body.range(of: "self.engine.landed(now, targets: targets, reached: state.reached)"))
         let grounded = try XCTUnwrap(body.range(of: "self.engine.grounded(ids.subtracting(now.keys))"))
         XCTAssertLessThan(graded.lowerBound, grounded.lowerBound)
         let write = try XCTUnwrap(code.range(of: "private func write(")).lowerBound
@@ -229,11 +229,11 @@ final class TilingPaceTests: XCTestCase {
     func testBringHomeSamplesVisibilityOnlyAfterTheFirstNonHiddenTarget() throws {
         let code = try SourceText.code("Sources/BaneySpaces/Spaces.swift")
         let home = try XCTUnwrap(SourceText.block(after: "private func bringHome(", in: code))
-        XCTAssertTrue(home.contains("lazy var inSight = Windows.pidsInSight(screens: screens)"))
-        XCTAssertEqual(home.components(separatedBy: "inSight").count - 1, 2, "Only the filter should force the sample")
+        XCTAssertTrue(home.contains("lazy var coverage = Windows.coverage(screens: screens)"))
+        XCTAssertEqual(home.components(separatedBy: "coverage.").count - 1, 2, "Only the filter should force the sample")
         let filter = try XCTUnwrap(SourceText.block(after: "let exposed = targets.filter", in: home))
         let hidden = try XCTUnwrap(filter.range(of: "if NSRunningApplication(processIdentifier: w.pid)?.isHidden == true { return true }"))
-        let visible = try XCTUnwrap(filter.range(of: "return !inSight.contains(w.pid) && !Windows.isCovered("))
+        let visible = try XCTUnwrap(filter.range(of: "return !coverage.inSight.contains(w.pid) && !coverage.covers("))
         XCTAssertLessThan(hidden.lowerBound, visible.lowerBound)
     }
 

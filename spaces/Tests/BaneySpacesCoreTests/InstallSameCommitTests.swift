@@ -11,7 +11,7 @@ final class InstallSameCommitTests: XCTestCase {
         let check = try XCTUnwrap(script.range(of: "version --check --wait"), "the install compares the parts")
         XCTAssertLessThan(launch.lowerBound, check.lowerBound, "after the app has started and copied the extension")
         XCTAssertTrue(script.contains(#"$DEST/Contents/Resources/bin/polycarp" version --check"#), "the polycarp this app carries")
-        XCTAssertTrue(script.contains(#"elif [ "$same" != 0 ]; then"#) && script.contains("exit 1"), "a part that differs fails the install")
+        XCTAssertTrue(script.contains(#"elif [ "$same" = 1 ]; then"#) && script.contains("exit 1"), "a part that differs fails the install")
         XCTAssertTrue(script.contains(#"if [ "$same" = 75 ]; then"#), "a browser that didn't answer is a note, not a failure")
     }
 

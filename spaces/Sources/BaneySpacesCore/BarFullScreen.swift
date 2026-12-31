@@ -8,6 +8,27 @@ import Foundation
 /// Spaces (`SLSCopyManagedDisplaySpaces`, where a notched Mac places the video below the camera housing while painting
 /// the notch strip black).
 public enum BarFullScreen {
+    /// Main thread only. A workspace switch can hide, deactivate and activate apps
+    /// in one turn. Read the current window list once when those events drain.
+    public final class AppChanges {
+        private let enqueue: (@escaping () -> Void) -> Void
+        private var pending = false
+
+        public init(enqueue: @escaping (@escaping () -> Void) -> Void) {
+            self.enqueue = enqueue
+        }
+
+        public func request(_ sync: @escaping () -> Void) {
+            guard !pending else { return }
+            pending = true
+            enqueue { [weak self] in
+                guard let self else { return }
+                pending = false
+                sync()
+            }
+        }
+    }
+
     /// Displays currently showing a non-desktop macOS Space (full screen or Split View, `type != 0`).
     public struct SpacesState: Equatable, Sendable {
         /// True when "Displays have separate Spaces" is off (`Display Identifier == "Main"`) and macOS is in full screen.

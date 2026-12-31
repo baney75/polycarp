@@ -1,0 +1,5 @@
+Package {
+    name: "launcher"
+    version: "1.0.0"
+    ffi: Ffi { symbols: ["polycarp_typo", "polycarp_frame_order", "polycarp_covers"] }
+}

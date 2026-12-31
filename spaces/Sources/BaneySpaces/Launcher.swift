@@ -80,13 +80,9 @@ enum Launcher {
         }
     }
 
-    /// The agent a "?" question goes to: the one picked for it, else your default agent where it has a page that takes
-    /// a question, else Claude.
+    /// An empty selection follows a local agent with a known web counterpart.
     static var agent: String {
-        get {
-            UserDefaults.standard.string(forKey: "launcherAgent")
-                ?? RoleSearch.webAgent(DefaultAppsStore.shared.now.resolved[.agent]?.app?.app) ?? "claude"
-        }
+        get { UserDefaults.standard.string(forKey: "launcherAgent") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "launcherAgent") }
     }
 
@@ -230,7 +226,7 @@ struct LauncherActions {
     /// Quits a resting app the way its Quit menu would, and says whether it went: one with something unsaved may stay.
     var quitResting: (pid_t, @escaping (Bool) -> Void) -> Void = { $1(false) }
     var checkForUpdates: () -> Void = {}
-    var showSetup: () -> Void = {}
+    var showSetup: (SettingsTab?) -> Void = { _ in }
     /// Another Claude Code session beside the ones running, in Ghostty.
     var newClaude: () -> Void = {}
     /// A new window of your terminal, where you were working.
@@ -240,7 +236,6 @@ struct LauncherActions {
     /// Where you were working when the launcher opened.
     var folder: () -> String? = { nil }
     /// Settings › Default apps.
-    var showDefaultApps: () -> Void = {}
     /// The session rows (terminal splits, browser tabs, agents) that answer a query; with nothing
     /// typed, only the agents that finished or need you.
     var sessionItems: (String) -> [LauncherItem] = { _ in [] }
@@ -274,11 +269,21 @@ struct LauncherActions {
 final class LauncherController: NSObject, NSWindowDelegate {
     let model: LauncherModel
     private var panel: LauncherPanel?
+    // Only a real presentation sets panel. A prepared view still counts as launcher-first.
+    private var prepared: LauncherPanel?
 
     init(actions: LauncherActions) {
         model = LauncherModel(actions: actions)
         super.init()
         model.close = { [weak self] in self?.hide() }
+        // Leave startup and pending input alone. Build once on the first idle turn after startup.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard self?.panel == nil else { return }
+            let idle = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0) { [weak self] _, _ in
+                self?.prepareHiddenPanel()
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), idle, .defaultMode)
+        }
         // The sheet can change the panel's width while it is open.
         restyle = NotificationCenter.default.addObserver(forName: StyleSheetStore.didChange, object: nil, queue: .main) { [weak self] _ in
             Styles.shared.sync()
@@ -301,17 +306,35 @@ final class LauncherController: NSObject, NSWindowDelegate {
     func rowsChanged() { if isShown { model.rowsChanged() } }
     func workspacesChanged() { if isShown { model.rowsChanged(workspacesOnly: true) } }
 
+    /// Build only the hidden view. Opening a search and giving it the keyboard belong to show().
+    @discardableResult
+    func prepareHiddenPanel() -> LauncherPanel? {
+        guard panel == nil, prepared == nil, let screen = NSScreen.main else { return nil }
+        let p = makePanel()
+        prepared = p
+        place(p, on: screen)
+        p.contentView?.layoutSubtreeIfNeeded()
+        p.displayIfNeeded()
+        return p
+    }
+
+    /// Always read current rows and place on the current screen, even after a hidden layout.
+    func layoutForOpening(scope: LauncherModel.Scope) -> LauncherPanel {
+        let p = panel ?? prepared ?? makePanel()
+        panel = p
+        prepared = nil
+        model.prepare(scope: scope)
+        place(p, on: NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) })
+        p.contentView?.layoutSubtreeIfNeeded()
+        return p
+    }
+
     /// `takeKeys: false` (opened by a link) shows it without taking the keyboard, so typing meant
     /// for another app never lands in it; a click on it takes the keyboard.
     func show(scope: LauncherModel.Scope = .root, takeKeys: Bool = true) {
         let clock = OpenClock(panel == nil ? "launcher-first" : "launcher")
         defer { clock.shown() }
-        let p = panel ?? makePanel()
-        panel = p
-        model.prepare(scope: scope)
-        place(p, on: NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) })
-        // Drawn with the new list before it appears, never with the last one's.
-        p.contentView?.layoutSubtreeIfNeeded()
+        let p = layoutForOpening(scope: scope)
         p.alphaValue = 1
         if takeKeys { p.makeKeyAndOrderFront(nil) } else { p.orderFrontRegardless(); watchClicksElsewhere() }
         p.displayIfNeeded()
@@ -451,8 +474,8 @@ final class LauncherModel: ObservableObject {
             pendingReturn.cancel()
             let started = ProcessInfo.processInfo.systemUptime
             selected = 0
-            rebuild()
             searchStore()
+            rebuild()
             searchFiles()
             if let line = KeyPressCheck.slowLine(seconds: ProcessInfo.processInfo.systemUptime - started,
                                                  typed: query.count, rows: items.count) { Trace.log(line) }
@@ -464,7 +487,7 @@ final class LauncherModel: ObservableObject {
     func sample(_ list: [LauncherItem]) { items = list; selected = 0 }
     @Published var selected = 0
     @Published private(set) var jobs: [String: Job] = [:]
-    @Published private(set) var storeResults: [StoreApp] = []
+    private var storeSearch = StoreSearch<StoreApp>()
     @Published private(set) var catalogState = CaskCatalog.State.idle
     weak var field: NSTextField?
     var close: () -> Void = {}
@@ -562,7 +585,7 @@ final class LauncherModel: ObservableObject {
         resting = []
         quitting = []
         restingAsk += 1
-        storeResults = []
+        storeSearch.begin()
         fileResults = []
         bangs = Launcher.loadBangs()
         // Contacts access turned on or off in System Settings counts a moment later. It reads macOS's answer; it never asks.
@@ -611,7 +634,7 @@ final class LauncherModel: ObservableObject {
         query = ""
         field?.stringValue = ""
         selected = 0
-        storeResults = []
+        storeSearch.begin()
         fileResults = []
         if s == .install || s == .remove { loadCatalog() }
         rebuild()
@@ -645,7 +668,8 @@ final class LauncherModel: ObservableObject {
 
     func runSelected(reveal: Bool = false) {
         let wait = !appsLanded && selected == 0 &&
-            (scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil))
+            (scope != .root || WorkspaceSearch.shortcut(query) == nil) &&
+            SettingsTab.waitForApps(scope: scope, query: query, first: items.first?.id)
         pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal, schedule: { ticket in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 self?.finishReturn(timeout: ticket)
@@ -717,6 +741,8 @@ final class LauncherModel: ObservableObject {
                 // "> fix the build" is for your agent and nothing else. Nothing happens before Return.
                 out.append(roleItem(RoleSearch.ask(prompt, DefaultAppsStore.shared.now.resolved[.agent])))
             } else {
+                let panes = SettingsTab.search(q)
+                if panes.direct { out += settingsItems(panes.tabs) }
                 let provided = LauncherProviders.results(providers, for: q)
                 // "x.com" is a website: it opens in the main browser before any app or file that happens to match.
                 let site = OneSearch.typedSite(q)
@@ -747,6 +773,7 @@ final class LauncherModel: ObservableObject {
                 out += provided.normal.map(providedItem)
                 out += groupItem(q)
                 out += workspaceItems(q)
+                if !panes.direct { out += settingsItems(panes.tabs) }
                 out += commandItems(q)
                 out += keysEntry(q)
                 out += menuItems().filter { Fuzzy.score(q, $0.title) != nil }
@@ -771,7 +798,7 @@ final class LauncherModel: ObservableObject {
         case .install: out = installItems(q)
         case .remove: out = removeItems(q)
         case .update: out = updateItems().filter { q.isEmpty || Fuzzy.score(q, $0.title) != nil }
-        case .system: out = commandItems(q)
+        case .system: out = settingsItems(SettingsTab.search(q).tabs) + commandItems(q)
         case .workspaces: out = workspaceMatches(WorkspaceSearch.shortcut(q) ?? q)
         case .keys: out = keyItems(q)
         }
@@ -845,13 +872,39 @@ final class LauncherModel: ObservableObject {
     // MARK: Web and agents
 
     /// "!yt cats", "cats !yt", "!y" while typing a bang, or "? a question". Nil for anything else.
+    private var browserAgent: Bang? {
+        RoleSearch.browserAgent(choice: Launcher.agent, local: DefaultAppsStore.shared.now.resolved[.agent]?.app?.app, bangs: bangs)
+    }
+
+    private func openSettings(_ tab: SettingsTab) {
+        close()
+        DispatchQueue.main.async { [weak self] in self?.actions.showSetup(tab) }
+    }
+
+    private func settingsItems(_ tabs: [SettingsTab]) -> [LauncherItem] {
+        tabs.map { tab in
+            LauncherItem(id: "settings:" + tab.slug, section: "Settings", title: tab.rawValue + " Settings",
+                         subtitle: "Polycarp Settings", icon: .symbol(tab.symbol),
+                         run: { [weak self] in self?.openSettings(tab) })
+        }
+    }
+
+    private func chooseAgent(_ question: String, listing: Bool) -> LauncherItem {
+        LauncherItem(id: "choose-web-agent", section: listing ? "Ask" : "Web", title: listing ? "Open Polycarp settings…" : "Choose a web agent…",
+                     subtitle: listing ? "Select an agent below or choose a default in Launcher settings" : "See available agents for this question",
+                     icon: .symbol("sparkles"), run: { [weak self] in
+                         if listing { self?.openSettings(.launcher) } else { self?.setQuery("? " + question) }
+                     })
+    }
+
     private func webItems(_ q: String) -> [LauncherItem]? {
         let t = q.trimmingCharacters(in: .whitespaces)
         if t.hasPrefix("?") {
             let question = String(t.dropFirst()).trimmingCharacters(in: .whitespaces)
-            let mine = Bangs.find(Launcher.agent, in: bangs) ?? Bangs.agents[0]
-            return [bangItem(mine, question, section: "Ask")]
-                + bangs.filter { $0.isAgent && $0.trigger != mine.trigger }.map { bangItem($0, question, section: "Other agents") }
+            let mine = browserAgent
+            let first = mine.map { bangItem($0, question, section: "Ask") } ?? chooseAgent(question, listing: true)
+            return [first] + bangs.filter { $0.isAgent && $0.trigger != mine?.trigger }
+                .map { bangItem($0, question, section: mine == nil ? "Agents" : "Other agents") }
         }
         // Still typing the bang: "!" or "!yo" with nothing after it yet.
         if t.hasPrefix("!"), !t.contains(" ") {
@@ -873,9 +926,21 @@ final class LauncherModel: ObservableObject {
         if terms.isEmpty { title = "Open \(b.name)" } else if b.isAgent { title = "Ask \(b.name) “\(terms)”" } else { title = "Search \(b.name) for “\(terms)”" }
         // An engine given as an address has no trigger: its host says where it goes.
         let mark = b.trigger.isEmpty ? (URL(string: b.url.replacingOccurrences(of: "{q}", with: ""))?.host ?? b.name) : "!\(b.trigger)"
-        let subtitle = b.isAgent ? "\(mark) · opens a new chat in your browser with the question asked" : "\(mark) · opens in your browser"
+        let subtitle = b.needsPaste(terms) ? "\(mark) · copies your question to paste in Gemini with ⌘V"
+            : b.isAgent && !terms.isEmpty ? "\(mark) · opens your question in the browser" : "\(mark) · opens in your browser"
         return LauncherItem(id: "bang:\(b.trigger):\(section)", section: section, title: title, subtitle: subtitle, icon: .symbol(Self.symbol(for: b)),
-                            run: { [weak self] in self?.openWeb(b.address(for: terms)) })
+                            run: { [weak self] in
+            guard let self else { return }
+            let ok = b.confirm(terms, copy: { prompt in
+                let board = NSPasteboard.general
+                board.clearContents()
+                guard board.setString(prompt, forType: .string) else { return false }
+                board.setData(Data(), forType: LauncherPasteboard.transientType)
+                return true
+            }, open: { self.openWeb($0) })
+            if !ok { Toast.show("Couldn’t open this shortcut. Your question is still here.", symbol: "exclamationmark.triangle") }
+            else if b.needsPaste(terms) { Toast.show("Prompt copied. Press ⌘V in Gemini.", symbol: "doc.on.clipboard") }
+        })
     }
 
     /// A bang offered while typing "!": Tab or Return fills it in, ready for the words.
@@ -908,16 +973,17 @@ final class LauncherModel: ObservableObject {
     /// to rather than opened twice; the main search lists it with the other tabs above the web rows.
     private func searchEverywhere(_ q: String) -> [LauncherItem] {
         let engine = OneSearch.engine(Launcher.searchEngine, bangs: bangs)
-        let agent = Bangs.find(Launcher.agent, in: bangs) ?? Bangs.agents[0]
+        let agent = browserAgent
         let images = Bangs.find("i", in: bangs)
         var seen = Set<String>()
         let lead = [engine, images, agent].compactMap { $0 }.filter { seen.insert($0.trigger).inserted }
         let builtInImages = Bangs.builtIn.first { $0.trigger == "i" }
-        let leadItems = lead.map { b -> LauncherItem in
+        var leadItems = lead.map { b -> LauncherItem in
             var item = bangItem(b, q, section: "Web")
             if b == builtInImages { item.title = "Search images for “\(q)”" }
             return item
         }
+        if agent == nil { leadItems.append(chooseAgent(q, listing: false)) }
         guard scope == .web else { return leadItems }
         let skip = Set(lead.map(\.trigger) + ["img", "gi"])
         return (actions.browserTab(q).map { [$0] } ?? []) + leadItems + bangs.filter { !skip.contains($0.trigger) }.map { bangItem($0, q, section: $0.isAgent ? "Agents" : "Sites") }
@@ -1127,7 +1193,7 @@ final class LauncherModel: ObservableObject {
                 switch r.action {
                 case .open(let role): RoleOpener.key(role, new: false)
                 case .terminalHere: self.actions.newTerminal()
-                case .choose: self.actions.showDefaultApps()
+                case .choose: self.actions.showSetup(.defaults)
                 case .ask(let prompt): self.actions.askAgent(prompt)
                 }
             }
@@ -1373,7 +1439,7 @@ final class LauncherModel: ObservableObject {
              { [weak self] in self?.addToNotes(choose: false) }),
             ("Show All Workspaces", "square.grid.3x3", "", { [weak self] in self?.actions.showOverview() }),
             ("Bring Every Window Back", "arrow.uturn.backward.circle", "Gathers every window onto workspace 1", { [weak self] in self?.actions.bringBack() }),
-            ("Polycarp Settings", "slider.horizontal.3", "", { [weak self] in self?.actions.showSetup() }),
+            ("Polycarp Settings", "slider.horizontal.3", "", { [weak self] in self?.actions.showSetup(nil) }),
         ]
         func here(_ name: String) -> Bool {
             switch name {
@@ -1450,7 +1516,7 @@ final class LauncherModel: ObservableObject {
             }
         }
         for c in casks { out.append(caskItem(c, installed: installed.contains(c.token), section: q.isEmpty ? "Popular" : "Homebrew")) }
-        for app in storeResults {
+        for app in storeSearch.rows {
             let local = app.bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
             out.append(LauncherItem(id: "store:\(app.id)", section: "App Store", title: app.name,
                                     subtitle: [app.seller, app.price].filter { !$0.isEmpty }.joined(separator: " · "),
@@ -1583,14 +1649,11 @@ final class LauncherModel: ObservableObject {
     private func searchStore() {
         storeWork?.cancel()
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard scope == .install, q.count >= 2 else {
-            if !storeResults.isEmpty { storeResults = []; rebuild() }
-            return
-        }
+        let ticket = storeSearch.begin()
+        guard scope == .install, q.count >= 2 else { return }
         let work = DispatchWorkItem { [weak self] in
             StoreApp.search(q) { results in
-                guard let self, self.query.trimmingCharacters(in: .whitespaces) == q, self.scope == .install else { return }
-                self.storeResults = results
+                guard let self, self.scope == .install, self.storeSearch.accept(results, for: ticket) else { return }
                 self.rebuildKeepingSelection()
             }
         }

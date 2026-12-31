@@ -12,7 +12,7 @@ final class SetupModel: ObservableObject {
     @Published var modifier = Modifier.current
     @Published var conflicts: [String] = SystemShortcuts.conflicts(for: Modifier.current)
     @Published var desktops = Desktops.count
-    @Published var openAtLogin = SetupModel.firstLoginStatus == .enabled
+    @Published var openAtLogin: Bool?
     @Published var viewerKeys = MissionControlKeys.enabled
     @Published var topDrag = TopDragWatcher.enabled
     var onTopDragChange: ((Bool) -> Void)?
@@ -36,10 +36,13 @@ final class SetupModel: ObservableObject {
             // is shut: `show` picks the pane before it opens, and the offscreen harness has no window.
             let clock = windowVisible() && tab != oldValue ? OpenClock("settings-" + tab.slug) : nil
             defer { clock?.shown() }
+            // show() handles these reads itself while opening a requested pane.
+            guard !openingPane else { return }
             if tab == .agents { reloadReports() }
             if tab == .automation { reloadParked() }
         }
     }
+    fileprivate var openingPane = false
     var onUninstall: (() -> Void)?
     /// Everything the menu bar menu's Options, Updates and About items used to do (2026-10-31).
     var onBringBack: (() -> Void)?
@@ -137,6 +140,7 @@ final class SetupModel: ObservableObject {
     }
     @Published var agent = Launcher.agent { didSet { Launcher.agent = agent } }
     @Published var customBangs = Launcher.readCustomBangs().bangs
+    var browserAgents: [Bang] { Bangs.all(custom: customBangs).filter(\.isAgent) }
     @Published var newTrigger = ""
     @Published var newName = ""
     @Published var newURL = ""
@@ -147,7 +151,7 @@ final class SetupModel: ObservableObject {
     @Published var quickTerminalKey = TerminalFeature.quickKeyOn
     var onQuickTerminalKeyChange: ((Bool) -> Void)?
     @Published var aeroSpaceRunning = SetupModel.isAeroSpaceRunning
-    @Published var loginNeedsApproval = SetupModel.firstLoginStatus == .requiresApproval
+    @Published var loginNeedsApproval = false
     @Published var screenshotsFreed = SystemShortcuts.hasFreed
     /// The Mission Control key is switched on but macOS refused the key watcher.
     @Published var viewerKeysFailed = false
@@ -213,7 +217,7 @@ final class SetupModel: ObservableObject {
     func readShown(opening: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         guard let windows = reads.shown(pane: tab.rawValue, opening: opening, now: now) else { return }
-        readNow()
+        if opening { reloadOptional() } else { readNow() }
         if windows { reloadParked() }
         let took = ProcessInfo.processInfo.systemUptime - now
         if let line = SettingsReads.slowLine(seconds: took, pane: tab.rawValue, windows: windows) { Trace.log(line) }
@@ -224,17 +228,19 @@ final class SetupModel: ObservableObject {
         reads.refreshLogin()
     }
 
-    private func readNow() {
+    fileprivate func readReadiness() {
         put(\.trusted, AXIsProcessTrusted())
         put(\.aeroSpaceRunning, SetupModel.isAeroSpaceRunning)
+    }
+
+    private func readNow() {
+        readReadiness()
         reloadOptional()
     }
 
-    /// Inside the app this takes about 0.1 s (2 ms in a bare binary), so it's asked on the main thread once, for the
-    /// first model, and by `finish`; otherwise through `reads`, off the main thread, never in `tick`. Approving the item
+    /// Ask off the main thread even on first open. Only finish checks synchronously before registration. Approving the item
     /// in System Settings brings Polycarp forward, which reads it.
     private static func askLogin() -> SMAppService.Status { SMAppService.mainApp.status }
-    private static let firstLoginStatus = askLogin()
 
     /// Sets a published value only when it changed: setting one, even to the same value, redraws the whole open pane.
     private func put<T: Equatable>(_ key: ReferenceWritableKeyPath<SetupModel, T>, _ value: T) {
@@ -426,14 +432,7 @@ final class SetupModel: ObservableObject {
     }
 }
 
-/// The settings window's tabs. General comes first: it's where a new Mac starts.
-enum SettingsTab: String, CaseIterable, Identifiable {
-    case general = "General", keys = "Keys", windows = "Windows", defaults = "Default apps", agents = "Agents", appearance = "Appearance", launcher = "Launcher",
-         automation = "Automation", permissions = "Permissions", updates = "Updates"
-    var id: Self { self }
-    /// The section's name where there are no spaces: timing.log, and a picture's file.
-    var slug: String { rawValue.lowercased().replacingOccurrences(of: " ", with: "-") }
-
+extension SettingsTab {
     var symbol: String {
         switch self {
         case .general: "gearshape"
@@ -543,7 +542,11 @@ struct SetupView: View {
 
         SettingsGroup("Startup") {
             SettingsRow("Open Polycarp at login") {
-                Toggle("Open Polycarp at login", isOn: binding({ model.openAtLogin }, { model.setOpenAtLogin($0) })).labelsHidden()
+                if let enabled = model.openAtLogin {
+                    Toggle("Open Polycarp at login", isOn: binding({ enabled }, { model.setOpenAtLogin($0) })).labelsHidden()
+                } else {
+                    ProgressView().controlSize(.small).accessibilityLabel("Checking login item")
+                }
             }
             if model.loginNeedsApproval {
                 SettingsRow("macOS needs your approval", help: "Approve Polycarp in Login Items.") {
@@ -940,9 +943,14 @@ struct SetupView: View {
                     .labelsHidden()
             }
             if let why = model.searchEngineProblem { Text(why).font(Chrome.font(11)).foregroundStyle(Chrome.urgent) }
-            SettingsRow("Ask questions (?) with", help: "Type !yt cats, !i sunsets or ? a question. Type ! to see every bang.") {
-                Picker("Ask questions with", selection: $model.agent) { ForEach(Bangs.agents, id: \.trigger) { Text($0.name).tag($0.trigger) } }
-                    .labelsHidden()
+            SettingsRow("Web agent", help: "Ask and ? use this choice. For > and the CLI, choose Agent in Default apps.") {
+                Picker("Web agent", selection: $model.agent) {
+                    Text("Follow local agent when available").tag("")
+                    if !model.agent.isEmpty && !model.browserAgents.contains(where: { $0.agentSelection == model.agent }) {
+                        Text("Selected agent unavailable").tag(model.agent)
+                    }
+                    ForEach(model.browserAgents, id: \.trigger) { Text("\($0.name)  !\($0.trigger)").tag($0.agentSelection) }
+                }.labelsHidden()
             }
         }
         SettingsGroup("Browsers in the launcher") {
@@ -1121,9 +1129,17 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible == true }
 
-    func show() {
+    private var visit = SettingsVisit()
+
+    func show(tab: SettingsTab? = nil) {
         model.justEnabled = false
-        if !model.ready { model.tab = model.trusted ? .general : .permissions }
+        model.readReadiness()
+        let pane = visit.open(tab, visible: isVisible, current: model.tab, trusted: model.trusted, ready: model.ready)
+        if model.tab != pane {
+            model.openingPane = true
+            model.tab = pane
+            model.openingPane = false
+        }
         model.readShown(opening: true)
         model.reloadBangs()
         model.startWatching()
@@ -1133,6 +1149,6 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ n: Notification) {
         model.stopWatching()
-        model.finish()
+        visit.close { model.finish() }
     }
 }

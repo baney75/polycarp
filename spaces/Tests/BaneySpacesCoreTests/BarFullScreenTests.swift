@@ -215,10 +215,62 @@ final class BarFullScreenTests: XCTestCase {
         }
     }
 
+    func testApplicationBurstReadsCurrentDisplaysOnceWithoutDelayingSpaceChanges() throws {
+        var queued: [() -> Void] = []
+        let refresh = BarFullScreen.AppChanges { queued.append($0) }
+        var displays = [1]
+        var reads: [[Int]] = []
+        func sync() { reads.append(displays) }
+
+        for _ in 0..<5 { refresh.request(sync) }
+        XCTAssertTrue(reads.isEmpty)
+        XCTAssertEqual(queued.count, 1)
+        sync() // The Space observer still runs directly.
+        XCTAssertEqual(reads, [[1]])
+        displays = [2, 3]
+        try XCTUnwrap(queued.first)()
+        queued.removeFirst()
+        XCTAssertEqual(reads, [[1], [2, 3]])
+
+        refresh.request {
+            sync()
+            refresh.request(sync)
+        }
+        XCTAssertEqual(queued.count, 1)
+        try XCTUnwrap(queued.first)()
+        queued.removeFirst()
+        displays = [3]
+        XCTAssertEqual(queued.count, 1)
+        try XCTUnwrap(queued.first)()
+        queued.removeFirst()
+        XCTAssertEqual(reads, [[1], [2, 3], [2, 3], [3]])
+        XCTAssertTrue(queued.isEmpty)
+    }
+
+    func testQueuedRefreshDoesNotKeepItsOwnerAlive() {
+        var queued: [() -> Void] = []
+        var refresh: BarFullScreen.AppChanges? = .init { queued.append($0) }
+        weak var owner = refresh
+        refresh?.request { XCTFail("released refresh ran") }
+        refresh = nil
+        XCTAssertNil(owner)
+        queued.first?()
+    }
+
     func testTopBarAndTilingWiringPreserveReservedFramesAndSyncOnSpaceChange() throws {
         let topBar = try Repo.text("Sources/BaneySpaces/TopBar.swift")
         XCTAssertTrue(topBar.contains("static private(set) var reservedFrames: [CGRect] = []"))
-        XCTAssertTrue(topBar.contains("self.syncFullScreen()"))
+        XCTAssertTrue(topBar.contains("appChanges = BarFullScreen.AppChanges { work in DispatchQueue.main.async { work() } }"),
+                      "Inline execution would scan on every notification before the burst drains")
+        let apps = try XCTUnwrap(topBar.range(of: "for name in [NSWorkspace.didActivateApplicationNotification"))
+        let fill = try XCTUnwrap(topBar.range(of: "center.addObserver(forName: Player.fillDidChange"))
+        let observers = topBar[apps.lowerBound..<fill.lowerBound]
+        for event in ["Activate", "Deactivate", "Hide", "Unhide", "Terminate"] {
+            XCTAssertTrue(observers.contains("NSWorkspace.did" + event + "ApplicationNotification"))
+        }
+        XCTAssertTrue(observers.contains("appChanges.request { [weak self] in self?.syncFullScreen() }"))
+        XCTAssertTrue(topBar[..<apps.lowerBound].contains("self.syncFullScreen()"))
+        XCTAssertTrue(topBar[fill.upperBound...].prefix(140).contains("self?.syncFullScreen()"))
         XCTAssertTrue(topBar.contains("BarFullScreen.hiddenDisplays"))
         XCTAssertTrue(topBar.contains("DockSpaces.fullScreenDisplays()"))
         XCTAssertTrue(topBar.contains("candidate.bundleID ="))

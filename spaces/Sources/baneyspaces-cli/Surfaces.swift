@@ -12,10 +12,12 @@ enum SurfacesCommand {
 
       get [path]                  the value in force at path (the file over the defaults), or everything
       set <path> <json-value>     check, then write; a value that isn't JSON is taken as a string
+      apply [--dry-run] path=value ...    preview or save several fields together
       reset [path]                path back to its default, or the whole file
       schema                      the JSON Schema: every field, its default and what it takes
       validate [file]             check a file (default: the one in use) and list every error with its path
 
+    Example: polycarp-spaces surfaces apply --dry-run bar.height=30 bar.style=glass --json
     Paths are keys joined with dots: bar.height, bar.modules.left, desktop.scene. The file is
     ~/Library/Application Support/Polycarp/surfaces.json. Docs: docs/surfaces.md in the Polycarp repo.
     """
@@ -40,6 +42,24 @@ enum SurfacesCommand {
                 let line = "\(rest[0]) = \(value.json(pretty: false))"
                 return ([line] + warnings(d)).joined(separator: "\n")
             }
+        case "apply":
+            let preview = rest.contains("--dry-run")
+            var edits: [(String, SurfaceValue)] = []
+            for arg in rest where arg != "--dry-run" {
+                guard let eq = arg.firstIndex(of: "=") else { usageFail("apply [--dry-run] path=value ... [--json]") }
+                let path = String(arg[..<eq]), raw = String(arg[arg.index(after: eq)...])
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if case .success(let value) = SurfaceValue.parse(Data(raw.utf8)) {
+                    edits.append((path, value))
+                } else {
+                    guard let first = trimmed.first, !"[{\"".contains(first) else { usageFail("apply \(path)=<JSON value or plain text>") }
+                    edits.append((path, .string(raw)))
+                }
+            }
+            finish(SurfacesOps.apply(edits, file: file, preview: preview), json: json) { d in
+                let lines = edits.map { "\($0.0) = \($0.1.json(pretty: false))" }
+                return ([preview ? "Preview (nothing saved)" : "Saved"] + lines + warnings(d)).joined(separator: "\n")
+            }
         case "reset":
             guard rest.count <= 1 else { usageFail("reset [path] [--json]") }
             finish(SurfacesOps.reset(rest.first, file: file), json: json) { d in
@@ -59,7 +79,7 @@ enum SurfacesCommand {
         case "help", "-h", "--help":
             print(usage); exit(0)
         default:
-            usageFail("get|set|reset|schema|validate (polycarp-spaces surfaces help)")
+            usageFail("get|set|apply|reset|schema|validate (polycarp-spaces surfaces help)")
         }
     }
 

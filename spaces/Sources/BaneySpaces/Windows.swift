@@ -70,28 +70,29 @@ struct Window {
         }
     }
 
-    /// `place` off the main thread, stopped between two messages once `go` says no. True when all of it was sent. The
-    /// messages come in the order that never shows the window clamped by `display`'s edge on its way (`FrameSteps`).
-    func place(_ r: CGRect, from: CGRect, display: CGRect?, while go: () -> Bool, file: String = #fileID, line: Int = #line) -> Bool {
-        guard Windows.isResponsive(pid), go() else { return false }
+    /// The gate is checked between messages, including after any prerequisite read.
+    func place(_ r: CGRect, from: CGRect, display: CGRect?, while go: () -> Bool,
+               file: String = #fileID, line: Int = #line) -> FrameSteps.Delivery {
+        guard Windows.isResponsive(pid), go() else { return .interrupted }
         DragFrameTrace.write(id, .frame, origin: r.origin, size: r.size, file: file, line: line)
         AXUIElementSetMessagingTimeout(element, 0.25)
-        var whole = true
-        func step(_ send: () -> AXError) {
-            guard whole, go() else { whole = false; return }
+        var dispatched = false
+        func step(_ send: () -> AXError) -> Bool {
+            guard go() else { return false }
+            dispatched = true
             let err = send()
-            if err == .cannotComplete || err == .invalidUIElement || err == .apiDisabled { whole = false }
+            return err != .cannotComplete && err != .invalidUIElement && err != .apiDisabled
         }
+        var result = FrameSteps.Delivery.interrupted
         withoutAnimation {
-            for s in FrameSteps.order(from: from, to: r, display: display) {
-                switch s {
-                case .size: step { element.set(kAXSizeAttribute, r.size, .cgSize) }
-                case .position: step { element.set(kAXPositionAttribute, r.origin, .cgPoint) }
-                }
-            }
+            result = FrameSteps.deliver(from: from, to: r, display: display,
+                origin: { go() ? element.value(kAXPositionAttribute, .cgPoint) : nil },
+                size: { go() ? element.value(kAXSizeAttribute, .cgSize) : nil },
+                move: { p in step { element.set(kAXPositionAttribute, p, .cgPoint) } },
+                resize: { s in step { element.set(kAXSizeAttribute, s, .cgSize) } })
         }
-        if whole { Windows.markResponsive(pid) }
-        return whole
+        if result == .complete || result == .staged { Windows.markResponsive(pid) }
+        return result.accounting(dispatched: dispatched)
     }
 
     /// While an app has AXEnhancedUserInterface on, AppKit animates every move made through
@@ -688,36 +689,22 @@ enum Windows {
         }
     }
 
-    /// Whether the windows in front of `id` hide every usable part of the screens within `path`
-    /// (the box from where a window is to where it goes), so it can move there unseen. Windows
-    /// in `moving`, and those of apps in `leaving` (being hidden), don't count: they're on their
-    /// way out too.
-    static func isCovered(_ id: WindowID, ignoring moving: Set<WindowID>, apps leaving: Set<pid_t>, path: CGRect) -> Bool {
-        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] ?? []
-        let rects = above.compactMap { w -> CGRect? in
-            guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) >= 1,
-                  let n = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, !moving.contains(n),
-                  !leaving.contains((w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1) else { return nil }
-            return (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
-        }
+    /// The same stack answers visibility and coverage for this batch of pending moves.
+    static func coverage(screens: [CGRect]) -> WindowCoverage {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        // A maximized window can stop a point or two short of the menu bar; motion there is invisible.
-        return NSScreen.screens.allSatisfy { screen in
-            let area = Geometry.toAX(screen.visibleFrame, primaryHeight: primaryHeight).insetBy(dx: 2, dy: 2).intersection(path)
-            return area.isNull || Geometry.covers(rects, area: area)
+        let usable = NSScreen.screens.map {
+            Geometry.toAX($0.visibleFrame, primaryHeight: primaryHeight).insetBy(dx: 2, dy: 2)
         }
-    }
-
-    /// Apps with a window on screen now that a person can see (not one parked in the corner).
-    static func pidsInSight(screens: [CGRect]) -> Set<pid_t> {
-        let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return Set(shown.compactMap { w -> pid_t? in
-            guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-                  b.width > 50, b.height > 50, !Geometry.isStranded(b, screens: screens) else { return nil }
-            return (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-        })
+        return WindowCoverage(screens: screens, usable: usable) {
+            let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            return shown.compactMap { w in
+                WindowCoverage.Row(id: (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                                   pid: (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                                   frame: (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) },
+                                   layer: (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                                   alpha: (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue)
+            }
+        }
     }
 
     /// Whether the window server shows none of these windows on screen (their app hid).
