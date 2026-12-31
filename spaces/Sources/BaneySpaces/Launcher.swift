@@ -236,7 +236,6 @@ struct LauncherActions {
     /// Where you were working when the launcher opened.
     var folder: () -> String? = { nil }
     /// Settings › Default apps.
-    var showDefaultApps: () -> Void = {}
     /// The session rows (terminal splits, browser tabs, agents) that answer a query; with nothing
     /// typed, only the agents that finished or need you.
     var sessionItems: (String) -> [LauncherItem] = { _ in [] }
@@ -668,8 +667,9 @@ final class LauncherModel: ObservableObject {
     }
 
     func runSelected(reveal: Bool = false) {
-        let wait = !appsLanded && selected == 0 && !SettingsTab.search(query).direct &&
-            (scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil))
+        let wait = !appsLanded && selected == 0 &&
+            (scope != .root || WorkspaceSearch.shortcut(query) == nil) &&
+            SettingsTab.waitForApps(scope: scope, query: query, first: items.first?.id)
         pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal, schedule: { ticket in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 self?.finishReturn(timeout: ticket)
@@ -1193,7 +1193,7 @@ final class LauncherModel: ObservableObject {
                 switch r.action {
                 case .open(let role): RoleOpener.key(role, new: false)
                 case .terminalHere: self.actions.newTerminal()
-                case .choose: self.actions.showDefaultApps()
+                case .choose: self.actions.showSetup(.defaults)
                 case .ask(let prompt): self.actions.askAgent(prompt)
                 }
             }

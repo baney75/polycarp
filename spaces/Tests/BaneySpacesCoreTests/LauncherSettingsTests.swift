@@ -27,18 +27,31 @@ final class LauncherSettingsTests: XCTestCase {
     }
 
     func testPaneVisitDoesNotRegisterLoginAndAliasesStillWaitForApps() throws {
-        XCTAssertFalse(SettingsTab.completesSetup(request: .launcher, alreadyOpen: false, previous: false))
-        XCTAssertFalse(SettingsTab.completesSetup(request: .general, alreadyOpen: true, previous: false))
-        XCTAssertTrue(SettingsTab.completesSetup(request: nil, alreadyOpen: false, previous: false))
-        XCTAssertTrue(SettingsTab.completesSetup(request: .launcher, alreadyOpen: true, previous: true))
-        XCTAssertTrue(SettingsTab.search("settings shortcuts").direct)
-        XCTAssertFalse(SettingsTab.search("shortcuts").direct)
+        var visit = SettingsVisit()
+        var finishes = 0
+        for tab in SettingsTab.allCases {
+            XCTAssertEqual(visit.open(tab, visible: false, current: .updates, trusted: false, ready: false), tab)
+            XCTAssertEqual(visit.open(.launcher, visible: true, current: tab, trusted: false, ready: false), .launcher)
+            visit.close { finishes += 1 }
+        }
+        XCTAssertEqual(finishes, 0)
+        XCTAssertEqual(visit.open(nil, visible: false, current: .general, trusted: false, ready: false), .permissions)
+        XCTAssertEqual(visit.open(.defaults, visible: true, current: .permissions, trusted: false, ready: false), .defaults)
+        visit.close { finishes += 1 }
+        visit.close { finishes += 1 }
+        XCTAssertEqual(finishes, 1)
+        let query = "settings shortcuts"
+        XCTAssertFalse(SettingsTab.waitForApps(scope: .root, query: query, first: "settings:keys"))
+        XCTAssertTrue(SettingsTab.waitForApps(scope: .root, query: query, first: nil))
+        XCTAssertTrue(SettingsTab.waitForApps(scope: .apps, query: query, first: nil))
+        XCTAssertTrue(SettingsTab.waitForApps(scope: .root, query: "shortcuts", first: "settings:keys"))
         let setup = try Repo.code("Sources/BaneySpaces/Setup.swift")
-        XCTAssertTrue(setup.contains("if completesSetup { model.finish() }"))
+        XCTAssertTrue(setup.contains("visit.close { model.finish() }"))
         XCTAssertLessThan(try XCTUnwrap(setup.range(of: "model.readReadiness()")).lowerBound,
-                          try XCTUnwrap(setup.range(of: "SettingsTab.opening(")).lowerBound)
+                          try XCTUnwrap(setup.range(of: "visit.open(tab,")).lowerBound)
         let launcher = try Repo.code("Sources/BaneySpaces/Launcher.swift")
-        XCTAssertTrue(launcher.contains("!SettingsTab.search(query).direct"))
+        XCTAssertTrue(launcher.contains("case .choose: self.actions.showSetup(.defaults)"))
+        XCTAssertTrue(launcher.contains("self?.actions.showSetup(tab)"))
         XCTAssertTrue(launcher.contains("searchStore()\n            rebuild()"))
         XCTAssertTrue(launcher.contains("if listing { self?.openSettings(.launcher) }"))
     }

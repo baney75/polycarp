@@ -1,4 +1,5 @@
 import XCTest
+import BaneySpacesCore
 
 /// 2026-11-21 (owner: "switching of windows, and tabs, and search still appears to be glitchy and slow"): trace.log had
 /// 50 `slow scan: ... on main` lines in four hours (p50 255 ms, p90 260, max 303), each the main thread waiting on an
@@ -252,7 +253,11 @@ final class MainThreadScanTests: XCTestCase {
         let s = try SourceText.code("Sources/BaneySpaces/Launcher.swift")
         let run = try XCTUnwrap(SourceText.block(after: "func runSelected(reveal", in: s))
         XCTAssertTrue(run.contains("!appsLanded && selected == 0"))
-        XCTAssertTrue(run.contains("scope == .apps || (scope == .root && !query.isEmpty && WorkspaceSearch.shortcut(query) == nil)"))
+        XCTAssertTrue(run.contains("scope != .root || WorkspaceSearch.shortcut(query) == nil"))
+        XCTAssertTrue(run.contains("SettingsTab.waitForApps(scope: scope, query: query, first: items.first?.id)"))
+        XCTAssertTrue(SettingsTab.waitForApps(scope: .apps, query: "", first: nil))
+        XCTAssertTrue(SettingsTab.waitForApps(scope: .root, query: "Notes", first: "file:Notes"))
+        XCTAssertFalse(SettingsTab.waitForApps(scope: .root, query: "", first: nil))
         XCTAssertTrue(run.contains("pendingReturn.press(wait: wait, target: items.first?.target, reveal: reveal"))
         XCTAssertTrue(run.contains("asyncAfter(deadline: .now() + 1)"), "Return can wait forever")
         XCTAssertTrue(run.contains("finishReturn(timeout: ticket)"))

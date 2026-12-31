@@ -38,11 +38,32 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         return (explicit && !matches.isEmpty, matches)
     }
 
-    public static func completesSetup(request: SettingsTab?, alreadyOpen: Bool, previous: Bool) -> Bool {
-        request == nil || (alreadyOpen && previous)
+    public static func waitForApps(scope: LauncherScope, query: String, first: String?) -> Bool {
+        if scope == .apps { return true }
+        guard scope == .root, !query.isEmpty else { return false }
+        guard let first, first.hasPrefix("settings:") else { return true }
+        let panes = search(query)
+        return !panes.direct || !panes.tabs.contains { first == "settings:" + $0.slug }
     }
 
     public static func opening(_ requested: SettingsTab?, current: SettingsTab, trusted: Bool, ready: Bool) -> SettingsTab {
         requested ?? (ready ? current : trusted ? .general : .permissions)
+    }
+}
+
+/// Closing a visit that only opened individual panes must not finish setup.
+public struct SettingsVisit {
+    private var completesSetup = false
+    public init() {}
+
+    public mutating func open(_ tab: SettingsTab?, visible: Bool, current: SettingsTab, trusted: Bool, ready: Bool) -> SettingsTab {
+        completesSetup = tab == nil || (visible && completesSetup)
+        return SettingsTab.opening(tab, current: current, trusted: trusted, ready: ready)
+    }
+
+    public mutating func close(finish: () -> Void) {
+        let complete = completesSetup
+        completesSetup = false
+        if complete { finish() }
     }
 }

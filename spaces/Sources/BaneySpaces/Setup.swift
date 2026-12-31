@@ -1129,14 +1129,12 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible == true }
 
-    private var completesSetup = false
+    private var visit = SettingsVisit()
 
     func show(tab: SettingsTab? = nil) {
-        // A pane-only visit must never enroll the app as a login item.
-        completesSetup = SettingsTab.completesSetup(request: tab, alreadyOpen: isVisible, previous: completesSetup)
         model.justEnabled = false
         model.readReadiness()
-        let pane = SettingsTab.opening(tab, current: model.tab, trusted: model.trusted, ready: model.ready)
+        let pane = visit.open(tab, visible: isVisible, current: model.tab, trusted: model.trusted, ready: model.ready)
         if model.tab != pane {
             model.openingPane = true
             model.tab = pane
@@ -1151,7 +1149,6 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ n: Notification) {
         model.stopWatching()
-        if completesSetup { model.finish() }
-        completesSetup = false
+        visit.close { model.finish() }
     }
 }

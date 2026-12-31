@@ -268,10 +268,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.bringBack = { [weak self] in self?.bringBack() }
         a.checkForUpdates = { [weak self] in self?.checkForUpdates() }
         a.showSetup = { [weak self] tab in self?.showSettings(tab: tab) }
-        a.showDefaultApps = { [weak self] in
-            self?.showSettings()
-            self?.setup.model.tab = .defaults
-        }
         return LauncherController(actions: a)
     }()
     private var missionControlTicks = 0
