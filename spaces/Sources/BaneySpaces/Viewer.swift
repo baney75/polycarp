@@ -181,9 +181,8 @@ struct ViewerView: View {
     /// The lifted card follows the cursor.
     @ViewBuilder private var liftedCard: some View {
         if let drag = model.drag {
-            let slot = model.dropTarget.flatMap { n in
-                n != model.current && model.tiles[n, default: []].isEmpty ? model.tileFrames[n] : nil
-            }
+            let slot = OverviewLayout.previewSlot(target: model.dropTarget, current: model.current,
+                                                  tiles: model.tiles, frames: model.tileFrames)
             LiftedCardLayout(pointer: drag.location, slot: slot, scale: Chrome.grow(1.04)) {
                 card(drag.entry, lifted: true).frame(width: 300)
             }

@@ -24,6 +24,12 @@ public enum OverviewLayout {
         return plan(windows: windows, current: current, in: area)
     }
 
+    /// An empty current workspace still occupies a full tile.
+    public static func previewSlot<Entry>(target: Int?, current: Int, tiles: [Int: [Entry]], frames: [Int: CGRect]) -> CGRect? {
+        guard let target, target != current, tiles[target, default: []].isEmpty else { return nil }
+        return frames[target]
+    }
+
     /// Offset only the picture. Hit testing always uses the real pointer.
     public static func previewCenter(pointer: CGPoint, slot: CGRect?, card: CGSize, in size: CGSize) -> CGPoint {
         guard let slot else { return pointer }
