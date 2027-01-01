@@ -320,6 +320,8 @@ Any other MCP client can start the same command.
 | `surfaces_schema` | Read every surfaces field (top bar, desktop scene, status menu, new tab page, idle screen) with its default and rules. Start here for those |
 | `surfaces_get` | See what a surface shows now: the file over the defaults |
 | `surfaces_set` | Change one field or group; it's checked whole and a refusal writes nothing. Every field: [spaces/docs/surfaces.md](../spaces/docs/surfaces.md) |
+| `surfaces_preview`, `surfaces_apply` | Check a list of fields together, then save them in one operation. [See the example and rollback steps](../spaces/docs/surfaces.md#mcp). |
+| `surfaces_reset` | Restore inheritance for one named field or group. A group loses all of its overrides. |
 | `paper_set` | Change the wallpaper in one call: what lies behind the desktop, the new tab page and the idle screen. A picture path, an https URL to a picture, `#RRGGBB` or a scene; `on` limits it to some places |
 | `paper_get`, `paper_reset` | See each place's paper, or take it off so the theme's wallpaper and each place's old look come back |
 | `style_example` | Read every style sheet selector and property (top bar, launcher, switcher, overview, notifications, small notices, tiling outline), with what each takes. Start here to restyle one part past the theme |

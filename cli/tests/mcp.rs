@@ -133,7 +133,7 @@ impl Server {
     }
 }
 
-const TOOLS: [&str; 56] = [
+const TOOLS: [&str; 59] = [
     "theme_schema",
     "theme_list",
     "theme_current",
@@ -164,6 +164,9 @@ const TOOLS: [&str; 56] = [
     "surfaces_schema",
     "surfaces_get",
     "surfaces_set",
+    "surfaces_preview",
+    "surfaces_apply",
+    "surfaces_reset",
     "search",
     "search_open",
     "paper_set",
@@ -924,7 +927,7 @@ fn spaces_stub(sb: &Sandbox) -> PathBuf {
     fs::write(
         &p,
         format!(
-            "#!/bin/sh\n: > '{d}/args'\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{d}/args'; done\n\
+            "#!/bin/sh\necho run >> '{d}/calls'\n: > '{d}/args'\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{d}/args'; done\n\
              [ -f '{d}/reply' ] && cat '{d}/reply'\n[ -f '{d}/stderr' ] && cat '{d}/stderr' >&2\n\
              exit $(cat '{d}/code' 2>/dev/null || echo 0)\n"
         ),
@@ -1235,6 +1238,131 @@ fn edit_tools_run_the_spaces_edits_command_and_take_every_field_an_edit_has() {
         );
         assert!(stub_args(&sb).is_empty(), "{tool} {args} ran the command");
     }
+    assert_eq!(s.finish(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn surface_batches_preserve_json_types_order_and_native_refusals() {
+    let sb = Sandbox::new();
+    let bin = spaces_stub(&sb);
+    let mut s = surfaces_server(&sb, &bin);
+    s.initialize("t");
+    let list = s.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for (tool, preview) in [
+        ("surfaces_preview", true),
+        ("surfaces_apply", false),
+        ("surfaces_reset", false),
+    ] {
+        let t = tools.iter().find(|t| t["name"] == tool).unwrap();
+        assert_eq!(t["annotations"]["readOnlyHint"], preview);
+        if preview {
+            assert!(t["annotations"].get("destructiveHint").is_none());
+        } else {
+            assert_eq!(t["annotations"]["destructiveHint"], true);
+        }
+    }
+    let reply = json!({"ok":true,"data":{"preview":true}});
+    fs::write(sb.root.join("spaces/reply"), reply.to_string()).unwrap();
+    let args = json!({"changes":[
+        {"path":"bar.height","value":30},{"path":"desktop.verse","value":false},
+        {"path":"bar.modules.left","value":["mark","clock"]},{"path":"search.engine","value":"a=b"},
+        {"path":"menu.hidden","value":null},{"path":"other.text","value":"true"},
+        {"path":"other.object","value":{"nested":"a\nb"}}
+    ]});
+    for (tool, preview) in [("surfaces_preview", true), ("surfaces_apply", false)] {
+        assert_eq!(s.tool(tool, args.clone())["structuredContent"], reply);
+        let actual = stub_args(&sb);
+        let mut expected = vec!["surfaces".to_string(), "apply".into()];
+        if preview {
+            expected.push("--dry-run".into());
+        }
+        for item in args["changes"].as_array().unwrap() {
+            expected.push(format!(
+                "{}={}",
+                item["path"].as_str().unwrap(),
+                item["value"]
+            ));
+        }
+        expected.push("--json".into());
+        assert_eq!(actual, expected);
+    }
+    s.tool("surfaces_reset", json!({"path":"tiling.gaps.inner"}));
+    assert_eq!(
+        stub_args(&sb),
+        ["surfaces", "reset", "tiling.gaps.inner", "--json"]
+    );
+    let failure = json!({"ok":false,"error":{"code":"invalid_value","message":"bad batch","data":{"errors":[{"path":"bar.height"}]}}});
+    fs::write(sb.root.join("spaces/reply"), failure.to_string()).unwrap();
+    fs::write(sb.root.join("spaces/code"), "1").unwrap();
+    let r = s.tool("surfaces_apply", args);
+    assert_eq!(r["isError"], true);
+    assert_eq!(r["structuredContent"], failure);
+    assert_eq!(
+        fs::read_to_string(sb.root.join("spaces/calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+    assert_eq!(s.finish(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_batches_and_unscoped_resets_cannot_run_a_command() {
+    let sb = Sandbox::new();
+    let bin = spaces_stub(&sb);
+    let mut s = surfaces_server(&sb, &bin);
+    s.initialize("t");
+    for path in [
+        "",
+        "$",
+        "version",
+        "  ",
+        "--json",
+        "--dry-run",
+        "-x",
+        "a=b",
+        "a..b",
+        "a.",
+        "a.\u{0}",
+        "a\nb",
+    ] {
+        for (tool, args) in [
+            ("surfaces_reset", json!({"path":path})),
+            (
+                "surfaces_apply",
+                json!({"changes":[{"path":"bar.height","value":25},{"path":path,"value":false}]}),
+            ),
+        ] {
+            assert_eq!(
+                code_of(&s.tool(tool, args)),
+                "invalid_args",
+                "{tool}: {path:?}"
+            );
+        }
+    }
+    for tool in ["surfaces_preview", "surfaces_apply"] {
+        for changes in [
+            json!([]),
+            json!(false),
+            json!([{"path":"x"}]),
+            json!([{"path":"x","value":1,"extra":0}]),
+            json!([{"path":"x","value":1},{"path":"x","value":2}]),
+        ] {
+            assert_eq!(
+                code_of(&s.tool(tool, json!({"changes":changes}))),
+                "invalid_args"
+            );
+        }
+    }
+    assert_eq!(
+        code_of(&s.tool("surfaces_reset", json!({}))),
+        "invalid_args"
+    );
+    assert!(!sb.root.join("spaces/calls").exists());
     assert_eq!(s.finish(), 0);
 }
 

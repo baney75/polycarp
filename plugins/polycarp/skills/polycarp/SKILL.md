@@ -57,6 +57,13 @@ Call one tool per step. Read the answer before the next step.
 | Which page edits are there? | `edits_list` | `{}` |
 | Change how a website looks or reads | `edit_set` | `{"id": "big-text", "name": "Bigger text", "sites": ["example.com"], "changes": [{"do": "style", "at": "article", "style": {"font-size": "20px"}}]}` |
 
+For several fields, read `surfaces_schema` and save `surfaces_get`'s value and set flag for each.
+Send the same list to `surfaces_preview` and then `surfaces_apply`. For example,
+`{"changes":[{"path":"tiling.gaps.inner","value":6},{"path":"search.engine","value":"ddg"}]}`.
+Check each field with `surfaces_get`. To undo, check for intervening edits, restore all saved values
+in one batch, then use `surfaces_reset` on each originally inherited field. Check the values and flags
+again. The resets are separate writes. A group reset clears every override in that group.
+
 More surface examples, each a `surfaces_set` call:
 
 - Clock: `{"path": "bar.clockFormat", "value": "day-24h"}`.

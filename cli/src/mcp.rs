@@ -70,7 +70,8 @@ people as a file. look_show says in plain words what one would change. A look th
 it needs force, after they agree.
 Surfaces (what the top bar, desktop scene, status menu, new tab page and idle screen show) are one \
 file of their own, not the theme: read surfaces_schema, then surfaces_get the path, then surfaces_set it. A refused \
-set wrote nothing; error.data.errors gives each path and why. To undo, surfaces_set the value surfaces_get gave before.
+set wrote nothing. For a batch, save each value and its set flag, use surfaces_preview, then surfaces_apply with the same changes, \
+then surfaces_get to verify. To undo, apply the old values together and surfaces_reset only paths that originally inherited.
 To change what lies behind the desktop, the browser's new tab page and the idle screen (wallpaper, background), \
 use paper_set with a picture path, an https URL to a picture, a #RRGGBB color or a scene (field, olive, water, \
 parchment, solid), in one call; on limits it to some places. paper_get shows each place's paper; paper_reset puts \
@@ -129,6 +130,16 @@ pub(crate) fn tools() -> Vec<Tool> {
         "description":"One product: spaces (Polycarp Spaces), voice (Silas), browser (the browser extension) or site. Leave out for the theme without product overrides."});
     let theme_doc = json!({"type":["object","string"],
         "description":"The whole theme: a JSON object, or a string of TOML or JSON. Same shape as theme_schema. Use `extends` and list only what changes."});
+    let batch = obj(
+        json!({"changes": {
+            "type":"array","minItems":1,"description":"One item per field from surfaces_schema. Supply JSON values directly. Groups and duplicate fields are refused.",
+            "items": obj(json!({
+                "path":{"type":"string","minLength":1,"description":"A field such as tiling.gaps.inner, search.engine or bar.modules.left."},
+                "value":{"description":"The JSON value for this field."}
+            }), &["path","value"])
+        }}),
+        &["changes"],
+    );
     vec![
         Tool {
             name: "theme_schema",
@@ -446,6 +457,30 @@ pub(crate) fn tools() -> Vec<Tool> {
             ),
             read_only: false,
             destructive: false,
+            idempotent: true,
+        },
+        Tool {
+            name: "surfaces_preview",
+            description: "Check a batch of surface changes together without writing. Read surfaces_schema and save surfaces_get for each field first. A preview does not reserve the file.",
+            schema: batch.clone(),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+        },
+        Tool {
+            name: "surfaces_apply",
+            description: "Apply the same changes as surfaces_preview in one checked replacement. A refusal writes nothing. Read each field back with surfaces_get. Restore previous values together before resetting inherited fields.",
+            schema: batch,
+            read_only: false,
+            destructive: true,
+            idempotent: true,
+        },
+        Tool {
+            name: "surfaces_reset",
+            description: "Remove one named override to inherit its default. A group removes all overrides under that group. Save the previous state first. A whole-file reset is unavailable.",
+            schema: obj(json!({"path":{"type":"string","minLength":1,"description":"One field or group, for example tiling.gaps.inner."}}), &["path"]),
+            read_only: false,
+            destructive: true,
             idempotent: true,
         },
         Tool {
@@ -1116,6 +1151,44 @@ pub(crate) fn call(
 /// holding the server.
 const SURFACES_LIMIT: Duration = Duration::from_secs(10);
 
+// The helper parses path=value and strips --json wherever it occurs. Never allow a path to
+// become a switch, disappear (reset with no path clears everything), or change the split point.
+fn surface_path(path: &str) -> Result<&str, ApiErr> {
+    if path == "version"
+        || !path.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        })
+    {
+        return Err(ApiErr::usage(
+            "choose a named surface path from surfaces_schema",
+        ));
+    }
+    Ok(path)
+}
+
+fn surface_batch(a: &Args, preview: bool) -> Result<Vec<String>, ApiErr> {
+    let changes = a.changes()?;
+    if changes.is_empty() {
+        return Err(ApiErr::usage("changes needs at least one field"));
+    }
+    let mut argv = vec!["surfaces".into(), "apply".into()];
+    if preview {
+        argv.push("--dry-run".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (path, value) in &changes {
+        surface_path(path)?;
+        if !seen.insert(path) {
+            return Err(ApiErr::usage(format!("duplicate field: {path}")));
+        }
+        argv.push(format!("{path}={value}"));
+    }
+    Ok(argv)
+}
+
 /// Runs one surfaces tool through `polycarp-spaces surfaces ... --json` (no shell) and passes its envelope on.
 fn surfaces_call(name: &str, a: &Args) -> theme::Envelope {
     let mut argv: Vec<String> = vec!["surfaces".into()];
@@ -1129,7 +1202,16 @@ fn surfaces_call(name: &str, a: &Args) -> theme::Envelope {
                 Err(e) => return theme::envelope(&Err(e)),
             }
         }
-        _ => {
+        "surfaces_preview" | "surfaces_apply" => match surface_batch(a, name == "surfaces_preview")
+        {
+            Ok(args) => argv = args,
+            Err(e) => return theme::envelope(&Err(e)),
+        },
+        "surfaces_reset" => match a.need("path").and_then(surface_path) {
+            Ok(path) => argv.extend(["reset".into(), path.into()]),
+            Err(e) => return theme::envelope(&Err(e)),
+        },
+        "surfaces_set" => {
             let path = match a.need("path") {
                 Ok(p) => p.to_string(),
                 Err(e) => return theme::envelope(&Err(e)),
@@ -1137,6 +1219,7 @@ fn surfaces_call(name: &str, a: &Args) -> theme::Envelope {
             let value = a.map.get("value").cloned().unwrap_or(Json::Null);
             argv.extend(["set".into(), path, value.to_string()]);
         }
+        _ => return theme::envelope(&Err(ApiErr::usage("unknown surfaces tool"))),
     }
     spaces_run(argv, "surfaces get")
 }
