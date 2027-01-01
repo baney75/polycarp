@@ -214,6 +214,7 @@ final class HelperViewModel: ObservableObject {
 /// The panel's content: a draggable Settings-row tile for Polycarp, one plain line, and a close control.
 struct HelperView: View {
     @ObservedObject var model: HelperViewModel
+    var sample = false
     @ObservedObject private var appearance = Appearance.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -247,9 +248,9 @@ struct HelperView: View {
             }
 
             if !model.done {
-                if model.dragSupported, let url = model.appURL {
+                if model.dragSupported && (sample || model.appURL != nil) {
                     HStack(spacing: 8) {
-                        AppTile(url: url, compact: false)
+                        AppTile(url: sample ? nil : model.appURL, compact: false)
                             .frame(height: 44)
                             .accessibilityLabel("Polycarp app")
                             .accessibilityHint("Drag it into the list in System Settings")
@@ -276,10 +277,12 @@ struct HelperView: View {
 /// and carries this running copy of Polycarp when dragged into a Privacy list.
 struct AppTile: View {
     @ObservedObject private var appearance = Appearance.shared
-    let url: URL
+    /// Only a product still omits the URL. It never vends a drag item.
+    let url: URL?
     var compact: Bool = false
 
     private var appName: String {
+        guard let url else { return "Polycarp" }
         var name = FileManager.default.displayName(atPath: url.path)
         if name.lowercased().hasSuffix(".app") {
             name = String(name.dropLast(4))
@@ -290,7 +293,7 @@ struct AppTile: View {
     var body: some View {
         ZStack {
             HStack(spacing: compact ? 8 : 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                Image(nsImage: url.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSApp.applicationIconImage)
                     .resizable()
                     .frame(width: compact ? 22 : 30, height: compact ? 22 : 30)
                 Text(appName)
@@ -307,7 +310,7 @@ struct AppTile: View {
             .background(Chrome.shape(.settingsCell).fill(Chrome.cell(0.12)))
             .overlay(Chrome.shape(.settingsCell).strokeBorder(Chrome.edge(0.22), lineWidth: Chrome.width(.settingsCell)))
 
-            AppTileDragOverlay(url: url)
+            if let url { AppTileDragOverlay(url: url) }
         }
     }
 }

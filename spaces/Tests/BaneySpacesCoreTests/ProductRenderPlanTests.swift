@@ -68,6 +68,30 @@ final class ProductRenderPlanTests: XCTestCase {
         XCTAssertTrue(text.contains("ProductRenderPlan.dragSource(in: model.tiles)"))
     }
 
+    func testSamplesNeverOfferTerminalAsThePermissionGrant() throws {
+        let render = try Repo.code("Sources/BaneySpaces/Render.swift")
+        let helper = try Repo.code("Sources/BaneySpaces/Permissions/DragHelper.swift")
+        XCTAssertFalse(render.contains("helper.appURL ="))
+        XCTAssertTrue(render.contains("HelperView(model: helper, sample: true)"))
+        XCTAssertTrue(helper.contains("guard let url = PermissionHelper.dragURL(bundleURL: Bundle.main.bundleURL)"))
+        XCTAssertTrue(helper.contains("AppTile(url: sample ? nil : model.appURL"))
+        XCTAssertTrue(helper.contains("if let url { AppTileDragOverlay(url: url) }"))
+        XCTAssertTrue(helper.contains("Choose Polycarp in Applications"))
+        XCTAssertFalse(render.contains("../brand/"))
+        XCTAssertTrue(render.contains("NSApp.applicationIconImage = NSImage(cgImage: icon,"))
+        XCTAssertTrue(helper.contains("?? NSApp.applicationIconImage)"))
+        for marker in ["ThemeIcon.image(ThemeIcon.brand, pixels: 512)", "Codex · polycarp",
+                       "Codex needs approval", "Codex: finished", #"launcher.query = "codex""#,
+                       ".background(Chrome.shape(.settingsCallout).fill(Chrome.panel()))"] { XCTAssertTrue(render.contains(marker), marker) }
+        let scope = try XCTUnwrap(render.range(of: #"if "launcher-settings.png".hasPrefix(only) {"#))
+        let query = try XCTUnwrap(render.range(of: #"launcher.query = "settings tiling""#, range: scope.upperBound..<render.endIndex))
+        XCTAssertEqual(render[scope.upperBound..<query.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines), "")
+        let shot = try XCTUnwrap(render.range(of: "launcher-settings.png", range: query.upperBound..<render.endIndex))
+        XCTAssertFalse(render[query.upperBound..<shot.lowerBound].contains(".run("))
+        XCTAssertEqual(SettingsTab.search("settings tiling").tabs, [.windows])
+        XCTAssertTrue(SettingsTab.search("settings tiling").direct)
+    }
+
     func testTheSwitcherSequenceStepsTheSelectionInNumberedFrames() {
         let frames = ProductRenderPlan.switcherSequence(tileCount: 6)
         XCTAssertEqual(frames.map(\.name), ["switcher-seq-00.png", "switcher-seq-01.png", "switcher-seq-02.png", "switcher-seq-03.png"])
