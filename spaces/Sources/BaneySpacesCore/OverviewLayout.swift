@@ -18,6 +18,37 @@ public enum OverviewLayout {
     /// no more room, since its cards shrink to fit and a very full one would otherwise squeeze a quiet one to nothing.
     static func weight(_ windows: Int) -> CGFloat { min(max(CGFloat(windows), 7.0 / 4), 7) }
 
+    /// The live viewer and its offscreen stills share one coordinate space, including the footer.
+    public static func viewport(windows: [Int: Int], current: Int, size: CGSize) -> Plan {
+        let area = CGRect(x: 48, y: 48, width: max(0, size.width - 96), height: max(0, size.height - 96 - 44))
+        return plan(windows: windows, current: current, in: area)
+    }
+
+    /// Offset only the picture. Hit testing always uses the real pointer.
+    public static func previewCenter(pointer: CGPoint, slot: CGRect?, card: CGSize, in size: CGSize) -> CGPoint {
+        guard let slot else { return pointer }
+        let half = card.width / 2
+        let x = size.width < card.width ? size.width / 2 : min(max(half, pointer.x), size.width - half)
+        let above = slot.minY - 10 - card.height / 2
+        let below = slot.maxY + 10 + card.height / 2
+        // If neither side fits, prefer a clipped card to hiding the drop target.
+        let fitsAbove = above >= card.height / 2
+        let moreAbove = slot.minY >= size.height - slot.maxY
+        return CGPoint(x: x, y: fitsAbove || moreAbove ? above : below)
+    }
+
+    public static func sampleDestination(from source: Int, in plan: Plan) -> (workspace: Int, point: CGPoint)? {
+        let destination = source == 6 ? 2 : 6
+        guard let frame = plan.all[destination], !frame.isEmpty else { return nil }
+        return (destination, CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    public static func dragHint(target: Int?, carrying: Bool) -> String {
+        if let target { return "Release to move this window to workspace \(target)" }
+        return carrying ? "Let go over a workspace to move the window there  ·  Anywhere else leaves it here"
+                        : "Drop on a workspace to move the window there"
+    }
+
     /// `area` is what the overview may use. `current` always gets a tile, so where you are is never just a slot.
     public static func plan(windows: [Int: Int], current: Int, in area: CGRect) -> Plan {
         let workspaces = 1...9
