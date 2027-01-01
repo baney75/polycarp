@@ -77,7 +77,13 @@ final class ProductRenderPlanTests: XCTestCase {
         XCTAssertTrue(helper.contains("AppTile(url: sample ? nil : model.appURL"))
         XCTAssertTrue(helper.contains("if let url { AppTileDragOverlay(url: url) }"))
         XCTAssertTrue(helper.contains("Choose Polycarp in Applications"))
-        XCTAssertTrue(render.contains("launcher-settings.png"))
+        XCTAssertFalse(render.contains("../brand/"))
+        for marker in ["ThemeIcon.image(ThemeIcon.brand, pixels: 512)", "Codex · polycarp",
+                        "Codex needs approval", "Codex: finished", #"launcher.query = "codex""#,
+                       ".background(Chrome.shape(.settingsCallout).fill(Chrome.panel()))"] { XCTAssertTrue(render.contains(marker), marker) }
+        let query = try XCTUnwrap(render.range(of: #"launcher.query = "settings tiling""#))
+        let shot = try XCTUnwrap(render.range(of: "launcher-settings.png", range: query.upperBound..<render.endIndex))
+        XCTAssertFalse(render[query.upperBound..<shot.lowerBound].contains(".run("))
         XCTAssertEqual(SettingsTab.search("settings tiling").tabs, [.windows])
         XCTAssertTrue(SettingsTab.search("settings tiling").direct)
     }

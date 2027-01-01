@@ -14,10 +14,10 @@ enum Render {
         if let themes = ProcessInfo.processInfo.environment["BANEYSPACES_RENDER_ICONS"] {
             return renderIcons(themes: URL(fileURLWithPath: themes), into: folder)
         }
-        // Run from `swift build` rather than the app bundle, macOS hands out a generic folder for
-        // the app icon; settings would show that. Use the repo's icon when it's there.
-        if Bundle.main.bundleURL.pathExtension != "app", let icon = NSImage(contentsOfFile: "../brand/export/macos/icon-512.png") {
-            NSApp.applicationIconImage = icon
+        // A standalone renderer has no bundle icon and can run from any directory.
+        if Bundle.main.bundleURL.pathExtension != "app" {
+            guard let icon = ThemeIcon.image(ThemeIcon.brand, pixels: 512) else { return 1 }
+            NSApp.applicationIconImage = NSImage(cgImage: icon, size: NSSize(width: 512, height: 512))
         }
         // BANEYSPACES_RENDER_SAMPLE=reported draws seven windows on workspace 1 and none elsewhere.
         let sample = ProductRenderPlan.windows(ProductRenderPlan.sample(named: ProcessInfo.processInfo.environment["BANEYSPACES_RENDER_SAMPLE"]))
@@ -405,6 +405,7 @@ enum Render {
         launcher.query = "ma"
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-search.png", launcherShot) else { return 1 }
         launcher.query = "settings tiling"
+        guard launcher.items.first?.id == "settings:" + SettingsTab.windows.slug else { return 1 }
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-settings.png", launcherShot) else { return 1 }
         // What the browsers running the Polycarp extension have open, beside the apps: a better match goes above them.
         let pages = LauncherModel(actions: BrowserRender.actions())
