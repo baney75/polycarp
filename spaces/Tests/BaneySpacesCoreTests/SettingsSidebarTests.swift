@@ -73,6 +73,24 @@ final class SettingsSidebarTests: XCTestCase {
     }
 
     /// Settings offers every built-in theme, and each pick is the one command a person could run themselves.
+    func testShelfAndPickerShareTheCommandAndExposeEveryTheme() throws {
+        let source = try read("Sources/BaneySpaces/Appearance/ThemeEditorWindow.swift")
+        let shelf = try XCTUnwrap(source.components(separatedBy: "struct ThemeShelf: View").dropFirst().first)
+        XCTAssertTrue(shelf.contains("LazyVGrid"))
+        XCTAssertTrue(shelf.contains(".adaptive(minimum: ThemePages.size.width"))
+        XCTAssertTrue(shelf.contains("ForEach(library.tiles)"))
+        XCTAssertFalse(shelf.components(separatedBy: "struct ThemeShelfTile").first!.contains("ScrollView(.horizontal"))
+        for control in ["reveal(currentTile.id)", ".id(tile.id)", ".onDrag", "Button(action: action)", ".isSelected"] {
+            XCTAssertTrue(shelf.contains(control), control)
+        }
+        let setup = try read("Sources/BaneySpaces/Setup.swift")
+        XCTAssertTrue(setup.contains("proxy.scrollTo(name, anchor: .center)"))
+        let picker = try XCTUnwrap(setup.components(separatedBy: "final class ThemePicker:").dropFirst().first)
+        XCTAssertTrue(picker.contains("ThemeCommand.shared.available"))
+        XCTAssertTrue(picker.contains("guard let command = ThemeCommand.shared.url"))
+        XCTAssertTrue(picker.contains("pick == self.latest"))
+    }
+
     func testThemePickerOffersEveryBuiltInTheme() throws {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("themes")
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".toml") }.map { String($0.dropLast(5)) }

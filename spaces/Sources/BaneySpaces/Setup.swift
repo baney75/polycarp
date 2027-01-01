@@ -455,6 +455,7 @@ struct SetupView: View {
     @ObservedObject var model: SetupModel
     @ObservedObject private var appearance = Appearance.shared
     @StateObject private var themes = ThemePicker()
+    @State private var revealTheme: String?
     var close: () -> Void
     /// The window's height. Offscreen checks pass more, so the lazy pane builds every group at once.
     var height = SettingsSidebar.windowSize.height
@@ -462,25 +463,32 @@ struct SetupView: View {
     var body: some View {
         HStack(spacing: 0) {
             SettingsSidebarView(selection: $model.tab)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(model.tab.rawValue).font(Chrome.font(20, .bold)).accessibilityAddTraits(.isHeader)
-                    switch model.tab {
-                    case .general: general
-                    case .keys: keys
-                    case .windows: WindowsPane()
-                    case .defaults: DefaultAppsPane()
-                    case .agents: agents
-                    case .appearance: appearanceTab
-                    case .launcher: launcher
-                    case .automation: automation
-                    case .permissions: PermissionsPane(fix: .init(shown: model.staleGrant, busy: model.fixing, run: model.fixPermission),
-                                                       onAsk: { if $0 == .accessibility { model.askedForAccessibility() } })
-                    case .updates: updates
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text(model.tab.rawValue).font(Chrome.font(20, .bold)).accessibilityAddTraits(.isHeader)
+                        switch model.tab {
+                        case .general: general
+                        case .keys: keys
+                        case .windows: WindowsPane()
+                        case .defaults: DefaultAppsPane()
+                        case .agents: agents
+                        case .appearance: appearanceTab
+                        case .launcher: launcher
+                        case .automation: automation
+                        case .permissions: PermissionsPane(fix: .init(shown: model.staleGrant, busy: model.fixing, run: model.fixPermission),
+                                                           onAsk: { if $0 == .accessibility { model.askedForAccessibility() } })
+                        case .updates: updates
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, 28).padding(.top, 40).padding(.bottom, 28)
                 }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 28).padding(.top, 40).padding(.bottom, 28)
+                .onChange(of: revealTheme) { name in
+                    guard let name else { return }
+                    proxy.scrollTo(name, anchor: .center)
+                    revealTheme = nil
+                }
             }
             .id(model.tab)   // each section opens at its top
         }
@@ -819,11 +827,11 @@ struct SetupView: View {
                     .disabled(!themes.available || themes.pendingName == ThemeChoice.ownColors)
                 }
             }
+            if ThemeCommand.shared.available {
+                SettingsBlock { ThemeShelf(current: themes.pendingName ?? appearance.polycarp?.name, reveal: { revealTheme = $0 }) { themes.pick(name: $0) } }
+            }
             SettingsRow("Theme sets the desktop picture", help: "Every display shows the theme's picture while a theme is on. Your own picture is kept and comes back when you turn this off.") {
                 Toggle("Theme sets the desktop picture", isOn: binding({ appearance.settings.themeWallpaper }, { appearance.settings.themeWallpaper = $0 })).labelsHidden()
-            }
-            if ThemeCommand.shared.available {
-                SettingsBlock { ThemeShelf(current: themes.pendingName ?? appearance.polycarp?.name) { themes.pick(name: $0) } }
             }
             if !themes.available { SettingsNote("This copy of Polycarp doesn't include the theme command, so the theme can't change here.") }
             if let e = themes.error { SettingsNote(e, tone: .urgent) }
@@ -1025,15 +1033,13 @@ final class ThemePicker: ObservableObject {
 
     private let queue = DispatchQueue(label: "polycarp.settings.theme", qos: .userInitiated)
     private var latest = 0
-    private var command: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/bin/polycarp") }
-    var available: Bool { FileManager.default.isExecutableFile(atPath: command.path) }
+    var available: Bool { ThemeCommand.shared.available }
 
     func pick(name: String, mode: PolycarpTheme.Mode? = nil) {
-        guard available else { return }
+        guard let command = ThemeCommand.shared.url else { return }
         latest += 1
         let pick = latest
         pendingName = name; pendingMode = mode; error = nil
-        let command = command
         queue.async { [weak self] in
             let why = Self.run(command, ThemeChoice.arguments(name: name, mode: mode))
             DispatchQueue.main.asyncAfter(deadline: .now() + (why == nil ? 1.5 : 0)) { [weak self] in

@@ -85,31 +85,31 @@ struct ThemeShelf: View {
     @ObservedObject private var appearance = Appearance.shared
     /// The theme in use, or nil for the person's own colors.
     let current: String?
+    let reveal: (String) -> Void
     let pick: (String) -> Void
 
     private var currentTile: ThemeLibrary.Tile? { library.tiles.first { $0.theme.name == current } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ScrollViewReader { scroller in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(library.tiles) { tile in
-                        ThemeShelfTile(tile: tile, selected: tile.theme.name == current) { pick(tile.theme.name) }
-                            .onDrag {
-                                guard let f = tile.file, let p = NSItemProvider(contentsOf: f) else { return NSItemProvider() }
-                                p.suggestedName = f.lastPathComponent
-                                return p
-                            }
-                            .help("Click to use \(tile.theme.title). Drag to Finder to save its file.")
-                    }
+            // The pane owns scrolling. Keep every tile whole, including imported themes.
+            if library.tiles.count > 8, let currentTile {
+                Button("Show current theme") { reveal(currentTile.id) }
+                    .help(currentTile.theme.title)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: ThemePages.size.width + 16), spacing: 8)], spacing: 12) {
+                ForEach(library.tiles) { tile in
+                    ThemeShelfTile(tile: tile, selected: tile.theme.name == current) { pick(tile.theme.name) }
+                        .id(tile.id)
+                        .onDrag {
+                            guard let f = tile.file, let p = NSItemProvider(contentsOf: f) else { return NSItemProvider() }
+                            p.suggestedName = f.lastPathComponent
+                            return p
+                        }
+                        .help("Click to use \(tile.theme.title). Drag to Finder to save its file.")
                 }
-                .padding(.vertical, 2)
             }
-            // The theme in use is always in view, even when it's one of yours at the end.
-            .onAppear { if let current { scroller.scrollTo(current, anchor: .trailing) } }
-            .onChange(of: library.tiles.map(\.id)) { _ in if let current { scroller.scrollTo(current, anchor: .trailing) } }
-            }
+            .padding(.vertical, 2)
             HStack(spacing: 8) {
                 if let t = currentTile {
                     if t.theme.builtIn {
@@ -186,6 +186,7 @@ struct ThemeShelf: View {
 /// One theme: its light and dark pages side by side with the text and accent on each.
 struct ThemeShelfTile: View {
     let tile: ThemeLibrary.Tile
+    @State private var hovered = false
     let selected: Bool
     let action: () -> Void
 
@@ -193,12 +194,13 @@ struct ThemeShelfTile: View {
         Button(action: action) {
             VStack(spacing: 5) {
                 ThemePages(light: tile.light, dark: tile.dark)
-                    .overlay(Chrome.shape(.settingsTile).strokeBorder(selected ? Chrome.accent : Chrome.edge(0.2),
+                    .overlay(Chrome.shape(.settingsTile).strokeBorder(selected ? Chrome.accent : Chrome.edge(hovered ? 0.65 : 0.2),
                                                                       lineWidth: Chrome.width(.settingsTile, focused: selected)))
                 Text(tile.theme.title).font(Chrome.font(11, selected ? .semibold : .regular)).lineLimit(1).frame(width: ThemePages.size.width)
             }
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
         .accessibilityLabel("\(tile.theme.title) theme\(tile.theme.builtIn ? "" : ", yours")\(selected ? ", in use" : "")")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
