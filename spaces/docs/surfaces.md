@@ -458,7 +458,7 @@ differs:
 
 ## MCP
 
-`polycarp mcp` (the theme server) also serves three surfaces tools. Each runs `polycarp-spaces surfaces ... --json` and
+`polycarp mcp` (the theme server) also serves six surfaces tools. Each runs `polycarp-spaces surfaces ... --json` and
 returns its envelope as is, so the command and the tools can't disagree:
 
 | Tool | Arguments | Does |
@@ -466,8 +466,28 @@ returns its envelope as is, so the command and the tools can't disagree:
 | `surfaces_schema` | none | The JSON Schema. Read it first. |
 | `surfaces_get` | `path` (optional) | The value in force at `path`, or everything. |
 | `surfaces_set` | `path`, `value` (any JSON) | Checks, then writes. A refusal is a tool error with `error.data.errors`. |
+| `surfaces_preview` | `changes` | Check all fields together without writing. |
+| `surfaces_apply` | `changes` | Recheck and save the batch in one replacement. |
+| `surfaces_reset` | `path` | Remove one override. Naming a group clears all overrides in that group. |
 
-To undo, `surfaces_set` the old value (from `surfaces_get` before the change), or run `polycarp-spaces surfaces reset <path>`.
+For example, to tighten the gap between windows and change launcher web search,
+read `surfaces_get` for each path and keep both `data.value` and `data.set`.
+Pass this object to `surfaces_preview`, then to `surfaces_apply` if the preview
+succeeds and the change is wanted.
+
+```json
+{"changes":[{"path":"tiling.gaps.inner","value":6},{"path":"search.engine","value":"ddg"}]}
+```
+
+Use one entry per field. The preview does not reserve the file. A rejected
+batch writes nothing. If the command times out, read the affected paths
+before deciding whether to retry. Read each field back after saving.
+
+To undo, check for intervening edits first. Apply all the saved values together,
+then call `surfaces_reset` for each field whose saved `set` was false. Check
+both the values and the override flags again. The resets run separately and
+can fail independently. Leave other fields alone. A whole-file reset is
+available only through the local command.
 
 Two search tools read `search.engine` and the bangs the same way: `search` (`query`; read-only) runs
 `polycarp-spaces search <query> --json` and returns the ranked results, and `search_open` (`query`) runs it with
