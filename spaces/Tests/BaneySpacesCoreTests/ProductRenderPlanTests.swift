@@ -68,6 +68,20 @@ final class ProductRenderPlanTests: XCTestCase {
         XCTAssertTrue(text.contains("ProductRenderPlan.dragSource(in: model.tiles)"))
     }
 
+    func testSamplesNeverOfferTerminalAsThePermissionGrant() throws {
+        let render = try Repo.code("Sources/BaneySpaces/Render.swift")
+        let helper = try Repo.code("Sources/BaneySpaces/Permissions/DragHelper.swift")
+        XCTAssertFalse(render.contains("helper.appURL ="))
+        XCTAssertTrue(render.contains("HelperView(model: helper, sample: true)"))
+        XCTAssertTrue(helper.contains("guard let url = PermissionHelper.dragURL(bundleURL: Bundle.main.bundleURL)"))
+        XCTAssertTrue(helper.contains("AppTile(url: sample ? nil : model.appURL"))
+        XCTAssertTrue(helper.contains("if let url { AppTileDragOverlay(url: url) }"))
+        XCTAssertTrue(helper.contains("Choose Polycarp in Applications"))
+        XCTAssertTrue(render.contains("launcher-settings.png"))
+        XCTAssertEqual(SettingsTab.search("settings tiling").tabs, [.windows])
+        XCTAssertTrue(SettingsTab.search("settings tiling").direct)
+    }
+
     func testTheSwitcherSequenceStepsTheSelectionInNumberedFrames() {
         let frames = ProductRenderPlan.switcherSequence(tileCount: 6)
         XCTAssertEqual(frames.map(\.name), ["switcher-seq-00.png", "switcher-seq-01.png", "switcher-seq-02.png", "switcher-seq-03.png"])

@@ -148,7 +148,7 @@ enum Render {
                             .init(id: "com.example.automation", name: "Automation Helper", on: true, animates: false),
                             .init(id: "com.mitchellh.ghostty", name: "Ghostty", on: true, animates: true)] }
         setup.update = .init(have: "0.4.0 (abc1234)", daily: true, notice: UpdateNotice(name: "Polycarp 0.4.0 (2026-11-25)", installing: false))
-        setup.finished = [.init(id: "a", label: "Claude Code · polycarp")]
+        setup.finished = [.init(id: "a", label: "Codex · polycarp")]
         guard save(SetupView(model: setup, close: {}).background(Color(nsColor: .windowBackgroundColor)),
                    "setup.png", SettingsSidebar.windowSize) else { return 1 }
         // Each settings tab, for checks.
@@ -229,7 +229,7 @@ enum Render {
             topBar.status = apps.indices.map { BarStatus.Item(owner: "sample.\($0)", label: "App \($0)") }
                 + [("wifi", "Wi-Fi"), ("sound", "Sound"), ("battery", "Battery"), ("controlcenter", "Control Center")]
                 .map { BarStatus.Item(owner: "com.apple.controlcenter", identifier: "com.apple.menuextra." + $0.0, label: $0.1) }
-            let sample = [("a", "Fix the window jump", "Claude needs your permission to use Bash"), ("b", "Polycarp browser import", ""), ("c", "Course site", "")]
+            let sample = [("a", "Fix the window jump", "Codex needs approval to run a command"), ("b", "Polycarp browser import", ""), ("c", "Course site", "")]
                 .map { id, title, notice in
                     var i = Item(id: id, bundleID: "com.apple.Terminal", appName: "Terminal", role: .terminal, kind: .terminal, group: id, title: title,
                                  detail: "~/code", activity: id == "a" ? .waiting : .working)
@@ -364,7 +364,8 @@ enum Render {
         // The two toasts: work that finished after the launcher closed, and an agent that finished or needs you.
         guard save(Toast.Message(text: "Tea is installed", symbol: "checkmark.circle.fill").background(Color(white: 0.35)),
                    "toast.png", CGSize(width: 260, height: 0)) else { return 1 }
-        guard save(ToastView(title: "Claude: finished", detail: "polycarp", bundleID: "com.apple.Terminal").background(Color(white: 0.2)),
+        guard save(ToastView(title: "Codex: finished", detail: "polycarp", bundleID: "com.apple.Terminal")
+                   .background(Chrome.shape(.settingsCallout).fill(Chrome.panel())),
                    "agent-notice.png", CGSize(width: 320, height: 64)) else { return 1 }
 
         // The ⌘Tab window bar: Tab held on Helium.
@@ -403,6 +404,8 @@ enum Render {
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher.png", launcherShot) else { return 1 }
         launcher.query = "ma"
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-search.png", launcherShot) else { return 1 }
+        launcher.query = "settings tiling"
+        guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-settings.png", launcherShot) else { return 1 }
         // What the browsers running the Polycarp extension have open, beside the apps: a better match goes above them.
         let pages = LauncherModel(actions: BrowserRender.actions())
         pages.prepare(scope: .root)
@@ -414,8 +417,8 @@ enum Render {
         guard save(PagePeekView(page: BrowserRender.text(), site: "guide.example").frame(width: 680, height: 420).padding(30)
             .background(Color(white: 0.3)), "page-peek.png", CGSize(width: 740, height: 0)) else { return 1 }
         // A coding agent by name, offered in your terminal.
-        launcher.agents = ["claude": "/usr/local/bin/claude", "codex": "/usr/local/bin/codex"]
-        launcher.query = "claude"
+        launcher.agents = ["codex": "/usr/local/bin/codex"]
+        launcher.query = "codex"
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-agents.png", launcherShot) else { return 1 }
 
         // Bangs: typing "!", then a question for the default agent.
@@ -446,10 +449,9 @@ enum Render {
 
         // The drag helper beside System Settings: the tile, then the check once the permission is on.
         let helper = HelperViewModel()
-        helper.appURL = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.bundleURL : URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
-        guard save(HelperView(model: helper), "permission-helper.png", PermissionHelper.size) else { return 1 }
+        guard save(HelperView(model: helper, sample: true), "permission-helper.png", PermissionHelper.size) else { return 1 }
         helper.done = true
-        guard save(HelperView(model: helper), "permission-helper-done.png", PermissionHelper.size) else { return 1 }
+        guard save(HelperView(model: helper, sample: true), "permission-helper-done.png", PermissionHelper.size) else { return 1 }
 
         // The welcome window, as a new person sees it.
         let welcome = WelcomeModel()
