@@ -16,6 +16,32 @@ They are in Settings on every platform (on macOS only the first two) and apply l
 after the change already shows them (budget: 200 ms). The CLI sets them too:
 `baneyspaces set appearance.theme omarchy`, and off macOS `baneyspaces set dock.enabled false`.
 
+### Additional Mac appearance settings
+
+The native app also exposes these preferences through `polycarp-spaces get` and `set` and the agent gateway.
+Values are strings. Read the stored choice before editing. To undo, pass exactly that string back to the same key.
+A read never changes a display. A refused value leaves all preferences unchanged.
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `appearance.accent` | `system`, red, orange, yellow, green, teal, blue, purple, pink, graphite or a color | red |
+| `appearance.workspace-palette` | rainbow, accent, calm, mono | accent |
+| `appearance.workspace-1` through `appearance.workspace-9` | a color, or `inherit` to clear only this workspace’s override | inherit |
+| `appearance.panel-style` | glass, tinted, solid | glass |
+| `appearance.panel-opacity` | 0.6 through 1 inclusive | 0.88 |
+| `appearance.window-borders` | true or false | false |
+| `appearance.other-window-borders` | true or false | false |
+| `appearance.theme-wallpaper` | true or false | false |
+
+Colors use `#RRGGBB`. A color between byte steps reads as `rgb:r,g,b` with three finite components
+from zero to one. Both formats can be written back. A Polycarp theme takes precedence over theme, palette
+and accent. A solid panel stays opaque and other window borders need focused borders enabled.
+These conditions preserve the underlying preference. The appearance of a surface also depends on its theme and style.
+
+Only change theme wallpaper on a specific request. When a theme is active this changes the desktop picture
+on every display. Turning it off asks the existing wallpaper keeper to restore each saved picture. Readback
+confirms the preference. Verify the displays separately because macOS can refuse a picture change.
+
 ## Themes
 
 A theme is shape, type and motion. A palette is color. Any theme takes any palette.

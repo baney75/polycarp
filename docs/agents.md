@@ -19,6 +19,15 @@ Behind it are the same tools Polycarp already has:
 
 An assistant sees only the tools its scopes allow. App tools talk to the running app over the same socket `polycarp-spaces` uses, and every change they make is logged in the app with the client's name and id. No tool opens a terminal, types into one, or changes how the app updates.
 
+## Customize the Mac app
+
+Read `app_settings` on the running app to discover its [stored choices](../spaces/spec/themes.md#additional-mac-appearance-settings).
+Save each value before changing it. For example, to change just workspace 3, send
+`{"name":"appearance.workspace-3","value":"#597B63"}` to `app_setting_set`.
+Read it back with `app_settings` and the same name. To undo, check for intervening edits and write back the original
+string, including `inherit` if there was no override. Verify the restored value. Changes are one setting at a time.
+Use `appearance.theme-wallpaper` only if asked to change desktop pictures on all displays. Check the pictures separately.
+
 ## Routes
 
 | Route | How to reach it | Who uses it |

@@ -1320,21 +1320,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// `appearance.theme` and `appearance.palette` by name: what `baneyspaces get` reads.
     func settingValue(_ key: SettingKey) -> String? {
-        switch key {
-        case .theme: Appearance.shared.settings.theme.rawValue
-        case .palette: Appearance.shared.settings.colorPalette
-        }
+        key.read(Appearance.shared.settings)
     }
 
-    /// What `baneyspaces set` and Settings do: applied at once, no restart. False when the app can't (it is going away).
     @discardableResult
     func applySetting(_ key: SettingKey, _ value: String) -> Bool {
-        switch key {
-        case .theme: Appearance.shared.settings.theme = ThemeID(rawValue: value) ?? .macDefault
-        case .palette: Appearance.shared.settings.colorPalette = value
-        }
+        let appearance = Appearance.shared
+        guard let next = key.applying(value, to: appearance.settings) else { return false }
+        if next != appearance.settings { appearance.settings = next }
         return true
     }
 
