@@ -165,6 +165,7 @@ struct SettingsSidebarView: View {
     @ObservedObject private var appearance = Appearance.shared
     @Binding var selection: SettingsTab
     @FocusState private var focused: Bool
+    @State private var hovered: SettingsTab?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -209,11 +210,15 @@ struct SettingsSidebarView: View {
             .foregroundStyle(Chrome.wash())
             .padding(.horizontal, 10).padding(.vertical, 6)
             .contentShape(Rectangle())
-            .background(Chrome.shape(.settingsCell, continuous: false).fill(on ? Chrome.lit(Chrome.accent, Chrome.scheme == .dark ? 0.24 : 0.18) : Color.clear))
+            .background(Chrome.shape(.settingsCell, continuous: false).fill(on ? Chrome.lit(Chrome.accent, Chrome.scheme == .dark ? 0.24 : 0.18) : hovered == tab ? Chrome.wash(0.07) : Color.clear))
             // The focus ring: the keyboard's place, drawn on the selected row while the sidebar has the keyboard.
             .overlay(Chrome.shape(.settingsCell, continuous: false).strokeBorder(Chrome.wash(0.9), lineWidth: on && focused ? 2 : 0).padding(1))
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hovered = tab }
+            else if hovered == tab { hovered = nil }
+        }
         .accessibilityLabel(tab.rawValue)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }

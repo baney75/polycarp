@@ -67,3 +67,34 @@ public struct SettingsVisit {
         if complete { finish() }
     }
 }
+
+/// General reports what the workspace engine can do now, including after access is revoked.
+public enum WorkspaceStatus: String {
+    case needsAccess = "Setup required"
+    case blocked = "Waiting"
+    case starting = "Starting"
+    case running = "Running"
+
+    public init(trusted: Bool, aeroSpaceRunning: Bool, started: Bool) {
+        if !trusted { self = .needsAccess }
+        else if aeroSpaceRunning { self = .blocked }
+        else { self = started ? .running : .starting }
+    }
+
+    public var aeroSpaceHelp: String {
+        self == .needsAccess ? "Quit AeroSpace and turn on Accessibility to start."
+                             : "It uses the same keys. Polycarp starts as soon as it quits."
+    }
+
+    public func guidance(modifier: String, conflicts: Bool, justEnabled: Bool) -> String {
+        switch self {
+        case .needsAccess: return "Allow access to arrange your windows."
+        case .blocked: return "Quit AeroSpace to start managing windows."
+        case .starting: return "Wait for Running before switching workspaces."
+        case .running:
+            if conflicts { return "Review conflicting shortcuts in Keys." }
+            return justEnabled ? "You’re ready. Try \(modifier)2 to switch workspaces."
+                               : "Switch workspaces with \(modifier)1 through \(modifier)9."
+        }
+    }
+}

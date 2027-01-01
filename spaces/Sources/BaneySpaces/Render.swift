@@ -138,6 +138,7 @@ enum Render {
 
         let setup = SetupModel()
         setup.trusted = true
+        setup.aeroSpaceRunning = false
         setup.started = true
         setup.modifier = .command
         setup.conflicts = []
@@ -432,6 +433,7 @@ enum Render {
         // The first thing a new person sees: permission not granted yet.
         let fresh = SetupModel()
         fresh.trusted = false
+        fresh.aeroSpaceRunning = false
         fresh.modifier = .command
         fresh.conflicts = []
         fresh.desktops = 1
@@ -439,6 +441,18 @@ enum Render {
         fresh.viewerKeys = true
         guard save(SetupView(model: fresh, close: {}).background(Color(nsColor: .windowBackgroundColor)),
                    "setup-first-run.png", SettingsSidebar.windowSize) else { return 1 }
+        fresh.trusted = true
+        fresh.modifier = .controlOption
+        guard save(SetupView(model: fresh, close: {}).background(Color(nsColor: .windowBackgroundColor)),
+                   "setup-starting.png", SettingsSidebar.windowSize) else { return 1 }
+        fresh.aeroSpaceRunning = true
+        guard save(SetupView(model: fresh, close: {}).background(Color(nsColor: .windowBackgroundColor)),
+                   "setup-blocked.png", SettingsSidebar.windowSize) else { return 1 }
+        fresh.aeroSpaceRunning = false
+        fresh.started = true
+        fresh.conflicts = ["Workspace shortcut in use"]
+        guard save(SetupView(model: fresh, close: {}).background(Color(nsColor: .windowBackgroundColor)),
+                   "setup-conflict.png", SettingsSidebar.windowSize) else { return 1 }
         // The whole Permissions section, Optional open, at the section's width.
         let pane = PermissionsPane(optionalOpen: true).padding(28).frame(width: SettingsSidebar.windowSize.width - SettingsSidebar.width)
             .foregroundStyle(Chrome.wash()).tint(Chrome.accent).background(Chrome.panel())

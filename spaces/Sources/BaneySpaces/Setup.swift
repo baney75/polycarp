@@ -501,30 +501,27 @@ struct SetupView: View {
     // MARK: General
 
     @ViewBuilder private var general: some View {
+        let status = WorkspaceStatus(trusted: model.trusted, aeroSpaceRunning: model.aeroSpaceRunning, started: model.started)
         SettingsGroup {
             SettingsBlock {
                 HStack(spacing: 14) {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Polycarp").font(Chrome.font(15, .bold))
-                        Text("Nine workspaces. One row of keys.")
+                        Text(status.guidance(modifier: model.modifier.symbol, conflicts: !model.conflicts.isEmpty, justEnabled: model.justEnabled))
+                            .fixedSize(horizontal: false, vertical: true)
                             .font(Chrome.font(12)).foregroundStyle(Chrome.muted)
                     }
                     Spacer()
-                    SettingsStatusLabel(text: model.trusted ? "Running" : "Needs a switch", done: model.trusted)
+                    SettingsStatusLabel(text: status.rawValue, done: status == .running).fixedSize()
                 }
             }
-            if model.justEnabled && model.ready { SettingsNote("Polycarp is on. Try \(model.modifier.symbol)2.", tone: .done) }
-        }
-
-        SettingsGroup("Permissions") {
-            // Every permission, its state and its button live in the Permissions section.
-            SettingsRow(model.trusted ? "Accessibility is on" : "Polycarp needs Accessibility",
-                        help: "See and change every permission Polycarp uses in Permissions.") {
+            SettingsRow(model.trusted ? "Accessibility is on" : "Turn on Accessibility",
+                        help: "Polycarp uses this to move and resize windows.") {
                 Button("Open Permissions") { model.tab = .permissions }
             }
             if model.aeroSpaceRunning {
-                SettingsRow("AeroSpace is running", help: "It uses the same keys. Polycarp starts as soon as it quits.") {
+                SettingsRow("AeroSpace is running", help: status.aeroSpaceHelp) {
                     Button("Quit AeroSpace", action: model.quitAeroSpace)
                 }
             }
@@ -562,7 +559,17 @@ struct SetupView: View {
             SettingsGroup { SettingsNote(note) }
         }
 
-        SettingsGroup { SettingsNote("Full screen works as usual; switching workspaces takes a window out of it first. Settings… in the menu bar icon's menu opens this window (⌘,).") }
+        SettingsGroup("Workspaces") {
+            SettingsRow("Keyboard shortcuts", help: model.conflicts.isEmpty
+                        ? "Choose the keys for switching and moving windows."
+                        : "Some shortcuts are already in use. Review them in Keys.") {
+                Button("Open Keys") { model.tab = .keys }
+            }
+            SettingsRow("Window layout", help: "Choose where to tile windows and set the gaps.") {
+                Button("Open Windows") { model.tab = .windows }
+            }
+            LearnMore("Switching workspaces takes a full-screen window out of full screen first. To return here, choose Settings… from the Polycarp menu in the menu bar (⌘,).")
+        }
 
         SettingsGroup {
             SettingsRow("Uninstall Polycarp", help: "Puts things back as they were, then removes Polycarp.") {

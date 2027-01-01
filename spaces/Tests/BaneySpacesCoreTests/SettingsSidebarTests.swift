@@ -4,6 +4,40 @@ import BaneySpacesCore
 /// The settings window is a sidebar of sections. The app target can't be imported here, so this reads the sources: every
 /// `SettingsTab` case is in the sidebar exactly once, so a new section can't be forgotten, and the window stays one fixed size.
 final class SettingsSidebarTests: XCTestCase {
+    func testWorkspaceStatusTracksStartupAndRevocation() {
+        for trusted in [true, false] {
+            for blocked in [true, false] {
+                for started in [true, false] {
+                    let status = WorkspaceStatus(trusted: trusted, aeroSpaceRunning: blocked, started: started)
+                    let available = AutomationGate.reason(trusted: trusted, aeroSpaceRunning: blocked, started: started) == nil
+                    XCTAssertEqual(status == .running, available)
+                    if !trusted { XCTAssertEqual(status, .needsAccess) }
+                    else if blocked { XCTAssertEqual(status, .blocked) }
+                    else if !started { XCTAssertEqual(status, .starting) }
+                    if blocked {
+                        XCTAssertEqual(status.aeroSpaceHelp.contains("Accessibility"), !trusted)
+                        XCTAssertEqual(status.aeroSpaceHelp.contains("as soon as"), trusted)
+                    }
+                    for modifier in ["⌘", "⌃⌥"] {
+                        for justEnabled in [true, false] {
+                            let hint = status.guidance(modifier: modifier, conflicts: false, justEnabled: justEnabled)
+                            let conflict = status.guidance(modifier: modifier, conflicts: true, justEnabled: justEnabled)
+                            switch status {
+                            case .needsAccess: XCTAssertEqual(hint, "Allow access to arrange your windows.")
+                            case .blocked: XCTAssertEqual(hint, "Quit AeroSpace to start managing windows.")
+                            case .starting: XCTAssertEqual(hint, "Wait for Running before switching workspaces.")
+                            case .running:
+                                XCTAssertEqual(hint, justEnabled ? "You’re ready. Try \(modifier)2 to switch workspaces."
+                                                                 : "Switch workspaces with \(modifier)1 through \(modifier)9.")
+                            }
+                            XCTAssertEqual(conflict, available ? "Review conflicting shortcuts in Keys." : hint)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
     private func read(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
