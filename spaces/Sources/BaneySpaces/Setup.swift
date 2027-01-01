@@ -521,7 +521,7 @@ struct SetupView: View {
                 Button("Open Permissions") { model.tab = .permissions }
             }
             if model.aeroSpaceRunning {
-                SettingsRow("AeroSpace is running", help: "It uses the same keys. Polycarp starts as soon as it quits.") {
+                SettingsRow("AeroSpace is running", help: status.aeroSpaceHelp) {
                     Button("Quit AeroSpace", action: model.quitAeroSpace)
                 }
             }

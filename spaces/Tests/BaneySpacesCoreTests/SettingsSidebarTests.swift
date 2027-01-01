@@ -14,13 +14,24 @@ final class SettingsSidebarTests: XCTestCase {
                     if !trusted { XCTAssertEqual(status, .needsAccess) }
                     else if blocked { XCTAssertEqual(status, .blocked) }
                     else if !started { XCTAssertEqual(status, .starting) }
-                    for justEnabled in [true, false] {
-                        let hint = status.guidance(modifier: "⌃⌥", conflicts: false, justEnabled: justEnabled)
-                        XCTAssertEqual(hint.contains("⌃⌥"), available)
-                        XCTAssertEqual(hint.contains("You’re ready"), available && justEnabled)
-                        let conflict = status.guidance(modifier: "⌃⌥", conflicts: true, justEnabled: justEnabled)
-                        XCTAssertFalse(conflict.contains("⌃⌥"))
-                        XCTAssertEqual(conflict.contains("Keys"), available)
+                    if blocked {
+                        XCTAssertEqual(status.aeroSpaceHelp.contains("Accessibility"), !trusted)
+                        XCTAssertEqual(status.aeroSpaceHelp.contains("as soon as"), trusted)
+                    }
+                    for modifier in ["⌘", "⌃⌥"] {
+                        for justEnabled in [true, false] {
+                            let hint = status.guidance(modifier: modifier, conflicts: false, justEnabled: justEnabled)
+                            let conflict = status.guidance(modifier: modifier, conflicts: true, justEnabled: justEnabled)
+                            switch status {
+                            case .needsAccess: XCTAssertEqual(hint, "Allow access to arrange your windows.")
+                            case .blocked: XCTAssertEqual(hint, "Quit AeroSpace to start managing windows.")
+                            case .starting: XCTAssertEqual(hint, "Wait for Running before switching workspaces.")
+                            case .running:
+                                XCTAssertEqual(hint, justEnabled ? "You’re ready. Try \(modifier)2 to switch workspaces."
+                                                                 : "Switch workspaces with \(modifier)1 through \(modifier)9.")
+                            }
+                            XCTAssertEqual(conflict, available ? "Review conflicting shortcuts in Keys." : hint)
+                        }
                     }
                 }
             }

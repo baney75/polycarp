@@ -81,11 +81,16 @@ public enum WorkspaceStatus: String {
         else { self = started ? .running : .starting }
     }
 
+    public var aeroSpaceHelp: String {
+        self == .needsAccess ? "Quit AeroSpace and turn on Accessibility to start."
+                             : "It uses the same keys. Polycarp starts as soon as it quits."
+    }
+
     public func guidance(modifier: String, conflicts: Bool, justEnabled: Bool) -> String {
         switch self {
         case .needsAccess: return "Allow access to arrange your windows."
         case .blocked: return "Quit AeroSpace to start managing windows."
-        case .starting: return "Preparing your workspaces…"
+        case .starting: return "Wait for Running before switching workspaces."
         case .running:
             if conflicts { return "Review conflicting shortcuts in Keys." }
             return justEnabled ? "You’re ready. Try \(modifier)2 to switch workspaces."
