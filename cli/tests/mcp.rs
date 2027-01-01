@@ -1288,7 +1288,12 @@ fn surface_batches_preserve_json_types_order_and_native_refusals() {
         expected.push("--json".into());
         assert_eq!(actual, expected);
     }
-    s.tool("surfaces_reset", json!({"path":"tiling.gaps.inner"}));
+    let reset =
+        json!({"ok":true,"data":{"path":"tiling.gaps.inner","value":8,"file":"~/x/surfaces.json"}});
+    fs::write(sb.root.join("spaces/reply"), reset.to_string()).unwrap();
+    let r = s.tool("surfaces_reset", json!({"path":"tiling.gaps.inner"}));
+    assert_eq!(r["isError"], false);
+    assert_eq!(r["structuredContent"], reset);
     assert_eq!(
         stub_args(&sb),
         ["surfaces", "reset", "tiling.gaps.inner", "--json"]
@@ -1299,12 +1304,22 @@ fn surface_batches_preserve_json_types_order_and_native_refusals() {
     let r = s.tool("surfaces_apply", args);
     assert_eq!(r["isError"], true);
     assert_eq!(r["structuredContent"], failure);
+    let refused =
+        json!({"ok":false,"error":{"code":"busy","message":"Another writer has the file"}});
+    fs::write(sb.root.join("spaces/reply"), refused.to_string()).unwrap();
+    let r = s.tool("surfaces_reset", json!({"path":"bar.height"}));
+    assert_eq!(r["isError"], true);
+    assert_eq!(r["structuredContent"], refused);
+    assert_eq!(
+        stub_args(&sb),
+        ["surfaces", "reset", "bar.height", "--json"]
+    );
     assert_eq!(
         fs::read_to_string(sb.root.join("spaces/calls"))
             .unwrap()
             .lines()
             .count(),
-        4
+        5
     );
     assert_eq!(s.finish(), 0);
 }
@@ -1332,6 +1347,10 @@ fn invalid_batches_and_unscoped_resets_cannot_run_a_command() {
     ] {
         for (tool, args) in [
             ("surfaces_reset", json!({"path":path})),
+            (
+                "surfaces_preview",
+                json!({"changes":[{"path":path,"value":false}]}),
+            ),
             (
                 "surfaces_apply",
                 json!({"changes":[{"path":"bar.height","value":25},{"path":path,"value":false}]}),
