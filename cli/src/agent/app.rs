@@ -120,6 +120,27 @@ fn obj(props: Json, required: &[&str]) -> Json {
     json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
 }
 
+const APPEARANCE_KEYS: &[&str] = &[
+    "appearance.theme",
+    "appearance.palette",
+    "appearance.accent",
+    "appearance.workspace-palette",
+    "appearance.panel-style",
+    "appearance.panel-opacity",
+    "appearance.window-borders",
+    "appearance.other-window-borders",
+    "appearance.theme-wallpaper",
+    "appearance.workspace-1",
+    "appearance.workspace-2",
+    "appearance.workspace-3",
+    "appearance.workspace-4",
+    "appearance.workspace-5",
+    "appearance.workspace-6",
+    "appearance.workspace-7",
+    "appearance.workspace-8",
+    "appearance.workspace-9",
+];
+
 pub fn tools() -> Vec<Tool> {
     let n = json!({"type": "integer", "minimum": 1, "maximum": 9});
     vec![
@@ -137,16 +158,16 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_settings",
-            description: "Read the app's settings (appearance.theme, appearance.palette), or one of them.",
-            schema: obj(json!({"name": {"type": "string", "description": "One setting; leave out for all."}}), &[]),
+            description: "Read the running Mac app’s stored appearance choices, or one by name. Save the returned string to restore it. A theme, solid panels or disabled borders may mask a stored choice.",
+            schema: obj(json!({"name": {"type": "string", "enum": APPEARANCE_KEYS, "description": "One setting. Leave out for all."}}), &[]),
             scope: "read",
         },
         Tool {
             name: "app_setting_set",
-            description: "Change one app setting: appearance.theme or appearance.palette. It applies at once and the app logs who changed it.",
+            description: "Change one stored Mac appearance choice. Read app_settings first, then verify. The app logs who changed it. Change theme-wallpaper only on specific request. It affects all displays when a theme is active.",
             schema: obj(json!({
-                "name": {"type": "string", "enum": ["appearance.theme", "appearance.palette"]},
-                "value": {"type": "string"},
+                "name": {"type": "string", "enum": APPEARANCE_KEYS},
+                "value": {"type": "string", "description": "Theme name (baneyspaces, omarchy, minimal), palette name or auto, accent preset or system or #RRGGBB, workspace-palette rainbow|accent|calm|mono, workspace-1 through workspace-9 #RRGGBB or inherit, panel-style glass|tinted|solid, panel-opacity 0.6 to 1, border and wallpaper switches true|false. Restore stored color strings verbatim."},
             }), &["name", "value"]),
             scope: "act",
         },
@@ -425,6 +446,34 @@ pub mod tests {
             self.urls.lock().unwrap().push(url.to_string());
             Ok(())
         }
+    }
+
+    #[test]
+    fn stored_appearance_keys_use_the_existing_setting_operation_and_scopes() {
+        let f = Fake::new(true);
+        for (tool, scope) in [("app_settings", "read"), ("app_setting_set", "act")] {
+            let t = tools().into_iter().find(|t| t.name == tool).unwrap();
+            assert_eq!(t.scope, scope);
+            assert_eq!(
+                t.schema["properties"]["name"]["enum"],
+                json!(APPEARANCE_KEYS)
+            );
+            for key in APPEARANCE_KEYS {
+                let mut args = json!({"name": key});
+                if scope == "act" {
+                    args["value"] = json!("stored");
+                }
+                call(&f, tool, &args, "agent:test").unwrap();
+                let sent = f.sent.lock().unwrap();
+                let r = sent.last().unwrap();
+                assert_eq!(r["caller"], "agent:test");
+                assert_eq!(r["op"], "setting");
+                assert_eq!(r["target"], *key);
+                assert_eq!(r.get("text"), args.get("value"));
+            }
+        }
+        assert_eq!(f.sent.lock().unwrap().len(), 2 * APPEARANCE_KEYS.len());
+        assert!(f.urls.lock().unwrap().is_empty());
     }
 
     #[test]

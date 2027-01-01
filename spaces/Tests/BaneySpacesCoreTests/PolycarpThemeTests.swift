@@ -910,7 +910,7 @@ final class PolycarpWiringTests: XCTestCase {
     }
 
     func testSettingAThemeWhilePolycarpIsInForceStoresItAndSaysItIsNotDrawn() throws {
-        for key in [SettingKey.theme, .palette] {
+        for key in [SettingKey.theme, .palette, .accent] {
             let note = try XCTUnwrap(key.polycarpNote(inForce: true), key.rawValue)
             XCTAssertTrue(note.contains("saved") && note.contains("not drawn until the Polycarp theme is removed"), note)
             XCTAssertNil(key.polycarpNote(inForce: false), "no Polycarp theme, no note")
@@ -918,13 +918,17 @@ final class PolycarpWiringTests: XCTestCase {
         // The stored value still changes: the answer carries it, and the app writes it as before.
         let code = try Repo.code("Sources/BaneySpaces/Session/SessionController.swift")
         XCTAssertTrue(code.contains("info[\"note\"] = note"))
-        XCTAssertTrue(try Repo.code("Sources/BaneySpaces/AppDelegate.swift").contains("Appearance.shared.settings.theme = ThemeID(rawValue: value)"))
+        let delegate = try Repo.code("Sources/BaneySpaces/AppDelegate.swift")
+        XCTAssertTrue(delegate.contains("key.applying(value, to: appearance.settings)"))
+        XCTAssertTrue(delegate.contains("appearance.settings = next"))
         // The same setting stored while a Polycarp theme is in force leaves the theme in force.
         var settings = AppearanceSettings()
         let t = try PolycarpTheme.parse(Data(PolycarpFixtures.still_water.utf8)).get()
-        settings.theme = .omarchy
+        let original = SettingKey.theme.read(settings)
+        settings = try XCTUnwrap(SettingKey.theme.applying("omarchy", to: settings))
         XCTAssertEqual(settings.look(systemAccent: RGB(r: 0, g: 0, b: 0), polycarp: t, systemDark: false).polycarp, "still-water")
         XCTAssertEqual(settings.theme, .omarchy)
+        XCTAssertEqual(SettingKey.theme.applying(original, to: settings), AppearanceSettings())
     }
 
     func testSettingsAndDoctorReportIt() throws {

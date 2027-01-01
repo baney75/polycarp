@@ -47,6 +47,26 @@ final class ThemeWallpaperTests: XCTestCase {
 
     private func keeper(_ d: FakeDesktop) -> WallpaperKeeper { WallpaperKeeper(folder: dir.appendingPathComponent("support"), desktop: d) }
 
+    func testTheStoredWallpaperPreferenceRoundTripsAcrossTwoThemesAndDisplays() throws {
+        let d = FakeDesktop()
+        let a = try userPicture("a.jpg"), b = try userPicture("b.jpg")
+        d.shown = ["A": (a, PictureOptions()), "B": (b, PictureOptions())]
+        let k = keeper(d)
+        let key = SettingKey.themeWallpaper
+        var settings = AppearanceSettings()
+        let before = key.read(settings)
+        XCTAssertEqual(d.sets, 0)
+        settings = try XCTUnwrap(key.applying("true", to: settings))
+        XCTAssertEqual(k.sync(settings.themeWallpaper ? try wall() : nil).set, ["A", "B"])
+        XCTAssertEqual(k.sync(settings.themeWallpaper ? .solid(AccentPreset.teal.rgb) : nil).set, ["A", "B"])
+        XCTAssertEqual(key.read(settings), "true")
+        XCTAssertEqual(d.sets, 4)
+        settings = try XCTUnwrap(key.applying(before, to: settings))
+        XCTAssertEqual(k.sync(settings.themeWallpaper ? try wall() : nil).restored, ["A", "B"])
+        XCTAssertEqual(d.shown["A"]?.url, a)
+        XCTAssertEqual(d.shown["B"]?.url, b)
+    }
+
     func testAThemeSetsEveryDisplayAndTurningItOffPutsEachOwnPictureBack() throws {
         let d = FakeDesktop()
         let a = try userPicture("beach.jpg"), b = try userPicture("hills.heic")

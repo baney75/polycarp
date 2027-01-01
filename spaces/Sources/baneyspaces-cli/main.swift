@@ -41,9 +41,8 @@ usage: \(me) <command>
   contacts call|facetime|message|email <query> [--text TEXT]
                               open the Phone app, FaceTime, Messages with a draft, or Mail for one person;
                               Polycarp never sends a message: the owner presses Send (docs/contacts.md)
-  set <setting> <value>       appearance.theme omarchy|baneyspaces|minimal or appearance.palette auto|<name>;
-                              applies at once, no restart
-  get [setting]               read one setting, or both
+  set <setting> <value>       change one appearance setting. Run set without arguments for choices.
+  get [setting]               read one stored appearance setting, or all of them
   surfaces get|set|apply|reset|schema|validate [--json]
                               the one file every surface reads: bar, desktop, menu,
                               new tab, idle screen (surfaces help, docs/surfaces.md)

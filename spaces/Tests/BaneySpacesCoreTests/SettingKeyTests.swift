@@ -3,8 +3,58 @@ import XCTest
 
 /// `baneyspaces set appearance.theme omarchy`, `set appearance.palette nord`.
 final class SettingKeyTests: XCTestCase {
-    func testTheSettingsHaveTheSpecNames() {
-        XCTAssertEqual(SettingKey.allCases.map(\.rawValue), ["appearance.theme", "appearance.palette"])
+    func testTheSettingsHaveTheSameNamesInBothGatewayTools() throws {
+        let source = try Repo.text("../cli/src/agent/app.rs")
+        let list = try XCTUnwrap(source.components(separatedBy: "const APPEARANCE_KEYS: &[&str] = &[").dropFirst().first)
+        let keys = try XCTUnwrap(list.components(separatedBy: "];").first)
+        let names = keys.split(separator: "\"").filter { $0.hasPrefix("appearance.") }.map(String.init)
+        XCTAssertEqual(names, SettingKey.allCases.map(\.rawValue))
+        XCTAssertEqual(names.count, 18)
+    }
+
+    func testEveryStoredChoiceCanBeEditedAndRestoredIndependently() throws {
+        let exact = RGB(r: 0.125, g: 0.3333333333333333, b: 1)
+        var saved = AppearanceSettings()
+        saved.accent = .custom(exact)
+        saved.panelStyle = .solid
+        saved.panelOpacity = 0.74
+        saved.otherWindowBorders = true
+        saved.overrides = [1: exact, 9: RGB(r: 1, g: 0, b: 0)]
+        XCTAssertEqual(saved.effectivePanelOpacity, 1)
+        XCTAssertEqual(SettingKey.panelOpacity.read(saved), "0.74")
+        XCTAssertEqual(SettingKey.otherWindowBorders.read(saved), "true")
+        XCTAssertEqual(SettingKey.workspace9.read(saved), "#FF0000")
+        XCTAssertEqual(SettingKey.workspace2.read(saved), "inherit")
+        let edits: [SettingKey: String] = [.theme: "minimal", .palette: "nord", .accent: "system",
+            .workspacePalette: "rainbow", .panelStyle: "tinted", .panelOpacity: "0.6",
+            .windowBorders: "true", .otherWindowBorders: "false", .themeWallpaper: "true"]
+        for key in SettingKey.allCases {
+            let value = edits[key] ?? (key == .workspace1 ? "inherit" : "#01ABEF")
+            let old = key.read(saved)
+            XCTAssertEqual(SettingKey.ask(target: key.rawValue, text: value), .set(key, value))
+            let changed = try XCTUnwrap(key.applying(value, to: saved))
+            XCTAssertNotEqual(saved, changed, key.rawValue)
+            XCTAssertEqual(key.read(changed), value)
+            let persisted = AppearanceSettings.decoded(changed.encoded())
+            XCTAssertEqual(persisted, changed)
+            XCTAssertEqual(key.applying(old, to: persisted), saved, key.rawValue)
+        }
+    }
+
+    func testOnlySupportedAppearanceValuesCanReachTheApp() {
+        for item in AccentPreset.allCases { XCTAssertEqual(SettingKey.accent.normalized(item.rawValue), item.rawValue) }
+        XCTAssertEqual(SettingKey.accent.normalized("#a1b2c3"), "#A1B2C3")
+        XCTAssertEqual(SettingKey.panelOpacity.normalized("1"), "1.0")
+        for (key, values) in [(SettingKey.panelOpacity, ["nan", "inf", "-inf", "0.59", "1.01", "60%"]),
+                              (.windowBorders, ["1", "on", "maybe"]), (.workspacePalette, ["blue"]),
+                              (.panelStyle, ["hazy"]), (.workspace9, ["", "auto", "system", "rgb:0,0,1.1"]),
+                              (.accent, ["inherit", "#FFF", "rgb:nan,0,0", "rgb:0,,1", "rgb:1,1,1,0"])] {
+            for v in values {
+                XCTAssertNil(key.applying(v, to: AppearanceSettings()))
+                guard case .refused = SettingKey.ask(target: key.rawValue, text: v) else { return XCTFail(v) }
+            }
+        }
+        for n in [0, 10] { XCTAssertNil(SettingKey(name: "appearance.workspace-\(n)")) }
     }
 
     /// The Workspace Dock was removed (2026-11-23): an agent that still sets or reads its switch hears why, not "no setting".
