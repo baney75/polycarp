@@ -118,16 +118,11 @@ enum Render {
         // The same overview mid-drag: Mail's window on its way to workspace 6. A sample with no
         // window to drag skips the drag and carry shots and draws the rest.
         if let source = ProductRenderPlan.dragSource(in: model.tiles) {
-            // Mirrors ViewerView's layout: 48pt padding, 20pt gaps, a 40pt footer.
-            let pad: CGFloat = 48, gap: CGFloat = 20, footer: CGFloat = 40
-            let gridWidth: CGFloat = min(size.width, 1600) - 2 * pad
-            let tileW: CGFloat = (gridWidth - 2 * gap) / 3
-            let tileH: CGFloat = (size.height - 2 * pad - footer - 2 * gap) / 3
-            let targetX: CGFloat = pad + 2 * (tileW + gap)
-            let targetY: CGFloat = pad + tileH + gap
-            let target = CGRect(x: targetX, y: targetY, width: tileW, height: tileH)
-            model.tileFrames = [6: target]
-            model.drag = ViewerModel.Drag(entry: source.entry, from: source.workspace, location: CGPoint(x: target.midX - 40, y: target.midY + 10))
+            let plan = OverviewLayout.viewport(windows: model.tiles.mapValues(\.count), current: model.current, size: size)
+            guard let target = OverviewLayout.sampleDestination(from: source.workspace, in: plan) else { return 1 }
+            model.tileFrames = plan.all
+            model.drag = ViewerModel.Drag(entry: source.entry, from: source.workspace, location: target.point)
+            guard model.dropTarget == target.workspace else { return 1 }
             guard save(ViewerView(model: model, stillBackdrop: true), "overview-drag.png", size) else { return 1 }
             // A window carried up by its title bar opens the same view; the footer says what letting go does.
             model.carrying = true

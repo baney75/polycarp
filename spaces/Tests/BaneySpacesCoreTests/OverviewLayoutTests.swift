@@ -20,6 +20,61 @@ final class OverviewLayoutTests: XCTestCase {
         }
     }
 
+    func testDragAndCarryKeepActualDestinationReadable() throws {
+        let card = CGSize(width: 312, height: 54)
+        for size in [CGSize(width: 1512, height: 945), CGSize(width: 800, height: 600)] {
+            for windows in [[1: 3, 2: 2, 3: 1, 4: 1], [1: 7], [6: 1], Dictionary(uniqueKeysWithValues: (1...9).map { ($0, 1) })] {
+                let plan = OverviewLayout.viewport(windows: windows, current: 1, size: size)
+                let source = try XCTUnwrap(ProductRenderPlan.dragSource(in: windows.mapValues { Array(0..<$0) }))
+                let target = try XCTUnwrap(OverviewLayout.sampleDestination(from: source.workspace, in: plan))
+                XCTAssertEqual(target.workspace, source.workspace == 6 ? 2 : 6)
+                XCTAssertEqual(plan.all.filter { $0.value.contains(target.point) }.keys.sorted(), [target.workspace])
+                let slot = plan.slots[target.workspace]
+                let center = OverviewLayout.previewCenter(pointer: target.point, slot: slot, card: card, in: size)
+                if let slot {
+                    XCTAssertEqual(center.y + card.height / 2, slot.minY - 10)
+                    XCTAssertEqual(center.x, target.point.x)
+                } else {
+                    XCTAssertEqual(center, target.point)
+                }
+                for carrying in [true, false] {
+                    XCTAssertTrue(OverviewLayout.dragHint(target: target.workspace, carrying: carrying).hasSuffix("workspace \(target.workspace)"))
+                    XCTAssertEqual(OverviewLayout.dragHint(target: nil, carrying: carrying),
+                                   carrying ? "Let go over a workspace to move the window there  ·  Anywhere else leaves it here"
+                                            : "Drop on a workspace to move the window there")
+                }
+            }
+        }
+    }
+
+    func testViewerOnlyOffsetsOverACompactDestination() throws {
+        let tiles = [1: [Int](), 2: [1, 2]]
+        let size = CGSize(width: 1280, height: 800)
+        let plan = OverviewLayout.viewport(windows: tiles.mapValues(\.count), current: 1, size: size)
+        let slot = try XCTUnwrap(plan.slots[6])
+        for target: Int? in [6, 2, 1, nil] {
+            let r = target.flatMap { plan.all[$0] } ?? .zero
+            let pointer = CGPoint(x: r.midX + 7, y: r.midY + 5)
+            let compact = OverviewLayout.previewSlot(target: target, current: 1, tiles: tiles, frames: plan.all)
+            let center = OverviewLayout.previewCenter(pointer: pointer, slot: compact, card: CGSize(width: 312, height: 52), in: size)
+            XCTAssertEqual(center, target == 6 ? CGPoint(x: pointer.x, y: slot.minY - 36) : pointer)
+        }
+        let viewer = try Repo.code("Sources/BaneySpaces/Viewer.swift")
+        XCTAssertTrue(viewer.contains("OverviewLayout.previewSlot(target: model.dropTarget, current: model.current,"))
+        XCTAssertTrue(viewer.contains("LiftedCardLayout(pointer: drag.location, slot: slot,"))
+        XCTAssertTrue(viewer.contains("OverviewLayout.previewCenter(pointer: pointer, slot: slot,"))
+    }
+
+    func testHighSlotAndScreenEdges() {
+        for x: CGFloat in [0, 744] {
+            let slot = CGRect(x: x, y: 2, width: 56, height: 56)
+            let center = OverviewLayout.previewCenter(pointer: CGPoint(x: slot.midX, y: slot.midY),
+                slot: slot, card: CGSize(width: 312, height: 52), in: CGSize(width: 800, height: 600))
+            XCTAssertEqual(center.y - 26, slot.maxY + 10)
+            XCTAssertEqual(center.x, x == 0 ? 156 : 644)
+        }
+    }
+
     func testDonovansLoadGivesTheBusyWorkspaceTheScreen() {
         // His report: workspace 1 holding seven windows, the rest empty.
         let plan = OverviewLayout.plan(windows: [1: 7], current: 1, in: area)

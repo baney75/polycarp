@@ -137,8 +137,7 @@ struct ViewerView: View {
 
     /// Workspaces with windows share the screen by how many they hold, and empty ones wait in a strip (`OverviewLayout`).
     private func grid(in size: CGSize) -> some View {
-        let area = CGRect(x: 48, y: 48, width: max(0, size.width - 96), height: max(0, size.height - 96 - 44))
-        let plan = OverviewLayout.plan(windows: model.tiles.mapValues(\.count), current: model.current, in: area)
+        let plan = OverviewLayout.viewport(windows: model.tiles.mapValues(\.count), current: model.current, size: size)
         return ZStack(alignment: .topLeading) {
             ForEach(Array(plan.tiles.keys).sorted(), id: \.self) { n in
                 let r = plan.tiles[n]!
@@ -182,10 +181,12 @@ struct ViewerView: View {
     /// The lifted card follows the cursor.
     @ViewBuilder private var liftedCard: some View {
         if let drag = model.drag {
-            card(drag.entry, lifted: true)
-                .frame(width: 300)
-                .position(drag.location)
-                .allowsHitTesting(false)
+            let slot = OverviewLayout.previewSlot(target: model.dropTarget, current: model.current,
+                                                  tiles: model.tiles, frames: model.tileFrames)
+            LiftedCardLayout(pointer: drag.location, slot: slot, scale: Chrome.grow(1.04)) {
+                card(drag.entry, lifted: true).frame(width: 300)
+            }
+            .allowsHitTesting(false)
         }
     }
 
@@ -206,9 +207,7 @@ struct ViewerView: View {
     private var hint: String {
         model.drag == nil
                      ? "Click a workspace or press its number  ·  Arrow keys and Return work too  ·  Drag a window to another workspace  ·  Esc to close"
-                     : model.carrying
-                     ? "Let go over a workspace to move the window there  ·  Anywhere else leaves it here"
-                     : "Drop on a workspace to move the window there"
+                     : OverviewLayout.dragHint(target: model.dropTarget, carrying: model.carrying)
     }
 
     private func tile(_ n: Int, height: CGFloat) -> some View {
@@ -384,6 +383,25 @@ struct ViewerView: View {
         }
         .shadow(color: Chrome.shadow(lifted ? 0.5 : 0), radius: 14, y: 6)
         .scaleEffect(lifted ? Chrome.grow(1.04) : 1)
+    }
+}
+
+/// Measure the actual themed label before placing the preview clear of the number.
+private struct LiftedCardLayout: Layout {
+    let pointer: CGPoint
+    let slot: CGRect?
+    let scale: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let card = subviews.first else { return }
+        let measured = card.sizeThatFits(.unspecified)
+        let size = CGSize(width: measured.width * scale, height: measured.height * scale)
+        let center = OverviewLayout.previewCenter(pointer: pointer, slot: slot, card: size, in: bounds.size)
+        card.place(at: CGPoint(x: bounds.minX + center.x, y: bounds.minY + center.y), anchor: .center, proposal: .unspecified)
     }
 }
 
