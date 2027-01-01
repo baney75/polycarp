@@ -827,6 +827,7 @@ struct SetupView: View {
                     .disabled(!themes.available || themes.pendingName == ThemeChoice.ownColors)
                 }
             }
+            if let e = themes.error { SettingsNote(e, tone: .urgent) }
             if ThemeCommand.shared.available {
                 SettingsBlock { ThemeShelf(current: themes.pendingName ?? appearance.polycarp?.name, reveal: { revealTheme = $0 }) { themes.pick(name: $0) } }
             }
@@ -834,7 +835,6 @@ struct SetupView: View {
                 Toggle("Theme sets the desktop picture", isOn: binding({ appearance.settings.themeWallpaper }, { appearance.settings.themeWallpaper = $0 })).labelsHidden()
             }
             if !themes.available { SettingsNote("This copy of Polycarp doesn't include the theme command, so the theme can't change here.") }
-            if let e = themes.error { SettingsNote(e, tone: .urgent) }
             LearnMore("Your theme colors Polycarp and stays through updates. In Terminal, polycarp theme set <name> does the same, and polycarp theme create mine starts your own.")
         }
         if appearance.polycarp == nil { ownColors }

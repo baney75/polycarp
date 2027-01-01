@@ -197,6 +197,7 @@ struct ThemeShelfTile: View {
                     .overlay(Chrome.shape(.settingsTile).strokeBorder(selected ? Chrome.accent : Chrome.edge(hovered ? 0.65 : 0.2),
                                                                       lineWidth: Chrome.width(.settingsTile, focused: selected)))
                 Text(tile.theme.title).font(Chrome.font(11, selected ? .semibold : .regular)).lineLimit(1).frame(width: ThemePages.size.width)
+                    .underline(hovered && selected)
             }
         }
         .buttonStyle(.plain)

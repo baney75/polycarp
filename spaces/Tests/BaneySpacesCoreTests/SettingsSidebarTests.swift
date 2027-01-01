@@ -80,14 +80,21 @@ final class SettingsSidebarTests: XCTestCase {
         XCTAssertTrue(shelf.contains(".adaptive(minimum: ThemePages.size.width"))
         XCTAssertTrue(shelf.contains("ForEach(library.tiles)"))
         XCTAssertFalse(shelf.components(separatedBy: "struct ThemeShelfTile").first!.contains("ScrollView(.horizontal"))
-        for control in ["reveal(currentTile.id)", ".id(tile.id)", ".onDrag", "Button(action: action)", ".isSelected"] {
+        for control in ["library.tiles.count > 8", ".onHover { hovered = $0 }", ".underline(hovered && selected)",
+                        "reveal(currentTile.id)", ".id(tile.id)", ".onDrag", "Button(action: action)", ".isSelected"] {
             XCTAssertTrue(shelf.contains(control), control)
         }
         let setup = try read("Sources/BaneySpaces/Setup.swift")
-        XCTAssertTrue(setup.contains("proxy.scrollTo(name, anchor: .center)"))
+        XCTAssertTrue(setup.contains("reveal: { revealTheme = $0 }"))
+        let scroll = try XCTUnwrap(setup.range(of: "proxy.scrollTo(name, anchor: .center)"))
+        XCTAssertTrue(setup[scroll.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("revealTheme = nil"))
+        let error = try XCTUnwrap(setup.range(of: "if let e = themes.error"))
+        let grid = try XCTUnwrap(setup.range(of: "ThemeShelf(current:"))
+        XCTAssertLessThan(error.lowerBound, grid.lowerBound)
         let picker = try XCTUnwrap(setup.components(separatedBy: "final class ThemePicker:").dropFirst().first)
         XCTAssertTrue(picker.contains("ThemeCommand.shared.available"))
         XCTAssertTrue(picker.contains("guard let command = ThemeCommand.shared.url"))
+        XCTAssertTrue(picker.contains("Self.run(command, ThemeChoice.arguments(name: name, mode: mode))"))
         XCTAssertTrue(picker.contains("pick == self.latest"))
     }
 
