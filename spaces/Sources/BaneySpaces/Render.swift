@@ -404,9 +404,11 @@ enum Render {
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher.png", launcherShot) else { return 1 }
         launcher.query = "ma"
         guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-search.png", launcherShot) else { return 1 }
-        launcher.query = "settings tiling"
-        guard launcher.items.first?.id == "settings:" + SettingsTab.windows.slug else { return 1 }
-        guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-settings.png", launcherShot) else { return 1 }
+        if "launcher-settings.png".hasPrefix(only) {
+            launcher.query = "settings tiling"
+            guard launcher.items.first?.id == "settings:" + SettingsTab.windows.slug else { return 1 }
+            guard save(LauncherView(model: launcher).frame(height: 512).padding(30).background(Color(white: 0.3)), "launcher-settings.png", launcherShot) else { return 1 }
+        }
         // What the browsers running the Polycarp extension have open, beside the apps: a better match goes above them.
         let pages = LauncherModel(actions: BrowserRender.actions())
         pages.prepare(scope: .root)
